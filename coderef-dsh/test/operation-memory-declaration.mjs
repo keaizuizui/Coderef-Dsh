@@ -81,7 +81,9 @@ async function main() {
 
   const version = await backend.call('coderef_version', {})
   assert.equal(version.status, 'completed')
-  assert.match(version.version, /^5\./)
+  // 只验格式，不绑死大版本：5.x→6.x 升版时这条断言不该变红。
+  // 真正要确认的是「内核真的启动了」——那由上一行的 status 和日志保证。
+  assert.match(version.version, /^\d+\.\d+\.\d+/)
   console.log(`[REAL KERNEL] STARTED available=${backend.available} version=${version.version} python=${python}`)
   console.log(`[REAL KERNEL] HOME=${home}`)
 

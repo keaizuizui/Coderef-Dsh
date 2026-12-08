@@ -30,7 +30,7 @@ const cdiag = (...parts) => {
 
 /** Protocol revision the kernel answers. It writes a single fixed value back. */
 const CLIENT_PROTOCOL = '2024-11-05'
-const CLIENT_INFO = { name: 'coderef-dsh', version: '0.1.0' }
+const CLIENT_INFO = { name: 'coderef-dsh', version: '6.0.1' }
 
 /**
  * O4：畸形回显里可能夹带内核凭据（api_key/token/secret/authorization/password…）。
