@@ -1,0 +1,38 @@
+{
+  "meta": {
+    "title": "CodeRef UI",
+    "description": "Renders CodeRef tool results as dedicated cards in the conversation."
+  },
+  "coderefUi": {
+    "card.expand": "Open to read the original text",
+    "card.inspect": "See the basis",
+    "card.technical": "These are technical details; you can skip them and still understand the summary above:",
+    "card.noText": "There is no result text to show this time, so I won't draw a conclusion yet.",
+
+    "metrics.title": "This round's measurements",
+    "metrics.ok": "This round's measurements came back; open to see how each item was counted.",
+    "metrics.uncomputable": "These numbers can't be computed this time — the denominator is 0, so I won't write 0% or call it healthy.",
+    "metrics.failed": "The measurement didn't finish this time, so I won't draw a conclusion yet.",
+    "metrics.pending": "The measurement is still running; let's wait for the result.",
+
+    "gov.title": "This round's project check-up",
+    "gov.ok": "This round's project check-up is out and the file has been generated; open to see the numbers.",
+    "gov.unreadable": "The payload couldn't be read back this time, so this round can't be assessed — don't treat the raw file as a conclusion.",
+    "gov.notFiled": "This project has never been registered, so there's no check-up result to give — this doesn't mean 'nothing got done this round'.",
+    "gov.failed": "The project check-up didn't produce a result this time, so I won't draw a conclusion yet.",
+    "gov.pending": "The check-up is still running; let's wait for the result.",
+
+    "mem.title": "Let me bring back what this project has noted down before",
+    "mem.ok": "I brought back what this project had noted down — {count} things that are confirmed facts; open to read them.",
+    "mem.okNoCount": "I brought back what this project had noted down; open to read the result.",
+    "mem.failed": "I couldn't retrieve the project notes this time, so I won't draw a conclusion. I can only say 'nothing found this time' — not 'there are no pitfalls' or 'there are no conventions'.",
+    "mem.pending": "I'm bringing back what this project has noted down; let's wait for the result.",
+    "mem.env": "Confirmed facts (tools actually found in this project)",
+    "mem.factTag": "Confirmed fact",
+    "mem.observeTag": "Assistant observation · not yet verified",
+    "mem.decisions": "Approaches this project once decided on",
+    "mem.conventions": "Conventions the team agreed on",
+    "mem.pitfalls": "Pitfalls noted before",
+    "mem.notes": "Observations I noted down"
+  }
+}

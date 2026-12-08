@@ -1,0 +1,175 @@
+/**
+ * 常驻审计的「一句话结论」（纯函数）。
+ *
+ * 只做一件事：把 report-probe.status() 那份结构化数据翻译成一句中文，
+ * 回答不懂代码的人真正关心的问题——「项目现在有什么值得我管」。
+ * 它不产出绑定动作、不算分数、不下钻明细，那些归别处。
+ *
+ * 不读盘、不调内核、不 import node:fs、不做同步 IO；输入全由参数传入，
+ * 任何畸形输入都只返回字符串，不抛错。
+ *
+ * 口径复用：status.top 已由 report-probe 经 tech-plain 的 classifyFindings 降噪，
+ * 这里不另起一套降噪规则；标题一律再过 plainTitle，确保不把 [规则编号] 漏给用户。
+ *
+ * 不说谎的边界：
+ *   - 没数据就说「还没跑过审计 / 读不出来」，绝不说「无问题」；
+ *   - 数字只来自参数，没给就不写，输出里不出现 null / NaN / undefined；
+ *   - 降噪后为空就说「都是误报或建议项」，不把已核实的误报重新包装成风险；
+ *   - 过期只说事实（数据时间 / 已过期），不把它当现状引用。
+ *
+ * 输出上限 60 字，与 four-states.js 的 MAX_DETAIL 一致；
+ * 超长时先截正文，保留句尾的过期标记（事实不能被截掉）。
+ */
+import { plainTitle } from '../report/tech-plain.js'
+
+/** 与 four-states.js 的 MAX_DETAIL 保持一致。 */
+const MAX_LEN = 60
+/** 截断时至少留给正文的字数，避免只剩一句过期标记。 */
+const MIN_BODY = 8
+
+/** @param {unknown} value @returns {string} 去空白字符串，否则空串 */
+function asText(value) {
+  return typeof value === 'string' && value.trim() ? value.trim() : ''
+}
+
+/** 只接受参数里真实给出的非负数字，其余一律 null（不臆造 0）。 */
+function countOf(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.trunc(value) : null
+}
+
+/** @param {unknown} value @returns {boolean} */
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** @param {number} value @returns {string} 两位补零 */
+function pad2(value) {
+  return String(value).padStart(2, '0')
+}
+
+/** 从 scan_ts 里取「MM-DD HH:mm」，取不到返回空串（不猜时间）。 */
+function stampOf(scanTs) {
+  const text = asText(scanTs)
+  const match = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})/)
+  if (!match) return ''
+  return `${pad2(Number(match[2]))}-${pad2(Number(match[3]))} ${pad2(Number(match[4]))}:${match[5]}`
+}
+
+/** 过期 / 时间存疑的句尾标记；新鲜或没有时间就不加。 */
+function staleSuffix(status) {
+  const obj = isObject(status) ? status : {}
+  if (obj.fresh === false) {
+    const stamp = stampOf(obj.scanTs)
+    return stamp ? `（数据 ${stamp}，已过期）` : '（数据已过期）'
+  }
+  // 有扫描时间却判断不了新鲜度：如实标存疑，不冒充新鲜。
+  if (obj.fresh === null && asText(obj.scanTs)) {
+    const stamp = stampOf(obj.scanTs)
+    return stamp ? `（数据 ${stamp}，时效存疑）` : '（数据时效存疑）'
+  }
+  return ''
+}
+
+/** 没数据时说什么：区分「没跑过」「读不出来」「跑得不完整」，都不用「无法判断」搪塞。 */
+function noDataLine(status) {
+  const reason = asText(isObject(status) ? status.reason : '')
+  if (/不可读|读取失败/.test(reason)) return '检查结果读不出来，可能文件坏了。要我重跑一次吗？'
+  if (/发现列表|文件数|声称|缺少|不可信/.test(reason)) return '这次没查完整，结果不可信。要我重跑一遍吗？'
+  return '这项目还没检查过。要我查一遍吗？'
+}
+
+/** 一条高危发现的人话标签：先标题，再文件名，都没有就跳过。 */
+function labelOfTop(item) {
+  const title = plainTitle(item)
+  if (title) return title
+  const file = asText(item.file)
+  if (!file) return ''
+  const base = file.split(/[\\/]/).pop() || ''
+  return base
+}
+
+/**
+ * 需要人拿主意的那句话。
+ *
+ * 对「听不懂的人」说话的要点：先说他该做什么，再指最要紧的那一个。
+ * 不写「N 条要你拍板」——「拍板」是内部行话，「件」才是人话。
+ */
+function decideLine(top) {
+  const count = top.length
+  const labels = [...new Set(top.map(labelOfTop).filter((label) => label !== ''))].slice(0, 2)
+  if (count === 1) {
+    return labels.length > 0 ? `有 1 件等你拿主意：${labels[0]}。要我细说吗？` : '有 1 件等你拿主意，展开能看到在哪'
+  }
+  const head = count >= 3 ? '至少 3 件' : `${count} 件`
+  const where = labels.length > 0 ? `，主要在${labels.join('、')}` : ''
+  return `${head}等你拿主意${where}。想看吗？`
+}
+
+/**
+ * 有数据但没有需要人拿主意的那句话。
+ *
+ * 这里最容易犯两个错：一是把「高危 4 / 中危 15 / 低危 1」三档数字堆在一起，
+ * 二是不说「所以跟你有什么关系」。改法：一句话给出结论（要不要动手），再给一个选择。
+ */
+function quietLine(status, high, medium, low) {
+  if (high !== null && high > 0) {
+    // 有「高危」但都核实为误报：用户真正关心的是「我还用不用管」
+    if (medium !== null && medium > 0) {
+      return `${high} 件查下来是误报，另 ${medium} 件不急。想看那 ${medium} 件吗？`
+    }
+    return `${high} 件查下来都是误报，不用管`
+  }
+  if (medium !== null && medium > 0) {
+    return `${medium} 个地方能改进，都不急。想看最值得动的几个吗？`
+  }
+  if (low !== null && low > 0) {
+    return `${low} 个都是小建议，不用管`
+  }
+  if (high === null && medium === null && low === null) {
+    return '结果数据不全，看不出要不要动手'
+  }
+  const totalFiles = countOf(status.totalFiles)
+  if (totalFiles !== null) return `看了 ${totalFiles} 个文件，没发现要动手的`
+  return '这次没发现要动手的'
+}
+
+/** 字数上限：超长只截正文，句尾事实（过期标记）整段保留。 */
+function fit(body, suffix) {
+  const room = MAX_LEN - Array.from(suffix).length
+  const limit = Math.max(MIN_BODY, room)
+  const chars = Array.from(body)
+  const trimmed = chars.length <= limit ? body : `${chars.slice(0, limit - 1).join('')}…`
+  return `${trimmed}${suffix}`
+}
+
+/**
+ * 把 report-probe 的 status() 翻译成一句人话结论。
+ *
+ * @param {{
+ *   available?: boolean,
+ *   totalFiles?: number | null,
+ *   high?: number | null,
+ *   medium?: number | null,
+ *   low?: number | null,
+ *   top?: Array<{ title?: string, file?: string, severity?: string }>,
+ *   scanTs?: string,
+ *   fresh?: boolean | null,
+ *   reason?: string,
+ * } | null | undefined} status report-probe.status() 的形状（允许更少字段）
+ * @returns {string} 不超过 60 字的中文结论
+ */
+export function auditConclusion(status) {
+  const obj = isObject(status) ? status : {}
+
+  if (obj.available !== true) {
+    return fit(noDataLine(obj), '')
+  }
+
+  const high = countOf(obj.high)
+  const medium = countOf(obj.medium)
+  const low = countOf(obj.low)
+  const top = Array.isArray(obj.top) ? obj.top.filter(isObject) : []
+
+  const body = top.length > 0 ? decideLine(top) : quietLine(obj, high, medium, low)
+  return fit(body, staleSuffix(obj))
+}

@@ -1,0 +1,8 @@
+# coderef-ui bundle patch —— 按 id 定位插入 Client 行。
+# 行形态照 packages/bundle/web-app/cordis.patch.yml:379-380 的 ui-tool 行：
+#   - id: ui-tool
+#     name: '@deepseek-ai/dsh-client-ui-tool'
+# 本 patch 只插入自有行，id 唯一，不依赖位置/顺序（特别设定文档.md:224-226）。
+- insert:
+    - id: coderef-ui
+      name: '@local/dsh-coderef-ui'

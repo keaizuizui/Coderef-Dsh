@@ -1,0 +1,637 @@
+/**
+ * P0 declarations: the dream's acceptance gate and the system's self-proof.
+ *
+ * Two declarations are checked here, and both are checked for the same
+ * reason: the failure they guard against is not a crash, it is a *lie*.
+ *
+ *   - `coderef_verify_findings` decides whether a finding is proven, refuted
+ *     or unknown. The dangerous case is the third one: an unverifiable
+ *     finding rendered with the wording of a proof is how a model comes to
+ *     act on something nobody checked.
+ *   - `coderef_dispatch_metrics` reports whether the guards are actually
+ *     firing. The dangerous case is an empty audit log read as "zero
+ *     violations, all healthy" — zero measured and nothing measured are
+ *     different facts, and only one of them is good news.
+ *
+ * The fake backend speaks the kernel's real JSON shapes (read off the live
+ * kernel), so the assertions are written against what the kernel actually
+ * returns rather than against what the declaration hopes it returns. The last
+ * section runs against the real kernel.
+ */
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { createBackend } from '../src/backend/client.js'
+import { createKernelTool } from '../src/tools/factory.js'
+import {
+  createVerifyFindingsToolDefinition,
+  verifyFindingsToolSpec,
+} from '../src/tools/declarations/verify-findings.js'
+import {
+  createDispatchMetricsToolDefinition,
+  dispatchMetricsToolSpec,
+} from '../src/tools/declarations/dispatch-metrics.js'
+import { createMetricsProbe } from '../src/resident/metrics.js'
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+
+let passed = 0
+const check = async (label, fn) => {
+  await fn()
+  passed += 1
+  console.log(`  ok  ${label}`)
+}
+
+/** A kernel stand-in: records its calls and answers with a canned payload. */
+function fakeBackend(answer, { throws = null } = {}) {
+  const calls = []
+  return {
+    calls,
+    available: true,
+    async call(name, args, options) {
+      calls.push({ name, args, options })
+      if (throws !== null) throw throws
+      return typeof answer === 'function' ? answer(name, args) : answer
+    },
+  }
+}
+
+/**
+ * A verification answer in the kernel's real shape.
+ * @param {Array<{verdict: string, title?: string, file?: string}>} findings
+ */
+function verificationAnswer(findings) {
+  const tally = {
+    confirmed: 0,
+    refuted: 0,
+    partially_confirmed: 0,
+    file_exists_only: 0,
+    unverifiable: 0,
+  }
+  const results = findings.map((finding, index) => {
+    tally[finding.verdict] += 1
+    return {
+      title: finding.title ?? `论断 ${index + 1}`,
+      rule: '',
+      severity: 'major',
+      file: finding.file ?? null,
+      line: null,
+      verdict: finding.verdict,
+      label_zh: '',
+      rank: 0,
+      reason: finding.reason ?? '论断引用的代码符号在项目中真实存在',
+      evidence: {
+        graph_exists: true,
+        file: finding.file ?? null,
+        file_found: finding.file ? true : null,
+        line: null,
+        symbols: finding.symbols ?? [],
+        entry: null,
+        in_pipeline: null,
+      },
+    }
+  })
+  return {
+    ok: true,
+    graph_stats: { has_kg: true, db: '/tmp/kg.db' },
+    count: results.length,
+    tally,
+    results,
+    summary: `共核验 ${results.length} 条论断`,
+    tool: 'coderef_verify_findings',
+    project_path: '/project',
+  }
+}
+
+/** An observation answer in the kernel's real shape. */
+function metricsAnswer({ totalCalls = 0, checked = 0, hits = 0, injected = 0, available = 0 } = {}) {
+  return {
+    status: 'ok',
+    tool: 'coderef_dispatch_metrics',
+    project_path: '/project',
+    window_days: 7,
+    total_calls: totalCalls,
+    top_tools: [],
+    gate: {
+      checked,
+      hits,
+      hit_rate: checked > 0 ? Math.round((hits / checked) * 1000) / 1000 : 0,
+      by_gate: {},
+      top: [],
+    },
+    blocked: { count: 0, by_gate: {}, top_reasons: [] },
+    memory: {
+      injected,
+      available,
+      hit_rate: injected > 0 ? Math.round((available / injected) * 1000) / 1000 : 0,
+      note: 'hit_rate = 注入且可用的会话次数 / 注入次数；为空说明记忆层尚无内容',
+    },
+    freshness: { stale_calls: 0, code_newer_calls: 0, refresh_events: 0, top_refresh_actions: [] },
+    scope: { calls_with_rules: 0, max_rules: 0 },
+    dispatcher: { total: 0, by_status: {} },
+    note: '只统计 .coderef/audit_log 实际落盘记录；unknown/missing 是事实，不做推断补齐',
+  }
+}
+
+console.log('\n# verify_findings: the three outcomes')
+
+{
+  const backend = fakeBackend(verificationAnswer([
+    { verdict: 'confirmed', title: 'run 未处理空值', file: 'src/index.js', symbols: [{ symbol: 'run', found: true, callers: 2, callees: 0, node: 'run (/project/src/index.js:1)' }] },
+  ]))
+  const tool = createVerifyFindingsToolDefinition({ backend, projectRoot: () => '/project' })
+  const outcome = await tool.execute({
+    findings: [{ title: 'run 未处理空值', file: 'src/index.js', symbols: ['run'] }],
+  }, {})
+
+  await check('a confirmed finding is rendered as 已证实', () => {
+    assert.match(outcome.report, /已证实/)
+    assert.match(outcome.report, /verdict=confirmed/)
+  })
+  await check('the text carries the evidence behind the verdict', () => {
+    assert.match(outcome.report, /证据/)
+    assert.match(outcome.report, /src\/index\.js/)
+  })
+  await check('the model arguments are mapped onto the kernel arguments', () => {
+    assert.equal(backend.calls[0].name, 'coderef_verify_findings')
+    assert.equal(backend.calls[0].args.project_path, '/project')
+    assert.equal(backend.calls[0].args.findings[0].title, 'run 未处理空值')
+    assert.deepEqual(backend.calls[0].args.findings[0].symbols, ['run'])
+  })
+  await check('the kernel is asked inline, not backgrounded', () => {
+    // The kernel backgrounds this tool by default, which answers
+    // `{status:'running', task_id}` — a shape with no verdict in it.
+    assert.equal(backend.calls[0].args.background, false)
+  })
+}
+
+{
+  const backend = fakeBackend(verificationAnswer([
+    { verdict: 'refuted', title: '引用了不存在的文件', file: 'src/nope.js', reason: '论断所指文件在项目中不存在' },
+  ]))
+  const tool = createVerifyFindingsToolDefinition({ backend, projectRoot: () => '/project' })
+  const outcome = await tool.execute({
+    findings: [{ title: '引用了不存在的文件', file: 'src/nope.js' }],
+  }, {})
+
+  await check('a refuted finding is rendered as 已驳回', () => {
+    assert.match(outcome.report, /已驳回/)
+    assert.match(outcome.report, /verdict=refuted/)
+  })
+  await check('a refuted finding is not dressed up as a proof', () => {
+    assert.doesNotMatch(outcome.report, /已证实/)
+  })
+}
+
+{
+  const backend = fakeBackend(verificationAnswer([
+    { verdict: 'unverifiable', title: '含糊的论断', reason: '论断未包含可静态核验的符号或文件引用，无法确证' },
+  ]))
+  const tool = createVerifyFindingsToolDefinition({ backend, projectRoot: () => '/project' })
+  const outcome = await tool.execute({ findings: [{ title: '含糊的论断' }] }, {})
+
+  await check('an unverifiable finding is rendered as 无法核验', () => {
+    assert.match(outcome.report, /无法核验/)
+    assert.match(outcome.report, /verdict=unverifiable/)
+  })
+  await check('an unverifiable finding is never rendered as 已证实', () => {
+    // The word must not appear anywhere — not even next to a count of zero.
+    assert.doesNotMatch(outcome.report, /已证实/)
+  })
+  await check('an unverifiable finding is not counted as a proof in the headline', () => {
+    assert.match(outcome.report, /论断核验：1 条 —— 无法核验 1 条/)
+  })
+}
+
+{
+  const backend = fakeBackend(verificationAnswer([
+    { verdict: 'partially_confirmed', title: '部分符号存在' },
+    { verdict: 'file_exists_only', title: '只有文件存在' },
+  ]))
+  const tool = createVerifyFindingsToolDefinition({ backend, projectRoot: () => '/project' })
+  const outcome = await tool.execute({
+    findings: [{ title: '部分符号存在' }, { title: '只有文件存在' }],
+  }, {})
+
+  await check('partially confirmed and file-exists-only are both 无法核验', () => {
+    assert.match(outcome.report, /verdict=partially_confirmed/)
+    assert.match(outcome.report, /verdict=file_exists_only/)
+    assert.doesNotMatch(outcome.report, /已证实/)
+  })
+  await check('the two unknown findings are counted as unknown, not as proofs', () => {
+    assert.match(outcome.report, /论断核验：2 条 —— 无法核验 2 条/)
+  })
+}
+
+console.log('\n# verify_findings: the content assertion')
+
+{
+  // The kernel's tally is the number the model reads. If it disagrees with
+  // the per-finding verdicts, the tally is the lie.
+  const answer = verificationAnswer([{ verdict: 'unverifiable', title: '含糊的论断' }])
+  answer.tally.confirmed = 1
+  const backend = fakeBackend(answer)
+  const tool = createVerifyFindingsToolDefinition({ backend, projectRoot: () => '/project' })
+
+  await check('a tally that inflates the confirmed bucket is refused', async () => {
+    await assert.rejects(
+      () => tool.execute({ findings: [{ title: '含糊的论断' }] }, {}),
+      /未通过内容断言/,
+    )
+  })
+  await check('the refusal names the count that disagrees', async () => {
+    await assert.rejects(
+      () => tool.execute({ findings: [{ title: '含糊的论断' }] }, {}),
+      /tally\.confirmed=1 与逐条核验的 0 条不符/,
+    )
+  })
+}
+
+{
+  const backend = fakeBackend({ ok: true, graph_stats: { has_kg: true }, count: 0, tally: {}, results: [] })
+  const tool = createVerifyFindingsToolDefinition({ backend, projectRoot: () => '/project' })
+
+  await check('an empty result set is refused rather than read as "nothing found"', async () => {
+    await assert.rejects(() => tool.execute({ findings: [{ title: 'x' }] }, {}), /未通过内容断言/)
+  })
+  await check('the refusal says the findings were never checked', async () => {
+    await assert.rejects(() => tool.execute({ findings: [{ title: 'x' }] }, {}), /没有核验任何一条论断/)
+  })
+}
+
+{
+  const backend = fakeBackend({
+    ok: false,
+    graph_stats: { has_kg: false, db: '/tmp/none.db' },
+    summary: '知识图谱不存在(/tmp/none.db)，请先运行 coderef_audit 或 coderef_memory(action=sync) 构建知识图谱后再核验',
+    results: [],
+  })
+  const tool = createVerifyFindingsToolDefinition({ backend, projectRoot: () => '/project' })
+  const outcome = await tool.execute({ findings: [{ title: 'x' }] }, {})
+
+  await check('a missing knowledge graph is reported as 无法核验, not as a failure', () => {
+    assert.match(outcome.report, /无法核验/)
+    assert.match(outcome.report, /知识图谱不存在/)
+  })
+  await check('a missing knowledge graph never produces a verdict', () => {
+    assert.doesNotMatch(outcome.report, /已证实|已驳回/)
+  })
+}
+
+{
+  const backend = fakeBackend(verificationAnswer([{ verdict: 'confirmed', title: 'ok' }]))
+  const tool = createVerifyFindingsToolDefinition({ backend, projectRoot: () => '/project' })
+
+  await check('an empty findings list is refused before the kernel is called', async () => {
+    await assert.rejects(() => tool.execute({ findings: [] }, {}), /参数映射失败/)
+    assert.equal(backend.calls.length, 0)
+  })
+  await check('a finding without a title is refused before the kernel is called', async () => {
+    await assert.rejects(() => tool.execute({ findings: [{ detail: 'no title' }] }, {}), /参数映射失败/)
+    assert.equal(backend.calls.length, 0)
+  })
+}
+
+console.log('\n# dispatch_metrics: the tool the model can ask')
+
+{
+  const backend = fakeBackend(metricsAnswer({ totalCalls: 84, checked: 84, hits: 10, injected: 40, available: 12 }))
+  const tool = createDispatchMetricsToolDefinition({ backend, projectRoot: () => '/project' })
+  const outcome = await tool.execute({}, {})
+
+  await check('the hit rate reaches the model as a number', () => {
+    assert.match(outcome.report, /闸门命中率 12%/)
+    assert.match(outcome.report, /检查 84 次 \/ 命中 10 次/)
+  })
+  await check('the injection rate reaches the model as a number', () => {
+    assert.match(outcome.report, /记忆注入命中率 30%/)
+  })
+  await check('the model arguments are mapped onto the kernel arguments', () => {
+    assert.equal(backend.calls[0].name, 'coderef_dispatch_metrics')
+    assert.equal(backend.calls[0].args.project_path, '/project')
+    assert.equal(backend.calls[0].args.days, 7)
+  })
+}
+
+{
+  const backend = fakeBackend(metricsAnswer())
+  const tool = createDispatchMetricsToolDefinition({ backend, projectRoot: () => '/project' })
+  const outcome = await tool.execute({}, {})
+
+  await check('an empty audit log is reported as 不可算', () => {
+    assert.match(outcome.report, /不可算/)
+    assert.match(outcome.report, /尚无审计记录/)
+  })
+  await check('an empty audit log is never rendered as "0 拦截"', () => {
+    assert.doesNotMatch(outcome.report, /0 拦截|0 命中|拦截 0 次/)
+  })
+  await check('an empty audit log is not rendered as a healthy zero', () => {
+    assert.doesNotMatch(outcome.report, /闸门命中率 0%/)
+  })
+}
+
+{
+  // The kernel's own numbers disagreeing with each other is a broken answer.
+  const answer = metricsAnswer({ totalCalls: 10, checked: 4, hits: 9 })
+  const backend = fakeBackend(answer)
+  const tool = createDispatchMetricsToolDefinition({ backend, projectRoot: () => '/project' })
+
+  await check('a gate count that contradicts itself is refused', async () => {
+    await assert.rejects(() => tool.execute({}, {}), /未通过内容断言/)
+  })
+  await check('the refusal names the contradiction', async () => {
+    await assert.rejects(() => tool.execute({}, {}), /gate\.hits=9 大于 gate\.checked=4/)
+  })
+}
+
+console.log('\n# dispatch_metrics: the metrics probe')
+
+{
+  const backend = fakeBackend(metricsAnswer({ totalCalls: 84, checked: 84, hits: 10, injected: 40, available: 12 }))
+  const probe = createMetricsProbe({ backend, projectRoot: () => '/project' })
+  await probe.refresh()
+
+  await check('the probe summary says how many attempts were checked, in a sentence', () => {
+    assert.match(probe.summary(), /检查了 84 次动手/)
+    assert.match(probe.summary(), /其中 10 次没放行/)
+    assert.doesNotMatch(probe.summary(), /命中率|检查 84 次 \/ 命中 10 次/, '不再堆 slash 分隔的计数')
+  })
+  await check('the probe summary says what the memory was worth, not a percentage', () => {
+    assert.match(probe.summary(), /有 28 轮没找到可用内容/)
+    assert.doesNotMatch(probe.summary(), /注入命中率/)
+  })
+  await check('the probe asks the kernel for the aggregation', () => {
+    assert.equal(backend.calls[0].name, 'coderef_dispatch_metrics')
+    assert.equal(backend.calls[0].args.project_path, '/project')
+  })
+}
+
+{
+  const backend = fakeBackend(metricsAnswer())
+  const probe = createMetricsProbe({ backend, projectRoot: () => '/project' })
+  await probe.refresh()
+
+  await check('the probe says the log is empty instead of "not computable"', () => {
+    assert.match(probe.summary(), /账本里一条记录都还没有/)
+    assert.match(probe.summary(), /不是「一切正常」/)
+  })
+  await check('the probe never writes "0 拦截" when there are no records', () => {
+    assert.doesNotMatch(probe.summary(), /0 拦截|0 命中/)
+  })
+  await check('the probe never writes a zero hit rate when there are no records', () => {
+    assert.doesNotMatch(probe.summary(), /0%|命中率/)
+  })
+}
+
+{
+  const backend = fakeBackend(metricsAnswer({ totalCalls: 5, checked: 0, hits: 0, injected: 0, available: 0 }))
+  const probe = createMetricsProbe({ backend, projectRoot: () => '/project' })
+  await probe.refresh()
+
+  await check('records without a gate check say the count cannot be stated', () => {
+    assert.match(probe.summary(), /没有一次把关记录/)
+    assert.match(probe.summary(), /不是零，是没测到/)
+  })
+  await check('records without a memory injection say none was carried', () => {
+    assert.match(probe.summary(), /一次都没带上/)
+  })
+}
+
+{
+  const backend = fakeBackend(null, { throws: new Error('内核不可用：kernel unavailable') })
+  const probe = createMetricsProbe({ backend, projectRoot: () => '/project' })
+
+  await check('a throwing backend does not throw out of refresh()', async () => {
+    await assert.doesNotReject(() => probe.refresh(), '采集抛错必须被 refresh 吞掉并记账')
+  })
+  await check('a failed collection is reported as uncertainty instead of a rate', () => {
+    assert.match(probe.summary(), /读不到我自己的账本/)
+    assert.match(probe.summary(), /不确定/)
+  })
+  await check('a failed collection is never read as a healthy zero', () => {
+    assert.doesNotMatch(probe.summary(), /0 拦截|0%/)
+  })
+  await check('the failure is kept for the status report', () => {
+    assert.match(probe.status().lastError, /内核不可用/)
+  })
+}
+
+{
+  const probe = createMetricsProbe({ backend: fakeBackend(metricsAnswer()), projectRoot: () => '/project' })
+
+  await check('the probe says nothing before it has measured anything', () => {
+    assert.equal(probe.summary(), '')
+  })
+}
+
+{
+  const backend = fakeBackend(metricsAnswer({ totalCalls: 84, checked: 84, hits: 10 }))
+  const probe = createMetricsProbe({ backend, projectRoot: () => '/project', options: { minIntervalMs: 300_000 } })
+  await probe.refresh()
+  await probe.refresh()
+
+  await check('a poll inside the interval reuses the last measurement', () => {
+    assert.equal(backend.calls.length, 1)
+  })
+
+  await probe.refresh('forced', { force: true })
+  await check('a forced poll asks the kernel again', () => {
+    assert.equal(backend.calls.length, 2)
+  })
+}
+
+console.log('\n# the factory contract these declarations rely on')
+
+{
+  // A declaration without an assertion must fail, not pass silently. The
+  // declaration builders here are the ones under test, so the assertion is
+  // removed from a real spec rather than from a synthetic one.
+  const spec = verifyFindingsToolSpec({ backend: fakeBackend(verificationAnswer([{ verdict: 'confirmed' }])), projectRoot: () => '/project' })
+  delete spec.assert
+  const { call } = createKernelTool(spec)
+  const outcome = await call({ findings: [{ title: 'x' }] })
+
+  await check('a declaration without an assertion is refused', () => {
+    assert.equal(outcome.isError, true)
+  })
+  await check('the refusal says the assertion is missing', () => {
+    assert.match(outcome.content[0].text, /未声明内容断言/)
+  })
+  await check('the unverified answer never reaches the model', () => {
+    assert.doesNotMatch(outcome.content[0].text, /已证实/)
+  })
+}
+
+{
+  const spec = dispatchMetricsToolSpec({ backend: fakeBackend(metricsAnswer()), projectRoot: () => '/project' })
+  delete spec.assert
+  const { call } = createKernelTool(spec)
+  const outcome = await call({})
+
+  await check('the same holds for the metrics declaration', () => {
+    assert.equal(outcome.isError, true)
+    assert.match(outcome.content[0].text, /未声明内容断言/)
+  })
+}
+
+{
+  const backend = fakeBackend(null, { throws: new Error('内核不可用：kernel unavailable') })
+  const tool = createVerifyFindingsToolDefinition({ backend, projectRoot: () => '/project' })
+
+  await check('a throwing kernel becomes a structured error', async () => {
+    await assert.rejects(() => tool.execute({ findings: [{ title: 'x' }] }, {}), /未通过内容断言/)
+  })
+  await check('the structured error names the cause', async () => {
+    await assert.rejects(() => tool.execute({ findings: [{ title: 'x' }] }, {}), /内核调用失败.*内核不可用/)
+  })
+  await check('a throwing kernel never produces a verdict', async () => {
+    await assert.rejects(() => tool.execute({ findings: [{ title: 'x' }] }, {}), /^(?!.*已证实).*$/)
+  })
+}
+
+{
+  const backend = fakeBackend(null, { throws: new Error('内核不可用：kernel unavailable') })
+  const tool = createDispatchMetricsToolDefinition({ backend, projectRoot: () => '/project' })
+
+  await check('a throwing kernel becomes a structured error here too', async () => {
+    await assert.rejects(() => tool.execute({}, {}), /未通过内容断言/)
+  })
+  await check('a throwing kernel never produces a zero rate here either', async () => {
+    await assert.rejects(() => tool.execute({}, {}), /^(?!.*0 拦截).*$/)
+  })
+}
+
+console.log('\n# the real kernel')
+
+{
+  const python = process.env.CODEREF_PYTHON ?? join(repoRoot, 'yilai', 'pyenv', 'coderef', 'Scripts', 'python.exe')
+  const home = process.env.CODEREF_HOME ?? join(repoRoot, 'mods', 'coderef-ai')
+
+  if (!existsSync(python) || !existsSync(join(home, 'core', 'mcp_server.py'))) {
+    console.log(`  --  skipped: kernel not installed (${python})`)
+  } else {
+    const backend = createBackend({
+      command: python,
+      args: ['-m', 'core.mcp_server'],
+      cwd: home,
+      env: { CODEREF_TOOL_PROFILE: 'full', CODEREF_AUTO_SETUP: '0', PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
+      timeoutMs: 120_000,
+    })
+    const started = await backend.start()
+    await check('the kernel answers', () => {
+      assert.equal(started, true, backend.error)
+    })
+
+    const root = mkdtempSync(join(tmpdir(), 'coderef-p0-'))
+    mkdirSync(join(root, 'src'), { recursive: true })
+    writeFileSync(join(root, 'src', 'index.js'), 'export function run(x) {\n  return x + 1\n}\n', 'utf8')
+
+    // The knowledge graph has to exist before a verdict can be reached at
+    // all: without it the kernel answers "图谱不存在" and there is nothing
+    // to verify.
+    await backend.call(
+      'coderef_memory',
+      { project_path: root, action: 'sync', mode: 'full', background: false },
+      { timeoutMs: 180_000 },
+    )
+
+    const raw = await backend.call(
+      'coderef_verify_findings',
+      {
+        project_path: root,
+        background: false,
+        findings: [
+          { title: 'run 可能未处理空值', file: 'src/index.js', symbols: ['run'], severity: 'major' },
+          { title: '引用了不存在的文件', file: 'src/nope.js', severity: 'minor' },
+        ],
+      },
+      { timeoutMs: 180_000 },
+    )
+
+    await check('the real kernel answers with a verdict on every finding', () => {
+      assert.equal(raw.ok, true)
+      assert.equal(raw.results.length, 2)
+      for (const finding of raw.results) {
+        assert.equal(typeof finding.verdict, 'string')
+        assert.ok(finding.verdict.length > 0, 'verdict must not be empty')
+        assert.equal(typeof finding.reason, 'string')
+        assert.ok(finding.evidence !== undefined, 'evidence must be present')
+      }
+    })
+    await check('the real kernel proves the existing symbol and refutes the missing file', () => {
+      const verdicts = raw.results.map(f => f.verdict)
+      assert.ok(verdicts.includes('confirmed'), `expected a confirmed verdict, got ${verdicts.join(',')}`)
+      assert.ok(verdicts.includes('refuted'), `expected a refuted verdict, got ${verdicts.join(',')}`)
+    })
+    await check('the real tally agrees with the real verdicts', () => {
+      const confirmed = raw.results.filter(f => f.verdict === 'confirmed').length
+      const refuted = raw.results.filter(f => f.verdict === 'refuted').length
+      assert.equal(raw.tally.confirmed, confirmed)
+      assert.equal(raw.tally.refuted, refuted)
+    })
+
+    const tool = createVerifyFindingsToolDefinition({ backend, projectRoot: () => root })
+    const outcome = await tool.execute({
+      findings: [
+        { title: 'run 可能未处理空值', file: 'src/index.js', symbols: ['run'] },
+        { title: '引用了不存在的文件', file: 'src/nope.js' },
+      ],
+    }, {})
+
+    await check('the declaration renders the real verdicts', () => {
+      assert.match(outcome.report, /已证实/)
+      assert.match(outcome.report, /已驳回/)
+      assert.match(outcome.report, /verdict=confirmed/)
+      assert.match(outcome.report, /verdict=refuted/)
+    })
+    await check('the declaration passes the real answer through its own assertion', () => {
+      assert.equal(outcome.report.includes('已证实 1 条'), true)
+    })
+
+    // An observation answer with records on disk: the kernel reads the audit
+    // log, so the log has to exist for the numbers to mean anything. The
+    // kernel names the file by its own local date, so the local date is used
+    // here too — a UTC-named file would be invisible.
+    const now = new Date()
+    const day = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
+    const logDir = join(root, '.coderef', 'audit_log')
+    mkdirSync(logDir, { recursive: true })
+    writeFileSync(join(logDir, `${day}.jsonl`), [
+      JSON.stringify({ tool: 'coderef_scan', gate: { result: 'hit', hits: ['G-A'] }, memory_digest: { injected: true, available: true } }),
+      JSON.stringify({ tool: 'coderef_scan', gate: { result: 'pass' } }),
+    ].join('\n') + '\n', 'utf8')
+
+    const observed = await backend.call(
+      'coderef_dispatch_metrics',
+      { project_path: root, days: 7 },
+      { timeoutMs: 60_000 },
+    )
+    await check('the real kernel counts the records that were written', () => {
+      assert.equal(observed.status, 'ok')
+      assert.ok(observed.total_calls >= 2, `expected at least 2 records, got ${observed.total_calls}`)
+      assert.equal(observed.gate.checked >= 2, true)
+      assert.equal(observed.gate.hits >= 1, true)
+    })
+
+    const metricsTool = createDispatchMetricsToolDefinition({ backend, projectRoot: () => root })
+    const metricsOutcome = await metricsTool.execute({}, {})
+    await check('the declaration renders the real hit rate', () => {
+      assert.match(metricsOutcome.report, /闸门命中率/)
+      assert.doesNotMatch(metricsOutcome.report, /不可算/, 'records exist, so the rate must be computable')
+    })
+
+    const probe = createMetricsProbe({ backend, projectRoot: () => root })
+    await probe.refresh()
+    await check('the probe reports the real counts in a sentence, not a rate', () => {
+      assert.match(probe.summary(), /检查了 \d+ 次动手/)
+      assert.match(probe.summary(), /次没放行/)
+      assert.doesNotMatch(probe.summary(), /命中率|%/, '真实记录下也要说人话，不回报百分比')
+    })
+
+    backend.close()
+  }
+}
+
+console.log(`\n${passed} checks passed\n`)

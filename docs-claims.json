@@ -1,0 +1,107 @@
+[
+  {
+    "claim": "lineage 的 patch 校验以 git apply 优先且缺命令时显式 SKIP",
+    "evidence": {
+      "file": "coderef-dsh/test/lineage.mjs",
+      "mustContain": "git', ['apply', '--check'"
+    }
+  },
+  {
+    "claim": "批准权不可自批：审计者/主 AI 自批被拒，stage 工具确认被拒不谎报成功（行为断言）",
+    "evidence": {
+      "file": "coderef-dsh/test/approval-credential.mjs",
+      "contains": "stage 工具不谎报成功"
+    }
+  },
+  {
+    "claim": "指标零分母输出 null 而非 0；度量不读内核 gate.hit_rate（checked=0 不得误读为健康）",
+    "evidence": {
+      "file": "coderef-dsh/src/metrics/indicators.js",
+      "contains": "value: null"
+    }
+  },
+  {
+    "claim": "真身定性唯一 + architecture 以 inject 信号接入且不注册 guard：内核 arch_audit.identity 给结构化结论（verdict+refs），裸 fan_in 只是信号不是判据、归属由人拍板；注入 priority 3 低于 [拦截]，不写自动判定、不注册 guard（真 assert 行为断言）",
+    "evidence": {
+      "file": "coderef-dsh/test/architecture-inject.mjs",
+      "contains": "注入路径不注册任何 guard"
+    }
+  },
+  {
+    "claim": "快照保留不可信标记",
+    "evidence": {
+      "file": "coderef-dsh/src/metrics/diff.js",
+      "contains": "significant"
+    }
+  },
+  {
+    "claim": "五道 guard 的 fail-open 有行为测试（共用 guarded() 包装器；测试触发 guard 抛错，断言调用不阻断且 guard_error 落盘）",
+    "evidence": {
+      "file": "coderef-dsh/test/guard-behavior.mjs",
+      "contains": "assert.equal(result, undefined, 'fail-open: guard 抛错时不得阻断调用')"
+    }
+  },
+  {
+    "claim": "audit 声明不再使用非法 schema 写法",
+    "evidence": {
+      "file": "coderef-dsh/src/tools/stage.js",
+      "mustNotContain": "required: true }"
+    }
+  },
+  {
+    "claim": "patch 0004 已写入内核 dispatcher（符号级证据；行为级需内核测试输出）",
+    "evidence": {
+      "file": "coderef-ai/core/dispatcher.py",
+      "contains": "intent_id"
+    }
+  },
+  {
+    "claim": "角色只由 roles 配置映射提供；工具参数里的 role 自述无效，伪造 agent.role 被映射覆盖",
+    "evidence": {
+      "file": "coderef-dsh/test/intent-bind.mjs",
+      "contains": "assert.equal(spoof, undefined, '工具参数里的 role 自述不得生效')"
+    }
+  },
+  {
+    "claim": "coderef_intent_bind 的 tier 必须显式给出 L0/L1/L2，非法值拒绝且不默认 L0",
+    "evidence": {
+      "file": "coderef-dsh/test/intent-bind.mjs",
+      "contains": "tier 必须显式给出 L0\\/L1\\/L2 之一（不默认 L0）"
+    }
+  },
+  {
+    "claim": "bind 冲突返回 B 已有的 {ok:false, conflict:true, reason}，不静默覆盖",
+    "evidence": {
+      "file": "coderef-dsh/test/intent-bind.mjs",
+      "contains": "assert.equal(raw.conflict, true)"
+    }
+  },
+  {
+    "claim": "拒绝日志 role 字段由配置映射写入且有四条行为断言（含未映射与伪造 role）",
+    "evidence": {
+      "file": "coderef-dsh/test/denial-role.mjs",
+      "contains": "assert.equal(entry.role, 'main_ai')"
+    }
+  },
+  {
+    "claim": "P2 interpret 坏路径已修：patch 0005 应用后 REPRO=NO（修复前后同一脚本可复跑）",
+    "evidence": {
+      "file": "coderef-dsh/test/interpret-repro.mjs",
+      "contains": "REPRO=NO：坏路径未被物化"
+    }
+  },
+  {
+    "claim": "拦截回注与治理状态同轮注入，状态行反映真实开关（默认关闭可见，说人话不含配置键），[拦截] 仍为最高优先级",
+    "evidence": {
+      "file": "coderef-dsh/test/governance-status.mjs",
+      "contains": "不管谁能动哪些工具（写文件那层还拦着）"
+    }
+  },
+  {
+    "claim": "生效禁令只从已确认 L0/L1 的 forbid 模式读取；无意图写「无生效禁令」，不编造",
+    "evidence": {
+      "file": "coderef-dsh/test/governance-status.mjs",
+      "contains": "无生效禁令"
+    }
+  }
+]

@@ -1,0 +1,485 @@
+# CodeRef 5.21.22 本地扩展 —— 注意：这不是「上游缺陷修复」，是能力扩展
+#
+# 性质：原版是 Python 项目治理工具（README 首行：Python 3.10+）。它的
+# ast_parser 模块首行就写明「用 Python ast 模块做精确代码理解」，图谱的
+# 符号级能力因此只覆盖 Python。把治理范围扩到 JS/TS 属于新增能力，
+# 不应表述为「修 bug」。
+#
+# 本补丁里只有两处是可独立成立的缺陷（与语言无关或对 JS 路径有误）：
+#   1. _build_import_scope 把 '../x/y.js' 解析成 'src//x/y/js'（后缀当目录）
+#   2. query_impact 未归一化路径分隔符，Windows 上传正斜杠恒不匹配
+#      —— 两个调用方（memory_layer / pr_kg）都是直传，没有任何归一化
+#
+# 其余改动（ts_compat / ast_parser_ts / 符号节点补建）都是扩展：
+#   3. core/ts_compat.py（新增）解析器兼容层：旧包失败回退新版 tree-sitter
+#   4. core/ast_parser_ts.py（新增）JS/TS 的 tree-sitter 后端，产出同构 AstFileResult
+#   5. ast_parser.parse_content 按扩展名分派
+#   6. code_knowledge_graph._register_ast_symbols 补建符号节点
+#
+# 基线：tarball 解出的 5.21.22（非 git 检出）
+# 上游若在同类位置修复，可按 hunk 平滑合并。
+# 应用：git apply -p1 < 本文件（在 coderef-ai 根目录）
+
+--- a/core/code_analyzer.py
++++ b/core/code_analyzer.py
+@@ -412,16 +412,26 @@
+             return None
+     
+     def _init_parsers(self):
+-        """初始化支持的语言解析器"""
+-        # tree_sitter_languages 在新版本中 API 有变化，这里改为 try/except 方式逐个尝试
+-        supported_langs = ['python', 'javascript', 'typescript', 'java', 'cpp', 'c', 'go', 'rust']
++        """初始化支持的语言解析器（旧包优先，回退新版按语言拆分的语法包）。
++
++        两者都只提供 `Parser.parse(bytes)`，后续提取逻辑无需区分来源。
++        关键点：一个都加载不到时必须显式告警——否则符号级能力全废而对外仍
++        表现为「分析成功」，图谱只会有文件节点、零条边。
++        """
++        from core.ts_compat import get_parser
++
++        supported_langs = ['python', 'javascript', 'typescript', 'tsx',
++                           'java', 'cpp', 'c', 'go', 'rust']
+         for lang in supported_langs:
+-            try:
+-                from tree_sitter_languages import get_parser
+-                self.parsers[lang] = get_parser(lang)
++            parser = get_parser(lang)
++            if parser is not None:
++                self.parsers[lang] = parser
+                 logger.debug(f"已加载 {lang} 解析器")
+-            except Exception as e:
+-                logger.debug(f"加载 {lang} 解析器失败（不影响基础分析）: {e}")
++        if not self.parsers:
++            logger.warning(
++                "未加载任何 AST 解析器：符号级分析不可用，图谱将只有文件节点。"
++                "请安装 tree-sitter 与对应语言包。"
++            )
+     
+     def _should_skip_large_file(self, file_path: str) -> bool:
+         """跳过超大文件，避免卡死"""
+--- a/core/ast_parser.py
++++ b/core/ast_parser.py
+@@ -202,7 +202,21 @@
+             return None
+ 
+     def parse_content(self, content: str, file_path: str = "<string>") -> Optional[AstFileResult]:
+-        """解析代码内容"""
++        """解析代码内容：Python 走标准库 ast，JS/TS 走 tree-sitter 后端。
++
++        为什么必须分派：标准库 `ast` 对 JS/TS 只会抛 SyntaxError，返回 None，
++        于是 `ast_results` 恒为空、图谱只有文件节点、零条边——而对非 Python
++        项目这不会报任何错，只是「安静地没有分析」。
++        """
++        if file_path != "<string>":
++            try:
++                from core import ast_parser_ts
++
++                if ast_parser_ts.supports(file_path):
++                    return ast_parser_ts.parse_content(content, file_path)
++            except Exception as e:  # noqa: BLE001 —— 后端不可用则退回标准库
++                logger.warning(f"[AstParser] JS/TS 后端不可用，回退标准库: {e}")
++
+         try:
+             tree = ast.parse(content, filename=file_path)
+         except SyntaxError as e:
+--- a/core/code_knowledge_graph.py
++++ b/core/code_knowledge_graph.py
+@@ -814,6 +814,13 @@
+             r["id"][4:] for r in self._conn.execute(
+                 "SELECT id FROM nodes WHERE type='module'")
+             if r["id"].startswith("mod:")}
++        # 第一趟：补建 AST 已解析出、但结构分析未收录的符号节点。
++        # CodeAnalyzer 不提取 JS/TS 的函数/类，非 Python 项目因此只有模块节点；
++        # 而 CALLS 建边前要走 _node_exists(callee_id) 校验，缺节点会把全部
++        # 调用边丢弃（实测 coderef-dsh：23 个 JS 文件、659 次调用 → 0 条边）。与
++        # _build_from_go 同口径：先把所有文件的符号注册完，再建边，避免
++        # 跨文件调用因遍历顺序漏建（被调方在后面的文件里）。
++        n += self._register_ast_symbols(ast_results, only_files)
+         for file_path, ar in ast_results.items():
+             if only_files is not None and self._norm_path(file_path) not in only_files:
+                 continue
+@@ -833,6 +840,16 @@
+                 caller_id = self._find_containing_node(rel, call.line)
+                 if not caller_id:
+                     caller_id = self._ast_containing_method_id(ar, module_key, call.line)
++                elif caller_id.startswith("class:"):
++                    # 命中类节点说明调用位于类体内，但方法节点行号缺失/不准
++                    # （如结构分析未收录该方法）时，类节点会把调用者粗化到类，
++                    # 使 self/cls/实例化调用的作用域解析全部失效。用 AST 结构
++                    # 定位到具体方法节点（且该节点确实已注册）才替换；否则保留
++                    # 类节点，不退化成更粗的 module。
++                    _ast_caller = self._ast_containing_method_id(
++                        ar, module_key, call.line)
++                    if _ast_caller and self._node_exists(_ast_caller):
++                        caller_id = _ast_caller
+                 if not caller_id:
+                     caller_id = f"mod:{module_key}"
+ 
+@@ -889,6 +906,45 @@
+ 
+         stats["nodes"] += n
+ 
++    def _register_ast_symbols(self, ast_results: dict, only_files=None) -> int:
++        """为 AST 结果补建缺失的 function/class 节点（仅建不存在的）。
++
++        id 约定与 _build_from_analysis 完全一致（`func:<模块key>:<名>` /
++        `class:<模块key>:<名>`，模块 key = 相对路径去扩展名），节点字段复用
++        _kg_function_node / _kg_class_node，保证 _resolve_scoped_call 推导出的
++        callee id 能与之精确命中。
++
++        只补 is_method=False 的顶层函数：类方法没有 parent_class 信息，
++        强行用同名 func: id 会与顶层函数/其他类同名方法互相覆盖；类方法
++        仍由方法节点（Python）或 module 兜底调用者覆盖，不在此建。
++        """
++        n = 0
++        for file_path, ar in ast_results.items():
++            if only_files is not None and self._norm_path(file_path) not in only_files:
++                continue
++            if self._is_excluded(file_path):
++                continue
++            module_key = _module_key(self.project_path, file_path)
++            for cls in getattr(ar, "classes", None) or ():
++                name = getattr(cls, "name", "")
++                if not name or name == "<anonymous>":
++                    continue
++                if self._node_exists(f"class:{module_key}:{name}"):
++                    continue
++                self._upsert_node(_kg_class_node(file_path, module_key, cls))
++                n += 1
++            for func in getattr(ar, "functions", None) or ():
++                if getattr(func, "is_method", False):
++                    continue
++                name = getattr(func, "name", "")
++                if not name or name == "<anonymous>":
++                    continue
++                if self._node_exists(f"func:{module_key}:{name}"):
++                    continue
++                self._upsert_node(_kg_function_node(file_path, module_key, func))
++                n += 1
++        return n
++
+     # ─── 从 Go 文件构建（flow_verify 跨语言补盲） ───
+ 
+     # Go 函数/方法定义：`func Name(` 或 `func (r *Recv) Name(`
+@@ -1117,10 +1173,19 @@
+             names = list(getattr(imp, "names", ()) or ())
+             if not module:
+                 continue
++            # JS/TS 的 import 串带扩展名（`./b.js`、`../intent/compile.js`），
++            # 而模块 key 是去扩展名的相对路径。不剥扩展名时 `.js` 会被当成
++            # 目录段（`b/js`），一条作用域都建不出来，跨文件 CALLS 全丢。
++            _ext = os.path.splitext(module)[1].lower()
++            if _ext in (".js", ".mjs", ".cjs", ".jsx",
++                        ".ts", ".mts", ".cts", ".tsx"):
++                module = module[:-len(_ext)]
+             if module.startswith("."):
+                 # 相对导入：以当前文件目录为基准向上 level-1 层
+                 level = len(module) - len(module.lstrip("."))
+-                rest = module.lstrip(".").replace(".", "/")
++                # lstrip("/") 防 base 与 rest 拼出 `src//intent/compile`
++                # 这样的双斜杠 key，_resolve_module_key 精确匹配会失败
++                rest = module.lstrip(".").replace(".", "/").lstrip("/")
+                 base = current_dir
+                 for _ in range(max(0, level - 1)):
+                     base = os.path.dirname(base)
+@@ -1556,9 +1621,13 @@
+         """修改影响分析：修改某个文件会影响哪些模块"""
+         self._connect()
+         # 找到文件中的所有节点
++        # 路径归一化后再匹配：nodes.file_path 在 Windows 上落库为反斜杠，
++        # 而调用方（插件、CLI、人）几乎都传正斜杠。直接 LIKE 会让 Windows 上的
++        # 影响面查询恒为 0——返回"没有影响"而不是"查不到"，因此长期未被发现。
++        needle = "%" + file_path.replace("\\", "/") + "%"
+         nodes = self._conn.execute(
+-            "SELECT id FROM nodes WHERE file_path LIKE ?",
+-            (f"%{file_path}%",)).fetchall()
++            "SELECT id FROM nodes WHERE REPLACE(file_path, '\\', '/') LIKE ?",
++            (needle,)).fetchall()
+         if not nodes:
+             return KGQueryResult(total=0, query_type="impact")
+ 
+--- /dev/null
++++ b/core/ts_compat.py
+@@ -0,0 +1,61 @@
++# -*- coding: utf-8 -*-
++"""tree-sitter 解析器兼容层。
++
++内核原先依赖 `tree_sitter_languages`（单包聚合），该包没有 CPython 3.13 的
++预编译轮子，于是在 3.13 上安装失败、`_init_parsers` 静默降级为「无解析器」，
++结果是图谱只有文件节点、零条边，audit 也失去符号级能力——而这一切对外表现
++为「正常运行」。
++
++本模块提供统一入口：先试旧包，失败则回退到新版 `tree-sitter` + 按语言拆分的
++语法包（两者都提供 `Parser.parse(bytes)`，调用方无需改动）。
++"""
++import logging
++from typing import Any, Dict, Optional
++
++logger = logging.getLogger(__name__)
++
++# 旧包语言名 -> (语法包名, 语言工厂函数名)
++_NEW_API: Dict[str, tuple] = {
++    "javascript": ("tree_sitter_javascript", "language"),
++    "typescript": ("tree_sitter_typescript", "language_typescript"),
++    "tsx": ("tree_sitter_typescript", "language_tsx"),
++    "python": ("tree_sitter_python", "language"),
++    "go": ("tree_sitter_go", "language"),
++    "rust": ("tree_sitter_rust", "language"),
++    "java": ("tree_sitter_java", "language"),
++    "cpp": ("tree_sitter_cpp", "language"),
++    "c": ("tree_sitter_c", "language"),
++}
++
++
++def get_parser(lang: str) -> Optional[Any]:
++    """返回某语言的 Parser；两条通道都不可用时返回 None。
++
++    调用方据此判断「有没有解析能力」，而不是拿到一个假对象继续跑。
++    """
++    try:
++        from tree_sitter_languages import get_parser as _legacy
++
++        return _legacy(lang)
++    except Exception:  # noqa: BLE001 —— 旧包不存在或该语言不支持，继续走新 API
++        pass
++
++    spec = _NEW_API.get(lang)
++    if spec is None:
++        return None
++    module_name, factory = spec
++    try:
++        import importlib
++
++        module = importlib.import_module(module_name)
++        from tree_sitter import Language, Parser
++
++        return Parser(Language(getattr(module, factory)()))
++    except Exception as e:  # noqa: BLE001
++        logger.debug(f"[ts_compat] {lang} 解析器不可用: {e}")
++        return None
++
++
++def available_languages() -> list:
++    """当前环境真正可用的语言列表（不做猜测，逐个试）。"""
++    return [lang for lang in _NEW_API if get_parser(lang) is not None]
+--- /dev/null
++++ b/core/ast_parser_ts.py
+@@ -0,0 +1,218 @@
++# -*- coding: utf-8 -*-
++"""JS/TS 的 AST 解析后端（tree-sitter）。
++
++`ast_parser.AstParser` 用标准库 `ast`，只认 Python。于是对 JS/TS 项目，
++图谱建图的 AST 路径恒为空：`ast_results` 空 → 只有文件节点、零条边。
++本模块补上这一半，产出与 Python 路径**同构**的 `AstFileResult`。
++
++设计取舍（宁可少、不可错）：
++- 只提取建边必需的东西：imports / functions / classes / calls；
++- 调用名用「最后一段标识符」（`a.b.c()` → `c`），与 Python 路径的
++  `logger.error` 口径保持宽松一致；
++- 解析失败返回 None，由调用方按「无结果」处理，绝不返回半成品。
++"""
++import logging
++from typing import List, Optional
++
++from core.ast_parser import (
++    AstCodeCall,
++    AstCodeClass,
++    AstCodeFunction,
++    AstCodeImport,
++    AstFileResult,
++)
++
++logger = logging.getLogger(__name__)
++
++# 扩展名 → (语法包, 语言工厂)
++_TS_LANGS = {
++    ".js": ("tree_sitter_javascript", "language"),
++    ".mjs": ("tree_sitter_javascript", "language"),
++    ".cjs": ("tree_sitter_javascript", "language"),
++    ".jsx": ("tree_sitter_javascript", "language"),
++    ".ts": ("tree_sitter_typescript", "language_typescript"),
++    ".mts": ("tree_sitter_typescript", "language_typescript"),
++    ".cts": ("tree_sitter_typescript", "language_typescript"),
++    ".tsx": ("tree_sitter_typescript", "language_tsx"),
++}
++
++_PARSER_CACHE = {}
++
++
++def _parser_for(ext: str):
++    """按扩展名取 Parser；不可用时返回 None。"""
++    spec = _TS_LANGS.get(ext)
++    if spec is None:
++        return None
++    if ext in _PARSER_CACHE:
++        return _PARSER_CACHE[ext]
++    module_name, factory = spec
++    try:
++        import importlib
++
++        module = importlib.import_module(module_name)
++        from tree_sitter import Language, Parser
++
++        parser = Parser(Language(getattr(module, factory)()))
++        _PARSER_CACHE[ext] = parser
++        return parser
++    except Exception as e:  # noqa: BLE001
++        logger.debug(f"[ts_ast] {ext} 解析器不可用: {e}")
++        _PARSER_CACHE[ext] = None
++        return None
++
++
++def supports(file_path: str) -> bool:
++    """该文件是否由本后端负责。"""
++    import os
++
++    return os.path.splitext(file_path)[1].lower() in _TS_LANGS
++
++
++def _text(node) -> str:
++    return node.text.decode("utf-8", errors="ignore") if node.text else ""
++
++
++def _walk(node):
++    """深度优先遍历（tree-sitter 不做递归限制保护，这里用显式栈）。"""
++    stack = [node]
++    while stack:
++        current = stack.pop()
++        yield current
++        stack.extend(reversed(current.children))
++
++
++def _line(node) -> int:
++    return node.start_point[0] + 1
++
++
++def _last_ident(name: str) -> str:
++    """`a.b.c` → `c`；`a?.b` → `b`；其余原样。"""
++    cleaned = name.replace("?.", ".").strip()
++    return cleaned.rsplit(".", 1)[-1] if "." in cleaned else cleaned
++
++
++def parse_content(content: str, file_path: str) -> Optional[AstFileResult]:
++    """解析一份 JS/TS 内容；失败返回 None。"""
++    import os
++
++    ext = os.path.splitext(file_path)[1].lower()
++    parser = _parser_for(ext)
++    if parser is None:
++        return None
++    try:
++        tree = parser.parse(content.encode("utf-8", errors="ignore"))
++    except Exception as e:  # noqa: BLE001
++        logger.debug(f"[ts_ast] 解析失败 {file_path}: {e}")
++        return None
++
++    result = AstFileResult(
++        file_path=file_path,
++        language="typescript" if ext in (".ts", ".mts", ".cts", ".tsx") else "javascript",
++        total_lines=content.count("\n") + 1,
++    )
++
++    for node in _walk(tree.root_node):
++        kind = node.type
++
++        if kind == "import_statement":
++            result.imports.append(_import_from(node))
++        elif kind == "function_declaration":
++            result.functions.append(_function_from(node))
++        elif kind == "method_definition":
++            fn = _function_from(node)
++            fn.is_method = True
++            result.functions.append(fn)
++        elif kind == "class_declaration":
++            result.classes.append(_class_from(node))
++        elif kind == "call_expression":
++            call = _call_from(node)
++            if call is not None:
++                result.calls.append(call)
++
++    # imports 里可能有空模块名（异常语法），统一剔除，避免下游建出空边
++    result.imports = [i for i in result.imports if i.module]
++    return result
++
++
++def _import_from(node) -> AstCodeImport:
++    module = ""
++    names: List[str] = []
++    for child in node.children:
++        if child.type == "string":
++            module = _text(child).strip("'\"`")
++        elif child.type == "import_clause":
++            for sub in _walk(child):
++                if sub.type in ("identifier", "property_identifier"):
++                    names.append(_text(sub))
++    return AstCodeImport(
++        module=module,
++        names=names,
++        is_from_import=len(names) > 0,
++        line=_line(node),
++        category="project" if module.startswith(".") else "unknown",
++    )
++
++
++def _function_from(node) -> AstCodeFunction:
++    name = ""
++    for child in node.children:
++        if child.type in ("identifier", "property_identifier"):
++            name = _text(child)
++            break
++    params: List[str] = []
++    for child in node.children:
++        if child.type == "formal_parameters":
++            params = [
++                _text(p)
++                for p in child.children
++                if p.type in ("identifier", "required_parameter",
++                              "optional_parameter", "rest_pattern")
++            ]
++    return AstCodeFunction(
++        name=name or "<anonymous>",
++        start_line=_line(node),
++        end_line=node.end_point[0] + 1,
++        parameters=params,
++        code=_text(node)[:2000],
++    )
++
++
++def _class_from(node) -> AstCodeClass:
++    name = ""
++    bases: List[str] = []
++    for child in node.children:
++        if child.type == "identifier":
++            name = _text(child)
++            break
++    for child in node.children:
++        if child.type == "class_heritage":
++            bases = [_text(b) for b in _walk(child)
++                     if b.type in ("identifier", "member_expression")]
++    return AstCodeClass(
++        name=name or "<anonymous>",
++        start_line=_line(node),
++        end_line=node.end_point[0] + 1,
++        base_classes=bases,
++    )
++
++
++def _call_from(node) -> Optional[AstCodeCall]:
++    callee = node.child_by_field_name("function")
++    if callee is None:
++        return None
++    raw = _text(callee)
++    if not raw:
++        return None
++    args = node.child_by_field_name("arguments")
++    return AstCodeCall(
++        func_name=raw,
++        line=_line(node),
++        is_method_call=callee.type == "member_expression",
++        args_count=len(args.children) if args is not None else 0,
++    )
++
++
++def call_target(call: AstCodeCall) -> str:
++    """建图用的目标符号名：取最后一段标识符。"""
++    return _last_ident(call.func_name)

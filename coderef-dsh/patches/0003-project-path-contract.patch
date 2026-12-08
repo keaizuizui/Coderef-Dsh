@@ -1,0 +1,38 @@
+# CodeRef 5.21.22 本地补丁：project_path 校验契约统一
+# 基线：tarball 解出的 5.21.22（该文件为 CRLF，diff 时按 --strip-trailing-cr 比较）
+#
+# 问题：coderef_scan_list 被列在路径校验的例外名单里（它「不依赖项目路径」），
+#       于是它会用坏路径调 audit_log，而 audit_log 的读路径会先把
+#       .coderef/audit_log/ 建出来——坏路径被物化成合法目录，之后其他工具
+#       再校验同一路径就通过了。
+#       实测中「6 个工具在坏路径上建目录」的元凶其实是这 1 个，其余 5 个是被
+#       连累（目录已被建出来，校验自然通过）。
+#
+# 修复：scan_list 的 project_path 改为可选但**给了就必须有效**。
+#
+# 实测：coderef_scan_list 传不存在的路径 → {"code":-32000,
+#       "message":"coderef_scan_list: project_path 目录不存在"}，且目录未被创建。
+#
+# 上游若在同类位置修复，可按 hunk 平滑合并。
+# 应用：git apply -p1 < 本文件（在 coderef-ai 根目录）
+
+--- a/core/mcp_server.py
++++ b/core/mcp_server.py
+@@ -1015,7 +1015,16 @@
+         # P1高-3：project_path 校验与规范化（coderef_scan_list / coderef_version
+         # 不依赖路径，跳过；coderef_gov_workspace 用 projects 数组而非 project_path，也跳过）。
+         # 无效路径返回结构化错误而非空成功；相对路径（../空串）拒绝，禁止越权扫描。
+-        if n not in ("coderef_scan_list", "coderef_gov_workspace", "coderef_version"):
++        if n == "coderef_scan_list":
++            # scan_list 本身不依赖项目路径，所以路径是可选的；但**给了就必须有效**。
++            # 它此前在例外名单里被完全跳过，于是会用坏路径调 audit_log，
++            # 而 audit_log 的读路径会先把 .coderef/audit_log 建出来——
++            # 坏路径被物化成合法目录，之后其他工具再校验同一路径就通过了。
++            # 契约不一致的源头在这一行。
++            raw_pp = a.get("project_path", "")
++            if raw_pp and str(raw_pp).strip():
++                a["project_path"] = self._validate_project_path(n, raw_pp)
++        elif n not in ("coderef_gov_workspace", "coderef_version"):
+             p = self._validate_project_path(n, p)
+             a["project_path"] = p
+             # 5.20.0 下次启动补梦：首次带项目路径的调用触发后台线程，

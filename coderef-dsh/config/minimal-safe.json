@@ -1,0 +1,13 @@
+{
+  "roleGuards": true,
+  "governance": true,
+  "roles": {
+    "s-primary": "primary",
+    "s-auditor": "auditor",
+    "s-sub": "sub"
+  },
+  "writeScopes": {
+    "primary": ["src/**"],
+    "auditor": [".coderef/audit-reports/**", "intent/.proposals/**"]
+  }
+}

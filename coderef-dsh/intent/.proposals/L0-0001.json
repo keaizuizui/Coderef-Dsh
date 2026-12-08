@@ -1,0 +1,24 @@
+{
+  "id": "L0-0001",
+  "tier": "L0",
+  "status": "proposed",
+  "supersedes": "intent/L0-0001.json",
+  "title": "coderef-dsh 不提供 MCP 出口",
+  "statement": "本仓库不得出现对外的 MCP transport、JSON-RPC 服务端，或为对外暴露工具而维护的 schema 清单。插件经 stdin/stdout 与 Python 内核通信属于进程内 IPC，不在禁止范围内——被禁止的是「对外出口」，不是「内部管道」；但这种报文的格式不得作为工具面暴露给任何外部宿主。",
+  "because": "MCP 提供不了 guard、pre-step 注入、jobs 三类接缝，留出口等于维护两套心智，且干预层在 MCP 宿主上全部失效。另一半理由同样重要：把内部 IPC 误判为出口，会逼人为了通过守卫而绕开内核通信，那才是真正的架构腐蚀。",
+  "provenance": {
+    "kind": "human",
+    "quote": "肯定不留mcp出口了，我们就是因为mcp解决不了，才转型了dsh插件",
+    "note": "边界补充来自实现复盘：插件内嵌 stdio client 消费内核的 JSON-RPC 报文，字面上落入 `**/*jsonrpc*` 与 `**/tools_manifest*` 的语义范围，需要区分「对外暴露」与「进程内通信」。"
+  },
+  "compiles_to": {
+    "kind": "forbid_paths",
+    "patterns": [
+      "**/mcp/**",
+      "**/*mcp_server*",
+      "**/*jsonrpc*",
+      "**/tools_manifest*",
+      "**/*mcp_out*"
+    ]
+  }
+}

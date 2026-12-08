@@ -1,0 +1,29 @@
+# 运行时产物：可由 audit / sync 重建，不进版本控制
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/.coderef/
+**/cache/
+**/data/
+**/logs/
+**/*.log
+
+# 敏感配置：含密钥，禁止提交
+**/config/config.json
+**/.env
+
+# 依赖
+**/node_modules/
+
+# 系统
+.DS_Store
+Thumbs.db
+
+# 备份与打包（不属于源码）
+**/.patch-backups/
+**/*.tar.gz
+**/*.tgz
+
+# 编辑器
+.vscode/
+.idea/

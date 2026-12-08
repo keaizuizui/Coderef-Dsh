@@ -1,0 +1,78 @@
+# CodeRef 5.21.22 本地补丁：dispatch 产物携带血缘 ID（intent_id / work_item_id）
+# 基线：tarball 解出的 5.21.22（部分文件在工作树为 CRLF，diff 用 --strip-trailing-cr 比较）
+#
+# 目的：补 G §5 的 dispatch 血缘断裂——task record / status / report 带上调用方
+#       传入的 intent_id / work_item_id，使 dispatch 产物能指回任务范围声明。
+#
+# 边界：只透传，不校验、不推断。内核不知道 L0/L1/L2 语义，不关联 gov_issue，
+#       不把内核闸门 G-A/B/C 冒充意图。没有传就是空串，插件侧渲染为"无血缘绑定"。
+#
+# 改动点：
+#   1. core/dispatcher.py :: execute() 增加两个可选参数并写入落盘 trace；
+#      status() / report() 从 trace 读回并放进返回体。
+#   2. core/mcp_server.py :: _dispatch_execute() 把调用方参数透传给 execute()。
+#
+# 应用：patch -p1 -t < 本文件（在 coderef-ai 根目录）
+
+--- a/core/dispatcher.py
++++ b/core/dispatcher.py
+@@ -298,8 +298,13 @@
+ 
+ 
+ def execute(plan_card: dict, runner: Callable, project_path: str,
+-            task_id: str = "", progress_cb=None) -> dict:
+-    """执行计划卡：逐步过闸门、违规自动补齐、轨迹落盘。"""
++            task_id: str = "", progress_cb=None,
++            intent_id: str = "", work_item_id: str = "") -> dict:
++    """执行计划卡：逐步过闸门、违规自动补齐、轨迹落盘。
++
++    血缘 ID（intent_id / work_item_id）只透传落盘：内核不校验、不推断其语义，
++    也不知道 L0/L1/L2 是什么意思——那是调用方（插件/上层）的责任。
++    """
+     if not isinstance(plan_card, dict) or not plan_card.get("steps"):
+         return {"status": "error", "error": "计划卡无效（缺少 steps）"}
+     from core.preconditions import evaluate
+@@ -313,6 +318,9 @@
+         "task_id": task_id,
+         "plan_id": plan_card.get("plan_id", ""),
+         "intent": plan_card.get("intent", ""),
++        # 血缘透传：调用方给了就落到 task record，没给就是空串（不猜）。
++        "intent_id": intent_id,
++        "work_item_id": work_item_id,
+         "project_path": os.path.abspath(project_path),
+         "status": "running",
+         "current_step": "",
+@@ -447,6 +455,8 @@
+         "tool": "coderef_dispatch_status",
+         "task_id": task_id,
+         "intent": trace.get("intent", ""),
++        "intent_id": trace.get("intent_id", ""),
++        "work_item_id": trace.get("work_item_id", ""),
+         "current_step": trace.get("current_step", ""),
+         "started_at": trace.get("started_at", ""),
+         "finished_at": trace.get("finished_at", ""),
+@@ -540,6 +550,8 @@
+         "tool": "coderef_dispatch_report",
+         "task_id": task_id,
+         "intent": trace.get("intent", ""),
++        "intent_id": trace.get("intent_id", ""),
++        "work_item_id": trace.get("work_item_id", ""),
+         "started_at": trace.get("started_at", ""),
+         "finished_at": trace.get("finished_at", ""),
+         "envelope": env,
+--- a/core/mcp_server.py
++++ b/core/mcp_server.py
+@@ -1212,9 +1212,12 @@
+                 card if isinstance(card, dict)
+                 else {"status": "error", "error": "计划卡无效"},
+                 ensure_ascii=False)
++        # 血缘 ID 只透传：调用方传了就写进 task record / report，内核不校验也不推断。
+         res = dispatcher.execute(
+             card, lambda tool, args: self._run(tool, args, None), pp,
+-            task_id=a.get("_task_id") or "", progress_cb=progress_cb)
++            task_id=a.get("_task_id") or "", progress_cb=progress_cb,
++            intent_id=a.get("intent_id", ""),
++            work_item_id=a.get("work_item_id", ""))
+         return json.dumps(res, ensure_ascii=False)
+ 
+     def _dispatch_status(self, a):

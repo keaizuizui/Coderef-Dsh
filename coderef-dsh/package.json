@@ -1,0 +1,31 @@
+{
+  "name": "coderef-dsh",
+  "version": "0.1.0",
+  "description": "CodeRef for DeepSeek Harness — intent-verified governance infrastructure for coding agents. Rules that can be compiled become guards; rules that cannot become skills.",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "intent",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.3 <0.3.0"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "coderef",
+    "governance",
+    "intent",
+    "guard"
+  ],
+  "license": "MIT",
+  "scripts": {
+    "test": "node test/smoke.mjs && node test/integration.mjs",
+    "test:all": "node test/run-all.mjs"
+  }
+}

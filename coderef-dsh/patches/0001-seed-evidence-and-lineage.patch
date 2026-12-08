@@ -1,0 +1,359 @@
+# CodeRef 5.21.22 本地补丁：seed 证据入口 + 三条证据规则 + 自证链排除
+# 基线：core/dream.py, core/handlers_misc.py @ 5.21.22（tarball 解出，非 git 检出）
+# 内容：
+#   1. seed 接受并持久化 evidence
+#   2. note 继承 seed 证据（否则只能引用 seed 自身）
+#   3. 意图引用封顶 hypothesis（意图存在 != 联想成立）
+#   4. note 记 derived_from 血缘
+#   5. false_memory_check 用血缘闭包排除自证链
+# 上游若在同类位置修复，可按 hunk 平滑合并。
+# 应用：git apply -p1 < 本文件（在 coderef-ai 根目录）
+
+--- a/core/dream.py
++++ b/core/dream.py
+@@ -540,7 +540,8 @@
+ 
+ 
+ def seed(project_path: str, text: str, kind: str = "association",
+-         source: str = "main_ai") -> dict:
++         source: str = "main_ai",
++         evidence: Optional[List[str]] = None) -> dict:
+     """主 AI 显式投喂一条显著事件（不读取主 AI 全量对话）。"""
+     pp = os.path.abspath(project_path)
+     if not os.path.isdir(pp):
+@@ -550,14 +551,15 @@
+         # 只取 seeds 专用锁：run 可能正持进程内锁跑多分钟 LLM，不该拦住一条投喂。
+         # 跨进程/跨线程追加互斥由 .lock.seeds 文件锁保证（各线程独立句柄）。
+         with _file_lock(pp, _SEEDS_LOCK_FILE):
+-            return _seed_impl(pp, text, kind, source)
++            return _seed_impl(pp, text, kind, source, evidence)
+     except OSError as e:   # 锁超时或文件系统错误：结构化返回，不抛给协议层
+         return {"status": "error", "tool": "coderef_dream", "action": "seed",
+                 "error": f"dream 锁被占用或不可用，请稍后重试: {e}"}
+ 
+ 
+ def _seed_impl(pp: str, text: str, kind: str = "association",
+-               source: str = "main_ai") -> dict:
++               source: str = "main_ai",
++               evidence: Optional[List[str]] = None) -> dict:
+     """seed 的实际写入（调用方已持有 seeds 文件锁）。"""
+     if not os.path.isdir(pp):
+         return {"status": "error", "tool": "coderef_dream", "action": "seed",
+@@ -570,8 +572,15 @@
+     if kind not in KINDS:
+         return {"status": "error", "tool": "coderef_dream", "action": "seed",
+                 "error": f"非法 kind: {kind!r}；允许 {'/'.join(KINDS)}"}
++    refs: List[str] = []
++    if isinstance(evidence, str):
++        evidence = [evidence]
++    if isinstance(evidence, list):
++        refs = list(dict.fromkeys(
++            _clean_text(e) for e in evidence if _clean_text(e)))[:MAX_EVIDENCE]
+     item = {"id": "seed-" + uuid.uuid4().hex[:8], "ts": _now(),
+-            "kind": kind, "text": body, "source": _clean_text(source)[:120]}
++            "kind": kind, "text": body, "source": _clean_text(source)[:120],
++            "evidence": refs}
+     path = _path(pp, SEEDS_FILE)
+     try:
+         os.makedirs(os.path.dirname(path), exist_ok=True)
+@@ -1459,6 +1468,123 @@
+     return None, "未知证据格式"
+ 
+ 
++def _is_intent_ref(ref: str) -> bool:
++    """意图资产引用：file:intent/... 或 file:<任意前缀>/intent/..."""
++    if not str(ref).startswith("file:"):
++        return False
++    path = str(ref).split(":", 1)[1].replace("\\", "/")
++    return path.startswith("intent/") or "/intent/" in path
++
++
++def _intent_rel_path(project_path: str, ref: str) -> str:
++    """把 `file:相对路径` 解析成项目内绝对路径；越界或非法返回空串。
++
++    与 `_check_ref` 的 file 分支同口径（拒绝绝对路径 / 盘符 / `..` 穿越），
++    只是单独抽出来给意图读取用，避免为了一个只读探测去复用核验的状态语义。
++    """
++    text = str(ref or "")
++    if not text.startswith("file:"):
++        return ""
++    rel = text.split(":", 1)[1].strip().replace("\\", "/")
++    while rel.startswith("./"):
++        rel = rel[2:]
++    if (not rel or rel.startswith("/") or re.match(r"^[A-Za-z]:", rel)
++            or ".." in rel.split("/")):
++        return ""
++    root = os.path.normpath(os.path.abspath(project_path))
++    full = os.path.normpath(os.path.join(root, rel))
++    if not (full == root or full.startswith(root + os.sep)):
++        return ""
++    return full
++
++
++def _as_id_set(value) -> set:
++    """把 `derived_from` 之类的字段宽松归一成 id 集合。
++
++    接受 `string[]`（也容忍单个字符串）；元素非字符串 / 空串一律忽略，
++    字段缺失或类型不认识 → 空集合。意图文件是外部 JSON，只能按乐观兼容读。
++    """
++    if isinstance(value, str):
++        value = [value]
++    if not isinstance(value, (list, tuple)):
++        return set()
++    out = set()
++    for item in value:
++        if not isinstance(item, str):
++            continue
++        text = item.strip()
++        if text.startswith("seed:"):
++            text = text[5:].strip()
++        if text:
++            out.add(text)
++    return out
++
++
++def build_lineage(note: dict, intents: Optional[dict] = None,
++                  seeds: Optional[dict] = None) -> set:
++    """返回笔记的祖先 seed id 闭包（纯函数，多跳传递，防环）。
++
++    起点：`note.derived_from`；该字段缺失时回落到 note 的 `seed:` 证据。
++    每一跳取该 seed 自己的 `derived_from` 继续向上，因此「seed 由更早的
++    seed 派生」能被完整追溯。若某一跳给出的是意图 id（在 `intents` 里），
++    则穿透该意图的 `derived_from` 找更早的 seed，但意图 id 本身不算种子血缘。
++
++    环用 visited 集合兜住（a→b→a 只访问一次，不会死循环）；未登记的 id
++    仍保留在结果里——血缘来自笔记的自述，不能因为本地没有该 seed 就抹掉。
++    """
++    seeds = seeds if isinstance(seeds, dict) else {}
++    intents = intents if isinstance(intents, dict) else {}
++    if not isinstance(note, dict):
++        return set()
++
++    roots = _as_id_set(note.get("derived_from"))
++    if not roots:
++        for ref in note.get("evidence") or []:
++            text = str(ref or "").strip()
++            if text.startswith("seed:"):
++                roots.add(text.split(":", 1)[1].strip())
++
++    ancestors: set = set()
++    visited: set = set()
++    stack = [r for r in roots if r]
++    while stack:
++        node = stack.pop()
++        if not node or node in visited:
++            continue
++        visited.add(node)
++        if node not in seeds and node in intents:
++            # 该 id 是意图：跳到它声明的更早 seed，意图本身不计入血缘
++            stack.extend(_as_id_set(intents.get(node)))
++            continue
++        ancestors.add(node)
++        seed = seeds.get(node)
++        if isinstance(seed, dict):
++            stack.extend(_as_id_set(seed.get("derived_from")))
++    return ancestors
++
++
++def _read_intent_lineage(project_path: str, ref: str) -> set:
++    """读意图资产的直接 `derived_from`（不做多跳，交给 build_lineage 传递）。
++
++    只处理 `file:` 且指向 `intent/` 的引用。意图是外部 JSON 文件，内核从未
++    约定其完整 schema：文件不存在 / 不是 JSON / 顶层不是对象 / 无该字段 /
++    字段类型不对 → 一律空集合，绝不抛异常（维护类 job 不能被外部文件带崩）。
++    """
++    if not _is_intent_ref(ref):
++        return set()
++    path = _intent_rel_path(project_path, ref)
++    if not path or not os.path.isfile(path):
++        return set()
++    try:
++        with open(path, "r", encoding="utf-8") as f:
++            data = json.load(f)
++    except Exception:  # noqa: BLE001 —— 坏文件按「无血缘」降级
++        return set()
++    if not isinstance(data, dict):
++        return set()
++    return _as_id_set(data.get("derived_from"))
++
++
+ def _normalize_candidate(raw: dict, ctx: dict,
+                          job: str = DEFAULT_JOB) -> Optional[dict]:
+     if not isinstance(raw, dict):
+@@ -1498,6 +1624,22 @@
+         evidence = []
+     evidence = list(dict.fromkeys(
+         _clean_text(e) for e in evidence if _clean_text(e)))[:MAX_EVIDENCE]
++
++    # 证据继承：候选引用 seed:id 时，把该 seed 自带的 evidence 一并带上。
++    # 否则 note 只能引用 seed 自身，等于自己引用自己，证据链在入口就断了。
++    seeds_by_id = ctx.get("seeds_by_id") or {}
++    inherited: List[str] = []
++    for ref in evidence:
++        if not ref.startswith("seed:"):
++            continue
++        parent = seeds_by_id.get(ref.split(":", 1)[1])
++        if isinstance(parent, dict):
++            for sub in parent.get("evidence") or []:
++                cleaned = _clean_text(sub)
++                if cleaned and cleaned not in evidence:
++                    inherited.append(cleaned)
++    if inherited:
++        evidence = list(dict.fromkeys([*evidence, *inherited]))[:MAX_EVIDENCE]
+     try:
+         confidence = max(0.0, min(1.0, float(raw.get("confidence", 0.5))))
+     except (TypeError, ValueError):
+@@ -1522,6 +1664,11 @@
+                   else "建议只能是假设")
+     elif not evidence:
+         status, reason = "hypothesis", "无 evidence，只能作为假设"
++    elif any(_is_intent_ref(r) for r in evidence):
++        # 意图存在只证明「人这样决定过」，不证明「梦的联想成立」。
++        # 它可以给梦当锚点，但不能让梦借人的决定给自己背书。
++        status = "hypothesis"
++        reason = "引用意图资产：存在性可核验，但不足以升为已验证"
+     elif has_ok:
+         status, reason = "verified", "证据引用可核验（存在性核验，非语义真值）"
+     else:
+@@ -1538,6 +1685,8 @@
+         "status": status,
+         "reason": reason,
+         "checks": checks,
++        "derived_from": [r.split(":", 1)[1] for r in evidence
++                         if r.startswith("seed:")],
+         "created_at": _now(),
+         "last_hit_at": "",
+     }
+@@ -2000,6 +2149,7 @@
+         "audit_tools": {str(e.get("tool") or "")
+                         for e in materials.get("audit_all") or []},
+         "seed_ids": {str(s.get("id")) for s in seeds},
++        "seeds_by_id": {str(s.get("id")): s for s in seeds},
+     }
+     candidates = [c for c in (_normalize_candidate(n, ctx, job)
+                               for n in raw_notes[:_JOB_MAX_NOTES[job]]) if c]
+@@ -2292,13 +2442,16 @@
+         "audit_tools": {str(e.get("tool") or "") for e in entries
+                         if isinstance(e, dict)},
+         "seed_ids": {str(s.get("id")) for s in _read_seeds(pp)},
++        "seeds_by_id": {str(s.get("id")): s for s in _read_seeds(pp)},
+     }
++    seeds_by_id = ctx["seeds_by_id"]
+ 
+     now = _now()
+     checked = kept = 0
+     rejected: List[dict] = []
+     downgraded: List[dict] = []
+     unknown: List[dict] = []
++    self_proof_hits: List[dict] = []
+     for n in notes:
+         if str(n.get("status") or "") not in ("verified", "hypothesis"):
+             continue
+@@ -2306,10 +2459,18 @@
+         n["checked_at"] = now
+         failed = []
+         unverifiable = []
++        self_proof = []
+         refs = [str(r) for r in (n.get("evidence") or [])]
++        # 自证链：意图若本就是这条梦（或其更早 seed）推出来的，用它的存在
++        # 反过来给梦背书是循环论证。这种引用不计入可核验。
++        lineage = build_lineage(n, {}, seeds_by_id)
+         if not refs and str(n.get("status") or "") == "verified":
+             unverifiable.append({"ref": "", "detail": "无 evidence"})
+         for ref in refs:
++            if _is_intent_ref(ref) and (_read_intent_lineage(pp, ref) & lineage):
++                self_proof.append({"ref": ref,
++                                   "detail": "自证链：引用由本梦推导出的意图"})
++                continue
+             ok, detail = _check_ref(ref, ctx)
+             if ok is None:
+                 # 格式非法 / 空引用 / git 不可用：无法核验，不能继续当 verified。
+@@ -2335,17 +2496,34 @@
+                 "failed": failed,
+             })
+         else:
+-            if unverifiable and str(n.get("status") or "") == "verified":
++            if self_proof:
++                self_proof_hits.append({
++                    "id": n.get("id", ""),
++                    "text": n.get("text", ""),
++                    "refs": [x["ref"] for x in self_proof],
++                })
++            # 自证链优先于「无法核验」：前者是确定的排除理由，后者只是不知道。
++            if self_proof:
++                reason = "自证链：引用由本梦推导出的意图"
++            elif unverifiable:
++                reason = "false_memory_check: 证据无法核验，降级为假设"
++            else:
++                reason = ""
++            if reason and str(n.get("status") or "") == "verified":
+                 n["status"] = "hypothesis"
+-                n["reason"] = "false_memory_check: 证据无法核验，降级为假设"
+-                downgraded.append({
++                n["reason"] = reason
++                item = {
+                     "id": n.get("id", ""),
+                     "text": n.get("text", ""),
+                     "status": "hypothesis",
+-                    "reason": n["reason"],
++                    "reason": reason,
+                     "evidence": list(n.get("evidence") or []),
+-                    "unverifiable": unverifiable,
+-                })
++                }
++                if self_proof:
++                    item["self_proof"] = self_proof
++                if unverifiable:
++                    item["unverifiable"] = unverifiable
++                downgraded.append(item)
+             kept += 1
+ 
+     prev_base = getattr(_save_base, "ids", None)
+@@ -2390,6 +2568,7 @@
+         "rejected": rejected,
+         "downgraded": downgraded,
+         "kept": kept,
++        "self_proof": self_proof_hits,
+         "unknown": len(unknown),
+         "unknown_items": unknown,
+         "limits": limits,
+@@ -2402,13 +2581,17 @@
+         cannot_conclude.append("部分 audit 证据超出 7 天窗口，未能复核")
+     if downgraded:
+         cannot_conclude.append("证据无法核验的笔记已降级为 hypothesis")
++    if self_proof_hits:
++        cannot_conclude.append("自证链排除的意图引用不计入可核验，"
++                               "其笔记已降级为 hypothesis")
+     env = envelope(
+         f"复核 {checked} 条，拒绝 {len(rejected)} 条，降级 {len(downgraded)} 条，"
+         f"{len(unknown)} 条证据无法复核（unknown）",
+         usable=True,
+         cannot_conclude=cannot_conclude,
+         guardrails=["false_memory_check 只核验证据引用是否仍存在，"
+-                    "不判断语义真值；audit 窗口外证据如实记为 unknown"],
++                    "不判断语义真值；audit 窗口外证据如实记为 unknown",
++                    "意图若由本梦推导而来，其存在性不能反证梦成立（自证链排除）"],
+     )
+     return {
+         "status": "ok", "tool": "coderef_dream", "action": "run",
+@@ -2416,6 +2599,8 @@
+         "checked": checked, "rejected": len(rejected),
+         "downgraded": len(downgraded), "downgraded_items": downgraded,
+         "kept": kept,
++        "self_proof": len(self_proof_hits),
++        "self_proof_items": self_proof_hits,
+         "unknown": len(unknown), "unknown_items": unknown,
+         "dream_md_path": md_path, "notes_path": _path(pp, NOTES_FILE),
+         "run_path": run_path, "llm": record["llm"], "limits": limits,
+--- a/core/handlers_misc.py
++++ b/core/handlers_misc.py
+@@ -102,7 +102,8 @@
+     if act == "seed":
+         res = dream.seed(pp, a.get("text", ""),
+                          kind=a.get("kind", "association"),
+-                         source=a.get("source", "main_ai"))
++                         source=a.get("source", "main_ai"),
++                         evidence=a.get("evidence"))
+     elif act == "read":
+         res = dream.read(pp, kind=a.get("kind", ""),
+                          keyword=a.get("keyword", ""),

@@ -1,0 +1,117 @@
+/**
+ * 四态明细投影。
+ *
+ * 这个模块最容易犯的错是「把状态说成结论」：明明还没跑，却给出一串数字；
+ * 或者四行说 A、明细说 B。所以测试重点不在字段齐全，而在**不许造**。
+ */
+import assert from 'node:assert/strict'
+
+import { buildStateDetail } from '../src/context/state-detail.js'
+
+let passed = 0
+const check = (label, fn) => {
+  fn()
+  passed += 1
+  console.log(`  ok  ${label}`)
+}
+
+const parse = json => JSON.parse(json)
+
+check('什么都拿不到时返回 null（不注入空行）', () => {
+  assert.equal(buildStateDetail({}), null)
+  assert.equal(buildStateDetail({ resident: null, report: null, governance: null, innovation: null }), null)
+})
+
+check('审计没有本轮深检时，回落到审计产物的文件数', () => {
+  const detail = parse(buildStateDetail({
+    report: { available: true, totalFiles: 113, high: 4, medium: 15, low: 1, scanTs: '2026-12-06 10:22' },
+  }))
+  assert.match(detail.audit.scope, /审计 113 文件/)
+  assert.equal(detail.report.scope.includes('113'), true)
+})
+
+check('审计明细不造条目：top 为空时不给 items 键', () => {
+  const detail = parse(buildStateDetail({
+    report: { available: true, totalFiles: 10, high: 2, top: [] },
+  }))
+  assert.equal('items' in detail.report, false)
+})
+
+check('有 top 条目时最多带 3 条（不烧光注入预算）', () => {
+  const top = ['a', 'b', 'c', 'd', 'e'].map(title => ({ title }))
+  const detail = parse(buildStateDetail({
+    report: { available: true, totalFiles: 10, high: 5, top },
+  }))
+  assert.equal(detail.report.items.length, 3)
+})
+
+check('报告页只在真有路径时给', () => {
+  const withPage = parse(buildStateDetail({
+    report: { available: true, totalFiles: 1, high: 0, htmlPath: 'D:/x/index.html' },
+  }))
+  assert.equal(withPage.report.page, 'D:/x/index.html')
+  const without = parse(buildStateDetail({
+    report: { available: true, totalFiles: 1, high: 0 },
+  }))
+  assert.equal('page' in without.report, false)
+})
+
+check('治理只报实数；没有 issues 就不造条目', () => {
+  const detail = parse(buildStateDetail({
+    governance: { open: 2, confirmed: 0, summary: '2 条待你确认' },
+  }))
+  assert.equal(detail.governance.scope, '待确认 2 条 · 已确认 0 条')
+  assert.equal('items' in detail.governance, false)
+})
+
+check('治理完全没有数字时，转述 summary 而不是编 0', () => {
+  const detail = parse(buildStateDetail({
+    governance: { summary: '治理还没启动过' },
+  }))
+  assert.equal(detail.governance.scope, '治理还没启动过')
+  assert.equal('scope' in detail.governance, true)
+})
+
+check('创新 idle 时不给假数字，只转述状态', () => {
+  const detail = parse(buildStateDetail({
+    innovation: { kind: 'idle', summary: '尚未分析', total: 0, gaps: 0 },
+  }))
+  // 这一条最要紧：total/gaps 有值（都是 0）也不能写成「识别 0 项」，
+  // 那会被读成「分析过且没有」，而事实是「还没分析」。
+  assert.equal(detail.innovation.scope, '尚未分析')
+})
+
+check('创新 ok 时才给设计数与缺口数', () => {
+  const detail = parse(buildStateDetail({
+    innovation: { kind: 'ok', total: 4, gaps: 30, summary: '识别 4 项设计' },
+  }))
+  assert.match(detail.innovation.scope, /识别 4 项设计/)
+  assert.match(detail.innovation.scope, /传播缺口 30 处/)
+})
+
+check('输出必须是单行（注入按行解析）', () => {
+  const json = buildStateDetail({
+    report: { available: true, totalFiles: 113, high: 4, top: [{ title: '含\n换行的标题' }] },
+    governance: { open: 2, confirmed: 0 },
+  })
+  assert.equal(json.includes('\n'), false)
+})
+
+check('时间戳能转成可读时间，拿不到就不写 at', () => {
+  const detail = parse(buildStateDetail({
+    resident: { at: Date.UTC(2026, 11, 6, 2, 0), high: 3 },
+  }))
+  assert.match(detail.audit.at, /^2026-12-06/)
+  const noAt = parse(buildStateDetail({
+    resident: { high: 3 },
+  }))
+  assert.equal('at' in noAt.audit, false)
+})
+
+check('畸形输入不抛', () => {
+  assert.doesNotThrow(() => buildStateDetail({ report: 'not-an-object' }))
+  assert.doesNotThrow(() => buildStateDetail({ innovation: 42 }))
+  assert.doesNotThrow(() => buildStateDetail({ resident: undefined, report: { top: 'x' } }))
+})
+
+console.log(`\n  ${passed} checks passed`)

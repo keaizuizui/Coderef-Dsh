@@ -1,0 +1,211 @@
+/**
+ * 单维度审计（`coderef_scan`）—— 模型侧声明。
+ *
+ * 11 个维度里挑一个跑：gov治理 / agent安全 / sca依赖CVE / td技术债务 / integ完整性 /
+ * blind盲区 / inn创新传播 / junk垃圾文件 / resgap资源遗漏 / simp代码精简 / matu成熟度。
+ * 比全量 `coderef_audit` 快一个量级，适合写完一个模块后即时自查。
+ *
+ * 这个工具的失败模式比"空"要细一层。实测：
+ *   - 路径不存在 → 内核返回 `status:"error"`（这一步是安全的）；
+ *   - 维度名非法 → `status:"error"`，说明支持哪些维度；
+ *   - 正常跑完但 0 条发现 → `findings: []`，**这是真实结论，不是失败**
+ *     （同一探针上 `agent` 维度能扫出 6 条，说明扫描本身有效）。
+ *
+ * 所以断言必须分辨"0 条发现"和"扫描没跑成"：
+ *   - `status` 必须是 `completed`；
+ *   - `findings` 必须是数组；
+ *   - `summary` 里的计数必须是数字，且 `summary.findings` 与 `findings.length` 对得上；
+ *   - `dimension` 必须真的回显了跑的那个维度（回显成别的维度 = 串台）。
+ *
+ * 还要带一句"这个维度的结论不能当全量审计结论"——`envelope.guardrails` 这么写，
+ * 插件这层不重复一遍，模型就会拿单维度结果去回答全项目的问题。
+ */
+import { createKernelTool } from '../factory.js'
+
+/** 内核支持的 11 个维度。与内核 `tools_manifest._SINGLE_TOOL_LABELS` 同源。 */
+export const SCAN_DIMENSIONS = [
+  'gov', 'agent', 'sca', 'td', 'integ',
+  'blind', 'inn', 'junk', 'resgap', 'simp', 'matu',
+]
+
+/** 维度的中文名，用于把模型的调用意图对上内核的枚举。 */
+const DIMENSION_LABELS = {
+  gov: '治理审计',
+  agent: 'Agent安全',
+  sca: '依赖扫描(CVE)',
+  td: '技术债务',
+  integ: '完整性检查',
+  blind: '盲区检测',
+  inn: '创新传播',
+  junk: '垃圾文件',
+  resgap: '资源遗漏',
+  simp: '代码精简',
+  matu: '项目成熟度',
+}
+
+/**
+ * 本工具自己的内核调用上限。
+ *
+ * 注册表把全局的 auditTimeoutMs（默认 600s）发给每个声明，那是对全量审计的预算。
+ * 单维度扫描本身快一个量级，但 `gov` 维度会做全项目盘点，可能跑到一两分钟；
+ * 所以这里给它留出比纯图谱查询更宽的余量，但仍低于全量审计。
+ */
+const TIMEOUT_CEILING_MS = 420_000
+
+/**
+ * 单维度审计工具的声明。
+ * @param {object} options
+ * @param {{ call: Function, available: boolean }} options.backend
+ * @param {string | (() => string)} options.projectRoot
+ * @param {number} [options.timeoutMs]
+ * @returns {any} a factory spec
+ */
+export function scanToolSpec({ backend, projectRoot, timeoutMs = 300_000 }) {
+  return {
+    name: 'coderef_scan',
+    description: [
+      '单维度代码审计：11 个维度里跑一个，输出该维度的 findings（tier 分级 + 文件行号 + 修复建议）。',
+      '维度：gov治理 / agent安全 / sca依赖CVE / td技术债务 / integ完整性 / blind盲区 /',
+      'inn创新传播 / junk垃圾文件 / resgap资源遗漏 / simp代码精简 / matu成熟度。',
+      '速度比全量 coderef_audit 快一个量级，适合写完一块代码后即时自查。',
+      '',
+      '注意：单维度结果只是该维度的结论，不能当全量审计结论；',
+      'sca（依赖CVE）存在已知误报边界，命中项需人工复核。',
+    ].join(''),
+    parameters: {
+      type: 'object',
+      properties: {
+        tool: {
+          type: 'string',
+          enum: [...SCAN_DIMENSIONS],
+          description: '要审计的维度，如 td（技术债务）/ agent（Agent安全）/ gov（治理）。',
+        },
+        path: {
+          type: 'string',
+          description: '要扫描的目录（相对项目根或绝对路径）。省略则扫描项目根。',
+        },
+      },
+      required: ['tool'],
+      additionalProperties: false,
+    },
+    kernelTool: 'coderef_scan',
+    timeoutMs: Math.min(timeoutMs ?? TIMEOUT_CEILING_MS, TIMEOUT_CEILING_MS),
+    ctx: { backend, projectRoot },
+    buildArgs: (args, ctx) => {
+      const tool = typeof args?.tool === 'string' ? args.tool.trim() : ''
+      if (tool.length === 0) {
+        throw new Error(`缺少 tool：请从 11 个维度中选一个（${SCAN_DIMENSIONS.join(' / ')}）`)
+      }
+      return {
+        project_path: typeof args?.path === 'string' && args.path.length > 0 ? args.path : ctx.projectRoot,
+        tool,
+        background: false,
+      }
+    },
+    assert: assertScan,
+    render: renderScan,
+  }
+}
+
+/**
+ * 内容断言：0 条发现是合法结论，扫描没跑成不是。
+ *
+ * @param {any} result 内核返回体
+ * @returns {{ ok: boolean, reason?: string, summary?: string }}
+ */
+export function assertScan(result) {
+  if (!isObject(result)) {
+    return { ok: false, reason: '内核返回的不是结构化对象，无法判断扫描是否真的跑过' }
+  }
+  if (result.status === 'error') {
+    return { ok: false, reason: `内核明确报错，扫描未完成：${String(result.error ?? '未知错误')}` }
+  }
+  if (result.status !== 'completed') {
+    return {
+      ok: false,
+      reason: `扫描未完成（status=${JSON.stringify(result.status ?? null)}），没有可交付的扫描结论`,
+    }
+  }
+
+  if (typeof result.dimension !== 'string' || result.dimension.length === 0) {
+    return { ok: false, reason: '返回体缺少 dimension，无法确认内核跑的是哪个维度' }
+  }
+  if (!SCAN_DIMENSIONS.includes(result.dimension)) {
+    return { ok: false, reason: `返回体 dimension=${result.dimension} 不在受支持的维度清单内，结论无法归属` }
+  }
+
+  if (!Array.isArray(result.findings)) {
+    return { ok: false, reason: '返回体缺少 findings 数组，无法判断这一维度扫出了什么' }
+  }
+
+  if (!isObject(result.summary)) {
+    return { ok: false, reason: '返回体缺少 summary，无法给出扫描规模' }
+  }
+  if (typeof result.summary.findings !== 'number' || !Number.isFinite(result.summary.findings)) {
+    return { ok: false, reason: '返回体缺少 summary.findings 计数，无法核对发现条数' }
+  }
+  if (typeof result.summary.total_files !== 'number' || !Number.isFinite(result.summary.total_files)) {
+    return { ok: false, reason: '返回体缺少 summary.total_files（扫描文件数），无法说明这次扫了多大范围' }
+  }
+  if (result.summary.findings !== result.findings.length) {
+    return {
+      ok: false,
+      reason: `返回体自相矛盾：summary.findings=${result.summary.findings} 与 findings 实际条数 ${result.findings.length} 不一致`,
+    }
+  }
+  if (Array.isArray(result.errors) && result.errors.length > 0) {
+    return {
+      ok: false,
+      reason: `扫描过程中有 ${result.errors.length} 条执行错误，结论不完整：${result.errors.slice(0, 3).join('；')}`,
+    }
+  }
+
+  return {
+    ok: true,
+    summary: `${result.dimension}（${DIMENSION_LABELS[result.dimension] ?? result.dimension}）扫出 ${result.summary.findings} 条发现`,
+  }
+}
+
+/**
+ * 渲染：findings 明细 + 规模 + 单维度的边界声明。
+ * @param {any} result
+ * @returns {Array<{ type: string, text: string }>}
+ */
+export function renderScan(result) {
+  const summary = isObject(result?.summary) ? result.summary : {}
+  const findings = Array.isArray(result?.findings) ? result.findings : []
+  const dimension = typeof result?.dimension === 'string' ? result.dimension : '?'
+  const lines = []
+
+  lines.push(
+    `单维度审计 ${dimension}（${DIMENSION_LABELS[dimension] ?? dimension}）：`
+    + `${summary.findings ?? findings.length} 条发现`
+    + `（high ${summary.high ?? 0} / medium ${summary.medium ?? 0} / low ${summary.low ?? 0}），`
+    + `扫了 ${summary.total_files ?? '?'} 个文件 / ${summary.total_lines ?? '?'} 行`,
+  )
+
+  if (findings.length === 0) {
+    lines.push('')
+    lines.push(`该维度没有发现问题。这是扫描跑完后的真实结论，不是"没扫到"。`)
+  } else {
+    lines.push('')
+    for (const finding of findings.slice(0, 50)) {
+      const where = finding?.file ? `${finding.file}${finding?.line ? `:${finding.line}` : ''}` : ''
+      lines.push(`- [${finding?.tier ?? finding?.severity ?? '?'}] ${finding?.title ?? '未命名发现'}${where ? ` · ${where}` : ''}`)
+      if (finding?.suggestion) lines.push(`  建议：${finding.suggestion}`)
+    }
+    if (findings.length > 50) lines.push(`…另有 ${findings.length - 50} 条发现未列出`)
+  }
+
+  lines.push('')
+  lines.push('注：这是单一维度的结论，不能当全量审计结论；sca（依赖CVE）维度存在已知误报边界，命中项需人工复核。')
+  return [{ type: 'text', text: lines.join('\n') }]
+}
+
+/**
+ * @param {any} value
+ * @returns {boolean}
+ */
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}

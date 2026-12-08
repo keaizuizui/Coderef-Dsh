@@ -1,0 +1,300 @@
+/**
+ * Governance digest: the in-flight governance work, as one honest line.
+ *
+ * The kernel answers `coderef_gov_issues` with `count: 0` both when a cycle was
+ * never opened (all status counts zero) and when it ran and found nothing to
+ * confirm. Those are two different facts, and "not applicable" tells the user
+ * neither which one happened nor what to do next. This probe separates them:
+ *
+ *   - never started  → say so, and offer a next step in plain words;
+ *   - ran, nothing   → say the cycle ran and there is nothing to confirm;
+ *   - N pending      → say how many are open and how many are already confirmed;
+ *   - unreadable     → say it cannot be read (never "no problems").
+ *
+ * The probe is called from every pre-step injection, so a read is bounded by a
+ * short deadline; a slow kernel keeps the previous conclusion instead of
+ * delaying the conversation.
+ */
+
+/** How often the governance state may be re-read. */
+const DEFAULT_INTERVAL_MS = 120_000
+/** How long one read may take. A ledger read is local; 4s is already generous. */
+const DEFAULT_DEADLINE_MS = 4_000
+
+const LABEL = '[治理] '
+/** Next step offered when governance has never run — plain words, no tool names. */
+const OFFER_SCAN = '要我先扫一批吗？'
+
+/** Kernel status enum → the words a user reads. */
+const STATUS_WORDS = Object.freeze({
+  Detected: '发现',
+  Confirmed: '已确认',
+  Fixing: '修复中',
+  Verified: '已核验',
+  Archived: '已归档',
+  Rejected: '已豁免',
+})
+
+/**
+ * @param {object} options
+ * @param {any} options.backend
+ * @param {() => string} options.projectRoot
+ * @param {any} [options.log]
+ * @param {any} [options.digest] legacy renderer, accepted for call-site compatibility; the probe now renders every state itself
+ * @param {number} [options.intervalMs]
+ * @param {number} [options.deadlineMs]
+ */
+export function createGovernanceProbe({ backend, projectRoot, log, digest, intervalMs = DEFAULT_INTERVAL_MS, deadlineMs = DEFAULT_DEADLINE_MS }) {
+  let lastLine = ''
+  let lastAt = 0
+  let lastError = ''
+  let running = false
+  /** @type {'idle' | 'not_started' | 'clear' | 'pending' | 'failed'} */
+  let kind = 'idle'
+  /** @type {{ open: number | null, confirmed: number | null, total: number | null, counts: Record<string, number> | null }} */
+  let facts = { open: null, confirmed: null, total: null, counts: null }
+  let reason = '尚未读取治理状态'
+  let stale = false
+  /** @type {any} the raw answer behind `facts`, used to name the pending items */
+  let lastResult = null
+
+  /**
+   * Short, human sentence for the sidebar (no '[治理]' prefix, no technical names).
+   * @returns {string}
+   */
+  /**
+   * 侧栏那一句话。
+   *
+   * 给「听不懂的人」看：每句都要能回答「所以呢、我现在该干嘛」。
+   * 「已确认 0」是行话（确认什么？谁确认？），改成「你还没回复」这类说法。
+   * 「体检周期」也是内部词，直接说「还没查过」。
+   */
+  function headline() {
+    if (kind === 'not_started') return '还没查过代码里的老问题。要我查一遍吗？'
+    if (kind === 'clear') return '老问题查过了，没有需要你拿主意的'
+    if (kind === 'pending') {
+      const open = facts.open
+      // 一件和几件，说法不一样；「待你确认」换成更直白的「等你拿主意」
+      return open === 1
+        ? '有 1 件事等你拿主意，你还没回复'
+        : `有 ${open} 件事等你拿主意，你还没回复`
+    }
+    if (kind === 'failed') return '这个状态暂时读不到，可能文件坏了'
+    return '还没读到状态'
+  }
+
+  /**
+   * Counts breakdown for the sidebar detail line; '' when there is none to show.
+   * @returns {string}
+   */
+  function detail() {
+    if (facts.counts === null) return ''
+    const entries = Object.keys(facts.counts)
+      .filter(key => Number.isFinite(facts.counts[key]))
+      .map(key => `${STATUS_WORDS[key] ?? key} ${facts.counts[key]}`)
+    return entries.join(' / ')
+  }
+
+  /**
+   * 注入这一轮的那一行（'' 表示这轮不说话）。
+   *
+   * 与 headline() 同口径：说人话，说清「跟你什么关系、现在能做什么」。
+   * 原来的写法有三个毛病：一是「体检周期」是内部词；二是「条待你确认」不知道确认什么；
+   * 三是「这也不等于项目没问题」这种自我辩解放在侧栏里只会让人更糊涂。
+   */
+  function render() {
+    if (kind === 'not_started') {
+      return `${LABEL}这项目还没查过代码里的老问题。${OFFER_SCAN}`
+    }
+    if (kind === 'clear') {
+      return `${LABEL}老问题查过了，没有需要你拿主意的（累计查过 ${facts.total} 项）`
+    }
+    if (kind === 'pending') {
+      const head = facts.open === 1
+        ? `${LABEL}有 1 件事等你拿主意，你还没回复`
+        : `${LABEL}有 ${facts.open} 件事等你拿主意，你还没回复`
+      const top = topTitles(lastResult)
+      return top ? `${head}：${top}` : head
+    }
+    if (kind === 'failed') return `${LABEL}这个状态暂时读不到，可能文件坏了`
+    return ''
+  }
+
+  /**
+   * @param {string} [trigger]
+   * @param {{ force?: boolean }} [options]
+   * @returns {Promise<string>}
+   */
+  async function refresh(trigger = 'manual', { force = false } = {}) {
+    if (running) return lastLine
+    if (!force && lastAt !== 0 && Date.now() - lastAt < intervalMs) return lastLine
+    if (backend === null || typeof backend?.call !== 'function') {
+      kind = 'failed'
+      reason = '内核不可用，读不到治理台账'
+      lastError = reason
+      lastLine = render()
+      return lastLine
+    }
+    running = true
+    try {
+      const result = await backend.call(
+        'coderef_gov_issues',
+        { project_path: projectRoot(), view: 'open', background: false },
+        { timeoutMs: deadlineMs },
+      )
+      const verdict = classify(result)
+      kind = verdict.kind
+      facts = { open: verdict.open, confirmed: verdict.confirmed, total: verdict.total, counts: verdict.counts }
+      reason = verdict.reason
+      lastResult = result
+      lastLine = render()
+      lastAt = Date.now()
+      lastError = verdict.kind === 'failed' ? verdict.reason : ''
+      stale = false
+      log?.debug?.(`coderef-dsh: 治理摘要已刷新（${trigger}）${lastLine ? ` — ${lastLine}` : '（无可注入内容）'}`)
+    } catch (error) {
+      lastError = String(error?.message ?? error)
+      // A transient read failure keeps the previous conclusion rather than
+      // replacing it with a guess; status().stale tells the caller it is old.
+      stale = lastLine !== ''
+      if (!stale) {
+        kind = 'failed'
+        facts = { open: null, confirmed: null, total: null, counts: null }
+        reason = `读取失败：${lastError}`
+        lastLine = render()
+      }
+      log?.warn?.(`coderef-dsh: 治理摘要采集失败：${lastError}`)
+    } finally {
+      running = false
+    }
+    return lastLine
+  }
+
+  return {
+    refresh,
+    /** One line for the next turn, or '' when there is nothing true to say. */
+    summary: () => lastLine,
+    /** @returns {{ kind: string, status: string, summary: string, detail: string, line: string, open: number | null, confirmed: number | null, total: number | null, counts: Record<string, number> | null, nextStep: string, reason: string, stale: boolean, lastAt: number, lastError: string, pending: boolean }} */
+    status: () => ({
+      kind,
+      // 四态渲染直接可用的状态词：未启动是"不适用"之外的诚实区分由 kind 承担。
+      status: kind === 'not_started' ? 'not_applicable'
+        : kind === 'pending' ? 'attention'
+          : kind === 'clear' ? 'ok'
+            : 'unknown',
+      summary: headline(),
+      detail: detail(),
+      line: lastLine,
+      open: facts.open,
+      confirmed: facts.confirmed,
+      total: facts.total,
+      counts: facts.counts === null ? null : { ...facts.counts },
+      nextStep: kind === 'not_started' ? OFFER_SCAN : '',
+      reason,
+      stale,
+      lastAt,
+      lastError,
+      pending: running,
+    }),
+  }
+}
+
+/**
+ * Read a kernel answer into one of four honest states.
+ *
+ * All-zero counts mean the ledger has never held an item — "never started",
+ * not "clean". A non-zero history with an empty open view means the cycle ran
+ * and nothing is waiting. Anything malformed is reported as unreadable.
+ *
+ * @param {any} result
+ * @returns {{ kind: 'not_started' | 'clear' | 'pending' | 'failed', open: number | null, confirmed: number | null, total: number | null, counts: Record<string, number> | null, reason: string }}
+ */
+function classify(result) {
+  const empty = { open: null, confirmed: null, total: null, counts: null }
+  if (!isObject(result)) {
+    return { kind: 'failed', ...empty, reason: '内核没有返回治理台账（返回值不是对象）' }
+  }
+  if (result.ok !== true) {
+    const why = typeof result.error === 'string' && result.error.length > 0 ? result.error : '内核没有以 ok:true 回答'
+    return { kind: 'failed', ...empty, reason: why }
+  }
+  if (!Array.isArray(result.issues)) {
+    return { kind: 'failed', ...empty, reason: '返回体缺少工作项列表' }
+  }
+  if (!Number.isInteger(result.count) || result.count < 0) {
+    return { kind: 'failed', ...empty, reason: '返回体缺少在途条数' }
+  }
+  if (!isObject(result.status_counts)) {
+    return { kind: 'failed', ...empty, reason: '返回体缺少状态分布' }
+  }
+
+  /** @type {Record<string, number>} */
+  const counts = {}
+  let total = 0
+  for (const [key, value] of Object.entries(result.status_counts)) {
+    const n = Number(value)
+    if (!Number.isFinite(n)) continue
+    counts[key] = n
+    total += n
+  }
+  // An empty distribution is not "never started" — it is an answer we cannot read.
+  if (Object.keys(counts).length === 0) {
+    return { kind: 'failed', ...empty, reason: '状态分布是空的，无法判断治理是否启动过' }
+  }
+  const confirmed = Number.isFinite(counts.Confirmed) ? counts.Confirmed : null
+
+  if (total === 0) {
+    return { kind: 'not_started', open: 0, confirmed: 0, total: 0, counts, reason: '治理库没有任何工作项：体检周期从未建立过' }
+  }
+  if (result.count === 0) {
+    return { kind: 'clear', open: 0, confirmed, total, counts, reason: '治理跑过了，本视图内没有待确认项' }
+  }
+  return {
+    kind: 'pending',
+    open: result.count,
+    confirmed,
+    total,
+    counts,
+    reason: `${result.count} 条待确认`,
+  }
+}
+
+/**
+ * Up to three pending titles, so the injected line says what is waiting —
+ * without a status-count dump the user cannot act on.
+ * @param {any} result
+ * @returns {string}
+ */
+function topTitles(result) {
+  if (!isObject(result) || !Array.isArray(result.issues)) return ''
+  // 原来拼成「medium|同构重复（孪生）: 符号 isObject 在 context,resident」——
+  // 用户不知道 medium 是什么、也不知道「孪生」在说什么。改成：先说这事的后果，再点名。
+  return result.issues.slice(0, 3).map(issue => explainIssue(issue)).filter(Boolean).join('；')
+}
+
+/** 一条治理问题的人话解释：说清「会有什么后果」，而不是报等级。 */
+function explainIssue(issue) {
+  const title = String(issue?.title ?? '').trim()
+  if (title.length === 0) return ''
+  // 「同构重复（孪生）」= 同一段逻辑抄了两份，改一处漏一处
+  if (/同构重复|孪生|duplicat/i.test(title)) {
+    const where = String(issue?.title ?? '').match(/在\s*([\w,./\s]+)$/)?.[1]?.trim() ?? ''
+    return where.length > 0
+      ? `同一段代码抄了两份（${where.slice(0, 30)}），改一处会漏另一处`
+      : '同一段代码抄了两份，改一处会漏另一处'
+  }
+  // 「异常规模模块」= 一个文件太胖，什么都往里塞
+  if (/规模|过大|god|上帝/i.test(title)) {
+    const name = String(issue?.title ?? '').match(/模块\s*([\w./-]+)/)?.[1] ?? ''
+    return name.length > 0
+      ? `有一块特别大（${name.slice(0, 30)}），什么都往里塞，改起来容易牵连别处`
+      : '有一块特别大，什么都往里塞，改起来容易牵连别处'
+  }
+  // 其余：原样给标题，但不带等级前缀
+  return title.length > 40 ? `${Array.from(title).slice(0, 39).join('')}…` : title
+}
+
+/** @param {unknown} value */
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}

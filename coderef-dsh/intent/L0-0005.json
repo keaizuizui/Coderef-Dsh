@@ -1,0 +1,17 @@
+{
+  "id": "L0-0005",
+  "tier": "L0",
+  "status": "confirmed",
+  "title": "内核不依赖宿主 API",
+  "statement": "src/ 下的实现不得 import 任何 @deepseek-ai/* 包；宿主交互只能经由 Cordis 传入的 ctx，不得引用其内部实现。",
+  "because": "上游公开 API 是 pre-stable。一旦内核直接 import 宿主模块，每次上游变动都会击穿插件；经 ctx 交互则只依赖契约，不依赖实现。",
+  "provenance": {
+    "kind": "human",
+    "quote": "上游 API 是 pre-stable：所有内部 API 引用收敛到插件里的单个 adapter 文件"
+  },
+  "compiles_to": {
+    "kind": "forbid_imports",
+    "patterns": ["src/**"],
+    "modules": ["@deepseek-ai/*"]
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "name": "@local/dsh-coderef-ui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "CodeRef UI bundle for dsh — renders coderef tool results as dedicated cards in the conversation.",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./lib/client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "lib/client.js",
+    "lib/client.js.map",
+    "cordis.patch.yml",
+    "locale",
+    "package.json"
+  ],
+  "scripts": {
+    "bundle": "tsdown --config-loader native"
+  },
+  "engines": {
+    "dsh": ">=0.2.2-rc.3 <0.3.0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": false,
+      "inject": ["slots"]
+    }
+  }
+}

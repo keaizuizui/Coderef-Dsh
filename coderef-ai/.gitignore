@@ -1,0 +1,77 @@
+# ─── Cache：用户专属数据，开源时删除此目录即可 ───
+cache/
+
+# ─── 敏感配置：含 LLM API 密钥，禁止提交 ───
+config/config.json
+
+# ─── Python ───
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+
+# ─── 运行时数据 ───
+data/
+logs/
+*.log
+.gitnexus/
+
+# ─── 治理状态（内部过程资料，不入库）───
+.coderef/
+
+# ─── 测试缓存 ───
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# ─── 测试实例目录（不入库）───
+demo-app/
+samples/
+
+# ─── 报告输出 ───
+coderef-report/
+
+# ─── 画布/生成产物（本地生成，不入库）───
+generate/
+
+# ─── Wiki 生成产物（不入库，本地生成即可）───
+docs/wiki/
+txt/
+
+# ─── 测试缓存（用例本身已入库：tests/ 与 tests/external/）───
+
+# ─── 修改前备份（不入库）───
+backup_*/
+备份/
+
+# ─── IDE ───
+.vscode/
+.idea/
+
+# ─── 系统 ───
+Thumbs.db
+.DS_Store
+# 重构回退备份（不入库）
+core/mcp_server.py.bak
+*.bak_u11
+
+# ─── 内部交接/设计/规程文件（已从远端移出，本地保留，不再公开）───
+交接/
+HANDOFF_编程AI.md
+AGENTS.md
+docs/operation-memory-design/
+docs/5.*-plan.md
+docs/U34-*.md
+docs/治理体系定位与编排层设计研究_*.md
+docs/工具收敛评估_*.md
+docs/skill编排诊断_*.md
+docs/总览报告_信息架构设计.md
+docs/*_详细设计_*.md
+
+# --- npm 误初始化残留（仅根目录，不误伤 frontend/ 子项目）---
+/package.json
+/package-lock.json
+

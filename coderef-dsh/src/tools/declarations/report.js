@@ -1,0 +1,248 @@
+/**
+ * `coderef_report`：项目评估台 / 人能读的 HTML 报告（人向产物）。
+ *
+ * 什么时候该调：用户说「给我一份人能读的报告，不要 JSON」「生成项目评估台 /
+ * HTML 报告 / 给人看的健康记分卡」时调这个，而不是把内核 JSON 倒给用户。
+ *
+ * 内核（`core/handlers_misc.py::_report`）的真实回答是一个 JSON 对象：
+ *   {ok, index:'<.../index.html>', files:[<路径>], auto_evals:[{scene,status,error}],
+ *    serve?, scorecard_error?, auto_eval_errors?, envelope:{cold_start:boolean,...}}
+ * envelope.cold_start=true 表示本次是首次生成（回退全量审计，含 LLM 调用），
+ * 慢是预期；=false 表示命中既有产物，走快速重渲染。
+ * 大结果会被协议层 spill 成 `{note, file_path, chars}`（`core/mcp_server.py::_ok`）。
+ *
+ * 这一份声明的职责：**路径归路径，结论归结论，envelope 与 HTML 一个字都不进上下文。**
+ * 工具只回 index.html 路径、文件清单与自动评估的降级标记；健康分由人自己打开
+ * 页面看，本文件绝不替页面给出「良好 / 满分」这类结论。零产物（没有 index、
+ * 没有 files）不可评，running/task_id 不是报告。
+ *
+ * 该工具在 HEAVY_TOOLS 里：buildArgs 强制 background:false，assert 拒绝 running。
+ */
+import { statSync } from 'node:fs'
+
+import { createKernelTool } from '../factory.js'
+import { unwrapSpill } from './spill.js'
+
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function looksRunning(result) {
+  return result.status === 'running'
+    || (typeof result.task_id === 'string' && result.task_id.length > 0
+      && !['completed', 'ok', 'error'].includes(result.status))
+}
+
+/**
+ * 解析并校验目标路径。坏路径一旦被内核当成空项目，就会写出 .coderef/ 与
+ * cache/kg/，随后"目录存在"反而被当成合法项目——所以在这里先拦住。
+ *
+ * @param {any} args
+ * @param {any} ctx
+ * @returns {string}
+ */
+function resolveProjectPath(args, ctx) {
+  const root = typeof ctx?.projectRoot === 'function' ? ctx.projectRoot() : ctx?.projectRoot
+  const target = typeof args?.path === 'string' && args.path.length > 0 ? args.path : root
+  if (typeof target !== 'string' || target.length === 0) {
+    throw new Error('project_path 不能为空：没有目标项目就没有可生成的报告')
+  }
+  let stat
+  try {
+    stat = statSync(target)
+  } catch {
+    throw new Error(`project_path 不存在或无法访问（${target}）；内核会把坏路径物化成空项目，先拦住`)
+  }
+  if (!stat.isDirectory()) throw new Error(`project_path 不是目录（${target}）`)
+  return target
+}
+
+/**
+ * @param {object} options
+ * @param {{ call: Function, available?: boolean }} options.backend
+ * @param {string | (() => string)} options.projectRoot
+ * @param {number} [options.timeoutMs]
+ * @returns {any} a Cordis tool definition
+ */
+export function createReportToolDefinition({ backend, projectRoot, timeoutMs = 300_000 }) {
+  return createKernelTool(reportToolSpec({ backend, projectRoot, timeoutMs })).definition
+}
+
+/**
+ * @param {object} options
+ * @param {{ call: Function, available?: boolean }} options.backend
+ * @param {string | (() => string)} options.projectRoot
+ * @param {number} [options.timeoutMs]
+ * @returns {any} a factory spec
+ */
+export function reportToolSpec({ backend, projectRoot, timeoutMs = 300_000 }) {
+  return {
+    name: 'coderef_report',
+    description: [
+      '用户说「给我一份人能读的报告，不要 JSON」「生成项目评估台 / HTML 报告 / 给人看的健康记分卡」时调用本工具。',
+      '把审计、知识图谱、记分卡聚合成自包含 HTML 评估台：index.html 是唯一用户入口，',
+      '概览 Tab 的健康记分卡、架构 / 产品 / UX 各视图都在里面，证据不足的维度标 unknown（不可评），不给 0 分。',
+      '工具只回 index.html 路径与文件清单，并把整份 HTML 留在磁盘上——不把页面正文或 envelope 塞进上下文。',
+      '健康分请在页面里看；本工具不替页面下「良好 / 满分」的结论。',
+    ].join(''),
+    // 与 coderef-ai/core/tools_manifest.py 的 coderef_report.inputSchema 对齐：
+    // project_path（这里用声明惯例的 path 映射）、output_dir、open_server、host、port。
+    // background 不暴露：内核默认 true 会回 task_id，这里强制同步拿终态。
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '目标项目目录（省略则用项目根）。' },
+        output_dir: { type: 'string', description: '报告输出目录（默认 <项目根>/.coderef/report/html/，按项目隔离）。' },
+        open_server: { type: 'boolean', description: '生成后启动仅回环的本地评估台服务（默认 false）。' },
+        host: { type: 'string', description: '服务绑定地址（仅回环 127.0.0.1 / ::1 / localhost，默认 127.0.0.1）。' },
+        port: { type: 'integer', description: '服务端口（0=自动分配）。' },
+      },
+      additionalProperties: false,
+    },
+    kernelTool: 'coderef_report',
+    timeoutMs,
+    ctx: { backend, projectRoot },
+    buildArgs: (args, ctx) => {
+      const mapped = {
+        project_path: resolveProjectPath(args, ctx),
+        background: false,
+      }
+      if (typeof args?.output_dir === 'string' && args.output_dir.length > 0) {
+        mapped.output_dir = args.output_dir
+      }
+      if (typeof args?.open_server === 'boolean') mapped.open_server = args.open_server
+      if (typeof args?.host === 'string' && args.host.length > 0) mapped.host = args.host
+      if (Number.isInteger(args?.port)) mapped.port = args.port
+      return mapped
+    },
+    assert: assertReport,
+    render: result => [{ type: 'text', text: shapeReport(result) }],
+  }
+}
+
+/**
+ * 内容断言：这份报告必须真的产出了文件。
+ *
+ * 两种通过方式：
+ *   1. `ok:true` 且 `index` 是 index.html 路径——评估台已生成；
+ *   2. 内核诚实拒绝（`ok:false` / status=error）且说明了原因——不是假成功，
+ *      渲染成"不可评"交给模型。
+ *
+ * 内核 spill 的 `{note, file_path, chars}` 只是信封：载荷读回来后走同一套判定；
+ * 读不回来即 fail closed，不能只凭一个路径说报告已生成。
+ *
+ * 拒绝：非对象、running/task_id、ok:true 却没有 index 也没有 files（零产物），
+ * 以及缺少 index.html 入口的产物——那种结果渲染出来会像"报告已完成"，其实无页可看。
+ *
+ * @param {any} result
+ * @returns {{ ok: boolean, reason?: string, summary?: string }}
+ */
+export function assertReport(result) {
+  if (!isObject(result)) {
+    return { ok: false, reason: '内核返回的不是对象，无法确认报告是否真的生成' }
+  }
+  // spill 信封换成载荷后，下面所有判定与正常路径完全一致。
+  const payload = unwrapSpill(result)
+  if (payload !== null) result = payload
+  if (looksRunning(result)) {
+    return { ok: false, reason: '内核返回 running/task_id，报告尚未生成；运行中不是报告' }
+  }
+  if (typeof result.file_path === 'string' && result.file_path.length > 0) {
+    return { ok: false, reason: '内核 spill 了报告，但载荷读不回来，不能只凭一个路径说报告已生成' }
+  }
+  const refusal = result.ok === false || result.status === 'error'
+    ? (typeof result.error === 'string' && result.error.length > 0 ? result.error : '')
+    : ''
+  if (result.ok === false || result.status === 'error') {
+    if (refusal.length === 0) return { ok: false, reason: '内核拒绝生成报告却没有说明原因' }
+    return { ok: true, summary: `报告未生成：${refusal}` }
+  }
+  if (result.ok !== true) {
+    return { ok: false, reason: '内核没有以 ok:true 回答这次报告请求，无法确认报告已生成' }
+  }
+  const index = typeof result.index === 'string' ? result.index : ''
+  const files = Array.isArray(result.files) ? result.files : []
+  if (index.length === 0 && files.length === 0) {
+    return { ok: false, reason: 'ok:true 但既没有 index.html 也没有文件清单：零产物，本次报告不可评' }
+  }
+  if (index.length === 0) {
+    return { ok: false, reason: '报告产物缺少 index.html 入口，无法给出项目评估台，本次报告不可评' }
+  }
+  return { ok: true, summary: `报告已生成：${index}（${files.length} 个文件）` }
+}
+
+/**
+ * 把报告渲染成"路径 + 降级标记"。
+ *
+ * 逐字段挑选，绝不 `JSON.stringify` 整个返回体：`envelope` 是新鲜度/血缘的大对象，
+ * `files` 可能很长，`auto_evals` 里可能带 LLM 错误正文——它们进上下文都会挤掉
+ * 真正要看的入口路径。健康分由人打开 index.html 看，这里不给任何分数结论。
+ *
+ * @param {any} result
+ * @returns {string}
+ */
+export function shapeReport(result) {
+  if (!isObject(result)) return '项目报告未返回结果。'
+
+  // 与 assertReport 一样先解包，再只挑白名单字段；不让模型去读原始 spill 文件。
+  const payload = unwrapSpill(result)
+  if (payload !== null) result = payload
+
+  if (looksRunning(result)) {
+    return `报告仍在生成（task_id=${result.task_id ?? '?'}），现在还没有可读内容，不能当结论。`
+  }
+
+  if (typeof result.file_path === 'string' && result.file_path.length > 0) {
+    return '内核 spill 的报告载荷读不回来，本次不可评；不要把原始 spill 文件当结论。'
+  }
+
+  const refusal = result.ok === false || result.status === 'error'
+    ? (typeof result.error === 'string' && result.error.length > 0 ? result.error : '内核未说明原因')
+    : ''
+  if (result.ok === false || result.status === 'error') {
+    return [
+      `报告未生成：${refusal}。`,
+      '没有产物可供阅读，本次报告不可评（不能据此认为项目无风险）。',
+    ].join('\n')
+  }
+
+  const lines = []
+  const index = typeof result.index === 'string' ? result.index : ''
+  if (index.length > 0) {
+    lines.push(`项目评估台已生成：${index}`)
+    lines.push('请用浏览器打开该文件，在概览 Tab 看健康记分卡，在其余 Tab 看架构 / 产品 / UX。')
+  } else {
+    lines.push('本次报告不可评：内核没有给出 index.html 入口，没有可打开的评估台。')
+  }
+
+  const files = Array.isArray(result.files) ? result.files : []
+  if (files.length > 0) {
+    const named = files.slice(0, 10).map(f => (typeof f === 'string' ? f : String(f?.path ?? f)))
+    lines.push(`生成文件 ${files.length} 个：${named.join('、')}${files.length > 10 ? `…另有 ${files.length - 10} 个` : ''}`)
+  }
+
+  const auto = Array.isArray(result.auto_evals) ? result.auto_evals : []
+  if (auto.length > 0) {
+    lines.push(
+      `自动评估：${auto.map(e => `${e?.scene ?? '?'}=${e?.status ?? '?'}`).join('；')}`
+      + '（SKIP / STATIC_ONLY / ERROR 是降级或失败，不等于评估通过）',
+    )
+  }
+  if (typeof result.scorecard_error === 'string' && result.scorecard_error.length > 0) {
+    lines.push(`记分卡快照计算失败：${result.scorecard_error}（相关维度不可评）`)
+  }
+  // D22：首次生成会跑全量审计（含 LLM），耗时远高于缓存命中；让调用方看见这是预期冷启动。
+  if (isObject(result.envelope) && result.envelope.cold_start === true) {
+    lines.push('本次为首次生成（冷启动），需跑一次全量审计与自动评估，耗时较长属预期；再次调用即可命中缓存。')
+  }
+  if (isObject(result.serve)) {
+    if (result.serve.ok === false) {
+      lines.push(`本地评估台服务未启动：${result.serve.error ?? '未知原因'}`)
+    } else {
+      lines.push(`本地评估台服务已启动：${result.serve.url ?? result.serve.endpoint ?? '见页面提示'}`)
+    }
+  }
+
+  lines.push('提示：健康分与各维度结论请以页面为准；证据不足的维度标 unknown（不可评），本工具不代替页面给分。')
+  return lines.join('\n')
+}

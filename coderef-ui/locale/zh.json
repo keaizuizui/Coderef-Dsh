@@ -1,0 +1,38 @@
+{
+  "meta": {
+    "title": "CodeRef UI",
+    "description": "在对话中把 CodeRef 工具结果渲染为专用卡片。"
+  },
+  "coderefUi": {
+    "card.expand": "点开看原文",
+    "card.inspect": "看依据",
+    "card.technical": "这是技术细节，不用看也能理解上面的话：",
+    "card.noText": "这次没有拿到能展示的结果文本，先不下结论。",
+
+    "metrics.title": "这次的度量结果",
+    "metrics.ok": "这次度量拿到了结果，点开看每一项的口径。",
+    "metrics.uncomputable": "这次这些数还算不出来——分母是 0 我不能写成 0%，也没有健康结论。",
+    "metrics.failed": "这次度量没能跑完，先不下结论。",
+    "metrics.pending": "这次的度量还在算，结果出来再说。",
+
+    "gov.title": "这次的项目体检结果",
+    "gov.ok": "这次的项目体检结果出来了，文件已经生成；数字点开看。",
+    "gov.unreadable": "这次的载荷读不回来，本次不可评——别把原始文件当结论。",
+    "gov.notFiled": "这个项目还没建过档，这次没有能给的体检结果——不是『这一期没做完』。",
+    "gov.failed": "这次的项目体检没能出结果，先不下结论。",
+    "gov.pending": "这次的体检还在做，结果出来再说。",
+
+    "mem.title": "把这个项目之前记下的东西取回来看看",
+    "mem.ok": "我去把这个项目以前记下的东西取回来看看——找到了 {count} 项确实的事，点开看。",
+    "mem.okNoCount": "我去把这个项目以前记下的东西取回来看看——点开看结果。",
+    "mem.failed": "这次没能把项目记录取回来，所以我先不下结论。我只能说『这次没查到』，不能说『没有坑』或『没有约定』。",
+    "mem.pending": "正在把这个项目之前记下的东西取回来，结果出来再说。",
+    "mem.env": "确实的事（项目里扫到的工具）",
+    "mem.factTag": "确实的事",
+    "mem.observeTag": "助理观察 · 待核实",
+    "mem.decisions": "这个项目定过的做法",
+    "mem.conventions": "大家约好的规矩",
+    "mem.pitfalls": "踩过的坑",
+    "mem.notes": "我记下的观察"
+  }
+}

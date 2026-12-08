@@ -1,0 +1,336 @@
+/**
+ * Graph keeper: the knowledge graph stays warm whether or not the model asks.
+ *
+ * The kernel already knows how to refresh the graph by itself — the interface
+ * we use is `coderef_memory(action=sync, mode=incr)`, a *file-level incremental*
+ * update keyed on an mtime+size snapshot. It re-parses only the changed files
+ * and the modules that import them; the first ever sync (or a missing graph DB)
+ * honestly degrades to a full rebuild, and the kernel reports which one it did
+ * via `kg.built_mode`. We never invent a cheaper path than the kernel offers.
+ *
+ * This module is only the trigger: watch the tree, coalesce a burst of edits,
+ * rate-limit so a long session does not hammer the kernel, and keep one honest
+ * summary line for the next turn. Every failure stays inside `lastError`; the
+ * graph being stale is never allowed to break a turn.
+ */
+import { watch } from 'node:fs'
+
+/** Source files worth re-parsing. Anything else is not a graph input. */
+const SOURCE_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py'])
+
+/** Directories whose contents never affect the graph. */
+const DEFAULT_IGNORE = [
+  'node_modules',
+  '.git',
+  'dist',
+  'build',
+  'lib',
+  'coverage',
+  '.coderef',
+]
+
+/** Quiet period so a burst of writes becomes one refresh. */
+const DEFAULT_DEBOUNCE_MS = 5_000
+/** Below this gap between two refreshes, the graph cannot have moved meaningfully. */
+const DEFAULT_MIN_INTERVAL_MS = 120_000
+/** A kernel refresh that outlives this is abandoned, not awaited forever. */
+const DEFAULT_DEADLINE_MS = 300_000
+
+/**
+ * @typedef {object} GraphKeeperOptions
+ * @property {boolean} [watch] attach a filesystem watcher on start
+ * @property {number} [debounceMs]
+ * @property {number} [minIntervalMs]
+ * @property {number} [deadlineMs]
+ * @property {string[]} [ignore] path segments to ignore
+ */
+
+/**
+ * @param {object} config
+ * @param {any} config.backend kernel bridge (see backend/client.js)
+ * @param {string | (() => string)} config.projectRoot
+ * @param {any} [config.log]
+ * @param {GraphKeeperOptions} [config.options]
+ */
+export function createGraphKeeper({ backend, projectRoot, log, options = {} }) {
+  const watchEnabled = options.watch !== false
+  const debounceMs = Number(options.debounceMs ?? DEFAULT_DEBOUNCE_MS)
+  const minIntervalMs = Number(options.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS)
+  const deadlineMs = Number(options.deadlineMs ?? DEFAULT_DEADLINE_MS)
+  const ignored = new Set(
+    (Array.isArray(options.ignore) ? options.ignore : DEFAULT_IGNORE).map(s => String(s)),
+  )
+
+  /** @type {import('node:fs').FSWatcher | null} */
+  let watcher = null
+  let timer = null
+  let closed = false
+  let running = false
+  let dirty = false
+  let lastRunAt = 0
+  let attempts = 0
+  let refreshes = 0
+  let lastError = ''
+  /** Why the watcher is not running, if it is not. */
+  let degraded = ''
+  let queuedTrigger = 'watch'
+
+  /** @type {{ at: number, text: string, mode: string, nodes: number, edges: number, changed: number, status: string } | null} */
+  let lastResult = null
+
+  /** @type {Promise<boolean> | null} */
+  let pending = null
+  /** @type {((ok: boolean) => void) | null} */
+  let pendingResolve = null
+
+  /** Resolve projectRoot lazily so a live root can change between calls. */
+  function rootDir() {
+    return typeof projectRoot === 'function' ? projectRoot() : projectRoot
+  }
+
+  /**
+   * Would this path feed the graph? Only source files outside ignored dirs do.
+   * @param {string} file
+   */
+  function qualifies(file) {
+    const norm = String(file).replace(/\\/g, '/')
+    const base = norm.slice(norm.lastIndexOf('/') + 1)
+    const dot = base.lastIndexOf('.')
+    if (dot < 0) return false
+    if (!SOURCE_EXTENSIONS.has(base.slice(dot).toLowerCase())) return false
+    for (const segment of norm.split('/')) {
+      if (ignored.has(segment)) return false
+    }
+    return true
+  }
+
+  /**
+   * Turn a kernel sync envelope into one honest line. Full vs incremental is
+   * read from the kernel, never assumed: a cold start *is* a full rebuild and
+   * the summary says so.
+   * @param {any} res
+   */
+  function summarize(res) {
+    const at = Date.now()
+    if (res === null || typeof res !== 'object') {
+      return { at, text: '已触发刷新（内核未返回结构化结果）', mode: 'unknown', nodes: 0, edges: 0, changed: 0, status: 'unknown' }
+    }
+    const kg = res.kg && typeof res.kg === 'object' ? res.kg : {}
+    const nodes = Number(kg.nodes ?? 0)
+    const edges = Number(kg.edges ?? 0)
+    const changed = Array.isArray(res.changed_files) ? res.changed_files.length : Number(res.synced_files ?? 0)
+    const status = String(res.status ?? 'unknown')
+    const incremental = res.kg_incremental === true || kg.built_mode === 'incremental'
+    const mode = incremental ? 'incremental' : 'full'
+
+    let text
+    if (status === 'error') {
+      text = `刷新失败：${res.message ?? '未知错误'}`
+    } else if (status === 'partial_failed') {
+      const first = Array.isArray(res.errors) && res.errors.length > 0 ? res.errors[0] : '未知错误'
+      text = `部分失败：${first}`
+    } else if (incremental && changed === 0) {
+      text = `已是最新，无变更（节点 ${nodes} / 边 ${edges}）`
+    } else if (incremental) {
+      text = `增量刷新 ${changed} 个文件（节点 ${nodes} / 边 ${edges}）`
+    } else {
+      text = `全量重建（节点 ${nodes} / 边 ${edges}，共 ${Number(res.total_files ?? 0)} 文件）`
+    }
+    return { at, text, mode, nodes, edges, changed, status }
+  }
+
+  /** Resolve the coalesced promise exactly once. */
+  function settle(ok) {
+    const resolve = pendingResolve
+    pending = null
+    pendingResolve = null
+    if (resolve !== null) {
+      try {
+        resolve(ok)
+      } catch {
+        // A caller that threw is not our problem.
+      }
+    }
+  }
+
+  /** One refresh attempt, bounded and fully contained. */
+  async function runOnce(trigger) {
+    if (closed || running) {
+      settle(false)
+      return
+    }
+    if (!dirty) {
+      settle(false)
+      return
+    }
+    if (Date.now() - lastRunAt < minIntervalMs) {
+      // Rate-limited: keep `dirty` so a later change/refresh still lands.
+      settle(false)
+      return
+    }
+
+    running = true
+    lastRunAt = Date.now()
+    attempts += 1
+    dirty = false
+    let ok = false
+    try {
+      if (!backend.available && !(await backend.start?.())) {
+        lastError = `kernel unavailable: ${backend.error || 'not started'}`
+        dirty = true
+        log?.warn?.(`coderef-dsh: 图谱刷新跳过：${lastError}`)
+      } else {
+        const res = await backend.call(
+          'coderef_memory',
+          { project_path: rootDir(), action: 'sync', mode: 'incr', background: false },
+          { timeoutMs: deadlineMs },
+        )
+        lastResult = summarize(res)
+        if (lastResult.status === 'error' || lastResult.status === 'partial_failed') {
+          lastError = lastResult.text
+          dirty = true
+          log?.warn?.(`coderef-dsh: 图谱刷新未完成：${lastResult.text}`)
+        } else {
+          lastError = ''
+          refreshes += 1
+          ok = true
+          log?.debug?.(`coderef-dsh: 图谱已刷新（${trigger}）— ${lastResult.text}`)
+        }
+      }
+    } catch (error) {
+      lastError = String(error?.message ?? error)
+      dirty = true
+      log?.warn?.(`coderef-dsh: 图谱刷新失败：${lastError}`)
+    } finally {
+      running = false
+      settle(ok)
+    }
+  }
+
+  /** Arm the debounce timer; a burst collapses into the single firing. */
+  function armTimer() {
+    timer = setTimeout(() => {
+      timer = null
+      void runOnce(queuedTrigger)
+    }, debounceMs)
+  }
+
+  /**
+   * Queue a debounced, rate-limited refresh. Concurrent callers share the same
+   * promise so a burst of edits produces exactly one kernel call.
+   * @param {string} trigger
+   * @param {boolean} force treat this as an explicit request even if not dirty
+   * @returns {Promise<boolean>}
+   */
+  function schedule(trigger, force) {
+    if (closed) return Promise.resolve(false)
+    if (force) dirty = true
+    if (pending !== null) return pending
+    queuedTrigger = trigger
+    pending = new Promise(resolve => {
+      pendingResolve = resolve
+    })
+    armTimer()
+    return pending
+  }
+
+  /** Begin watching the tree. Safe to call twice; never throws. */
+  function start() {
+    if (closed || watcher !== null) return
+    if (!watchEnabled) {
+      degraded = '监听已禁用（watch:false），仅在手动 refresh 时刷新'
+      log?.info?.('coderef-dsh: 图谱监听已禁用，改为按需刷新')
+      return
+    }
+    const root = rootDir()
+    try {
+      // Non-recursive by design: only the project root's direct files are seen.
+      watcher = watch(root, { persistent: false }, (eventType, filename) => {
+        if (closed || !filename) return
+        // `rename` fires for create/delete, `change` for modify; both matter.
+        if (eventType !== 'change' && eventType !== 'rename') return
+        // Filtering lives in markDirty, so the watcher stays dumb.
+        markDirty(String(filename))
+      })
+      watcher.on?.('error', error => {
+        degraded = `监听已停止：${String(error?.message ?? error)}`
+        log?.warn?.(`coderef-dsh: 图谱监听出错，后续改为按需刷新：${degraded}`)
+        try {
+          watcher?.close()
+        } catch {
+          // already gone
+        }
+        watcher = null
+      })
+      degraded = ''
+      log?.info?.(`coderef-dsh: 正在监听 ${root}（非递归，仅顶层文件）`)
+    } catch (error) {
+      watcher = null
+      degraded = `监听不可用：${String(error?.message ?? error)}`
+      log?.warn?.(`coderef-dsh: 无法监听 ${root}，降级为按需刷新：${degraded}`)
+    }
+  }
+
+  /**
+   * Record a changed path. Non-source files and ignored directories are
+   * discarded here, so callers (watcher, mutation hook) can be indiscriminate.
+   * @param {string} [file]
+   */
+  function markDirty(file) {
+    if (closed) return
+    if (file !== undefined && file !== null && String(file).length > 0) {
+      if (!qualifies(String(file))) return
+    }
+    dirty = true
+    void schedule('watch', false)
+  }
+
+  /**
+   * Ask for a refresh now (still debounced and rate-limited). An explicit
+   * request counts as dirty even if no watcher event was seen.
+   * @param {string} [trigger]
+   * @returns {Promise<boolean>}
+   */
+  function refresh(trigger = 'manual') {
+    return schedule(trigger, true)
+  }
+
+  /** One line for the next turn's injection, or '' when nothing ran yet. */
+  function summary() {
+    if (lastResult === null) return ''
+    const age = Math.round((Date.now() - lastResult.at) / 1000)
+    return `[图谱] ${lastResult.text}（${age}s 前，文件变更后自动刷新）`
+  }
+
+  /** @returns {{ refreshes: number, attempts: number, last: any, lastError: string, dirty: boolean, pending: boolean, watching: boolean, degraded: string }} */
+  function status() {
+    return {
+      refreshes,
+      attempts,
+      last: lastResult,
+      lastError,
+      dirty,
+      pending: timer !== null || running,
+      watching: watcher !== null,
+      degraded,
+    }
+  }
+
+  /** Stop watching and cancel anything queued. Safe to call more than once. */
+  function close() {
+    closed = true
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+    try {
+      watcher?.close()
+    } catch {
+      // already gone
+    }
+    watcher = null
+    settle(false)
+  }
+
+  return { start, markDirty, refresh, summary, status, close }
+}

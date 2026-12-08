@@ -1,0 +1,403 @@
+/**
+ * Dream, trigger side.
+ *
+ * The kernel already knows how to dream; what the old host could not do was
+ * start one without the model asking. This runner is that missing trigger: at a
+ * quiet moment it asks the kernel whether a dream is due, and only then spends
+ * an LLM call on one.
+ *
+ * Three rules, all learned from running an LLM-backed job from a host hook:
+ *   - never block or throw into the caller; a failed dream costs a dream, not a turn;
+ *   - never re-enter; two hooks can fire close together and both think it is time;
+ *   - never run unbounded; a session gets `maxRuns` real dreams, not one per turn.
+ *
+ * The kernel owns the dream. This module owns only the decision to ask.
+ *
+ * Why there is a background path at all: the only trigger was the host's
+ * `pre-step` hook, and a hook fires when someone speaks. That makes the
+ * observer a chat feature — no conversation, no `pre-step`, no dream, which is
+ * exactly how a project's DREAM.md sat unchanged for ten days. A resident
+ * observer has to look when nobody is looking, so `startBackground()` arms a
+ * timer that asks `due()` on its own clock. It is off by default and needs
+ * `background:true`: a timer that spends the user's LLM credit at 3 a.m. must
+ * be opted into, never inherited from a default.
+ */
+
+/** Below this gap between runs, another dream would mostly repeat the last one. */
+const DEFAULT_MIN_INTERVAL_MS = 2 * 3600_000
+/** Real dreams cost an LLM call, so a session gets one unless told otherwise. */
+const DEFAULT_MAX_RUNS = 1
+/** The kernel's default job: pitfalls are the notes most worth having unprompted. */
+const DEFAULT_JOB = 'pitfall'
+/** A dream still running after this long is abandoned rather than awaited forever. */
+const DEFAULT_DEADLINE_MS = 240_000
+/** Let the kernel finish starting before the first background check knocks. */
+const DEFAULT_BACKGROUND_WARMUP_MS = 30_000
+/**
+ * 轮询节拍：只是本地判断有没有新材料，不调模型，所以可以短。
+ * 这是「多久看一眼」的节拍，不是「多久梦一次」的间隔——后者由内核 due + minIntervalMs 决定。
+ */
+const DEFAULT_BACKGROUND_POLL_MS = 600_000
+/**
+ * 静默期：最后一次活动之后多久才算「这一轮干完了」。
+ * 太短会在连续编码中途叫醒（整理半成品）；太长则新结论迟迟不沉淀。
+ */
+const DEFAULT_QUIET_MS = 30 * 60_000
+/**
+ * 连续活动上限：高强度编程时活动不断、静默期永远不满足，
+ * 若无此上限，梦会一整天不醒（材料越攒越多，反而更值得整理一次）。
+ */
+const DEFAULT_MAX_ACTIVE_MS = 4 * 3600_000
+
+/**
+ * @typedef {object} DreamRunnerOptions
+ * @property {number} [minIntervalMs] minimum gap between real runs
+ * @property {number} [maxRuns] real runs allowed in this session
+ * @property {string} [job] kernel dream job name
+ * @property {number} [deadlineMs] per-run kernel timeout
+ * @property {boolean} [enabled] master switch, so a host can turn dreaming off
+ * @property {boolean} [background] opt in to the timer that wakes the dream with no conversation
+ * @property {number} [backgroundIntervalMs] how often the background path asks `due()`
+ * @property {number} [backgroundWarmupMs] delay before the first background check
+ */
+
+/**
+ * @param {object} options
+ * @param {any} options.backend kernel client (`call` is all that is used)
+ * @param {string | (() => string)} options.projectRoot governed project
+ * @param {any} [options.log]
+ * @param {DreamRunnerOptions} [options.options]
+ * @returns {{
+ *   due: () => Promise<boolean>,
+ *   maybeRun: (trigger?: string) => Promise<boolean>,
+ *   startBackground: () => { started: boolean, timer: any },
+ *   stop: () => void,
+ *   dispose: () => void,
+ *   summary: () => string,
+ *   status: () => object,
+ * }}
+ */
+export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
+  const {
+    minIntervalMs = DEFAULT_MIN_INTERVAL_MS,
+    maxRuns = DEFAULT_MAX_RUNS,
+    job = DEFAULT_JOB,
+    deadlineMs = DEFAULT_DEADLINE_MS,
+    enabled = true,
+    // Off unless a host says so: an unattended dream spends real LLM credit.
+    background = false,
+    // A second path to the same cost never runs tighter than the run gap.
+    backgroundIntervalMs = Math.max(DEFAULT_MIN_INTERVAL_MS, minIntervalMs),
+    backgroundWarmupMs = Math.min(DEFAULT_BACKGROUND_WARMUP_MS, backgroundIntervalMs),
+    // 「有没有新材料」的三段判断，见 hasFreshMaterial()。
+    // 轮询节拍远小于 dream 间隔：它只是本地判断，几毫秒，不调模型。
+    // 取两者的较小值：调用方若显式给了更紧的 backgroundIntervalMs（例如测试），
+    // 轮询就跟上它；否则用默认 10 分钟。
+    backgroundPollMs = Math.min(DEFAULT_BACKGROUND_POLL_MS, backgroundIntervalMs),
+    quietMs = DEFAULT_QUIET_MS,
+    maxActiveMs = DEFAULT_MAX_ACTIVE_MS,
+    // 时钟可注入：拿真实 setTimeout 卡毫秒阈值在负载下必然 flaky，
+    // 测试用假时钟才能把「静默期」「连续活动上限」这两条边界测准。
+    now = () => Date.now(),
+  } = options ?? {}
+
+  let runs = 0
+  let lastAt = 0
+  let lastStatus = ''
+  let lastError = ''
+  let lastSummary = ''
+  /** Reserved before the first await so two concurrent callers cannot both run. */
+  let inFlight = false
+
+  /**
+   * 活动信号：什么时候有新材料需要整理。
+   *
+   * 内核的 `_is_due` 只看时间（core/dream.py:790，min_interval_hours 默认 6），
+   * 完全不问「有没有新东西」。所以插件侧必须自己判一层，否则：
+   *   - 长期不编程 → 时间一到就空转一次 LLM（纯烧钱）
+   *   - 高强度编程 → 干到一半被叫醒，整理的是半成品
+   */
+  let dirty = false
+  let lastActivityAt = 0
+  let activeSince = 0
+  /**
+   * 「有人在对话之外动了这个项目」的标记。
+   *
+   * 与 `dirty` 分开记，因为两者含义不同：
+   *   - dirty    = 有过对话，可能产生新材料
+   *   - external = 没对话，但项目文件真的变了（比如用户自己写代码、
+   *                或别的工具改了仓库）
+   * 梦吃的是「项目里发生的事」，不是「有人说话」。混成一个标记会丢掉后者。
+   */
+  let externalMaterial = false
+  let lastExternalAt = 0
+
+  /** Sibling modules pass a getter; a plain string is accepted for direct use. */
+  function root() {
+    return typeof projectRoot === 'function' ? projectRoot() : projectRoot
+  }
+
+  /**
+   * The client already parses JSON text blocks, but a future kernel may return a
+   * raw string; parse defensively instead of trusting one shape.
+   * @param {any} value
+   * @returns {any}
+   */
+  function parse(value) {
+    if (typeof value !== 'string') return value
+    try {
+      return JSON.parse(value)
+    } catch {
+      return undefined
+    }
+  }
+
+  /** A count that is safe to print: never NaN, never negative. */
+  function count(value) {
+    const n = Number(value)
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
+  }
+
+  /**
+   * Ask the kernel whether a dream is worth running. "Due" is the kernel's own
+   * interval judgement; a pending seed is additional evidence that material
+   * exists, so either one is enough. An unavailable kernel is simply "not due".
+   * @returns {Promise<boolean>}
+   */
+  async function due() {
+    try {
+      const body = parse(
+        await backend.call('coderef_dream', { action: 'status', project_path: root() }),
+      )
+      if (body === null || typeof body !== 'object') return false
+      if (body.due === true) return true
+      return count(body?.seeds?.pending) > 0
+    } catch (error) {
+      log?.debug?.(`coderef-dsh: dream status unavailable: ${String(error?.message ?? error)}`)
+      return false
+    }
+  }
+
+  /**
+   * Run one dream if every gate allows it. Never throws: a thrown dream is
+   * recorded as `lastError` and reported as "did not run".
+   * @param {string} [trigger] where the request came from, for logs
+   * @returns {Promise<boolean>} true when a kernel run was actually performed
+   */
+  async function maybeRun(trigger = 'manual') {
+    if (!enabled) return false
+    if (inFlight) return false
+    if (runs >= maxRuns) return false
+    if (now() - lastAt < minIntervalMs) return false
+
+    // Reserved synchronously, before `due()` awaits, or concurrent callers pass
+    // the check together and two LLM jobs start.
+    inFlight = true
+    try {
+      if (!(await due())) return false
+
+      lastAt = now()
+      runs += 1
+      // `background:false` is deliberate: the kernel defaults `action=run` to a
+      // task id, and a background task would outlive the deadline we enforce here.
+      const body = parse(
+        await backend.call(
+          'coderef_dream',
+          { action: 'run', project_path: root(), job, background: false },
+          { timeoutMs: deadlineMs },
+        ),
+      )
+
+      if (body === null || typeof body !== 'object') {
+        lastStatus = 'error'
+        lastError = '内核返回了非结构化结果'
+        lastSummary = `[梦] 补梦失败：${lastError}`
+        return false
+      }
+
+      lastStatus = String(body.status ?? '')
+
+      if (body.status === 'ok') {
+        const notes = body?.notes ?? {}
+        const added = count(notes.added)
+        const verified = count(notes.verified)
+        const rejected = count(notes.rejected)
+        lastError = ''
+        lastSummary = `[梦] 补梦完成：新增 ${added} 条（已验证 ${verified}，拒绝 ${rejected}）`
+        log?.info?.(`coderef-dsh: dream ran (${trigger}) — ${lastSummary}`)
+        // 材料已整理：清掉 dirty，免得下一拍把同一批再整理一遍（重复烧钱）。
+        dirty = false
+        // 外部材料也一起清：这一轮已经把当时那批东西整理进去了。
+        externalMaterial = false
+        activeSince = 0
+        return true
+      }
+
+      if (body.status === 'SKIP') {
+        // SKIP is an honest fact ("no LLM key"), not a failure. Recording it as
+        // an error would make a correctly-configured-off kernel look broken.
+        lastError = ''
+        lastSummary = '[梦] 无有效 LLM 配置，跳过'
+        log?.info?.(`coderef-dsh: dream skipped (${trigger}): no usable LLM config`)
+        return true
+      }
+
+      lastError = String(body.error ?? `未知状态：${lastStatus || '空'}`)
+      lastSummary = `[梦] 补梦失败：${lastError}`
+      log?.warn?.(`coderef-dsh: dream failed (${trigger}): ${lastError}`)
+      return false
+    } catch (error) {
+      lastStatus = 'error'
+      lastError = String(error?.message ?? error)
+      lastSummary = `[梦] 补梦失败：${lastError}`
+      log?.warn?.(`coderef-dsh: dream failed (${trigger}): ${lastError}`)
+      return false
+    } finally {
+      inFlight = false
+    }
+  }
+
+  /** One timer at a time, rescheduled only after the previous check settled. */
+  let bgTimer = null
+  let bgRunning = false
+
+  function clearBackgroundTimer() {
+    if (!bgTimer) return
+    clearTimeout(bgTimer)
+    bgTimer = null
+  }
+
+  /**
+   * A chain of timeouts, not `setInterval`: an interval keeps firing behind a
+   * 40-second dream and every tick would just bounce off `inFlight`.
+   * @param {number} delayMs
+   * @returns {any} the armed timer, or null when the background path is off
+   */
+  function scheduleBackground(delayMs) {
+    if (!bgRunning) return null
+    const delay = Number.isFinite(delayMs) && delayMs > 0 ? delayMs : 0
+    const timer = setTimeout(() => { void backgroundTick() }, delay)
+    // The host owns the process lifetime. A dream must never be the reason dsh
+    // will not exit, so the timer is deliberately unreferenced.
+    timer.unref?.()
+    bgTimer = timer
+    return timer
+  }
+
+  /** Never awaited by the host: a background check that throws is a missed dream. */
+  async function backgroundTick() {
+    try {
+      if (hasFreshMaterial()) await maybeRun('background')
+    } catch (error) {
+      // `maybeRun` already swallows; this guards a future edit that forgets to.
+      log?.debug?.(`coderef-dsh: background dream tick failed: ${String(error?.message ?? error)}`)
+    } finally {
+      scheduleBackground(backgroundPollMs)
+    }
+  }
+
+  /**
+   * 有新材料要整理吗？
+   *
+   * 四种情形各有明确答案（这是用户追问过的核心）：
+   *   - 长期不编程、内核也说没东西：一次都不跑，零 LLM 成本
+   *   - 高强度编程：活动不断 → 静默期不满足，不打断；超过 maxActiveMs 强制整理一次
+   *   - 正常节奏：每轮结束后静默 quietMs，整理一次
+   *   - **有对话之外的动手**：内核说 `due` 或有待处理 seeds，也跑
+   *     （scribe 吃的是**项目里发生的事**，不是「有人说话」。只靠对话置位
+   *      意味着：用户埋头写代码不说话，梦就一次都不醒——这正是盘点抓到的
+   *      「梦十天没更新」的成因。）
+   *
+   * @returns {boolean} 该不该去问内核 `due()`
+   */
+  function hasFreshMaterial() {
+    const at = now()
+    const idle = at - lastActivityAt >= quietMs
+    const overrun = activeSince > 0 && at - activeSince >= maxActiveMs
+    if (dirty) return idle || overrun
+    // 没有对话，但如果有人写过代码（外部置位），静默够了也该跑
+    if (externalMaterial) {
+      const sinceWrite = at - lastExternalAt
+      if (sinceWrite >= quietMs) return true
+      return activeSince > 0 && at - activeSince >= maxActiveMs
+    }
+    return false
+  }
+
+  /**
+   * 记一次活动：有对话就有新材料。
+   *
+   * pre-step 每轮调它，比直接调 `maybeRun` 便宜且更准——只记时间戳，
+   * 判断集中在后台一处，避免「每轮都问内核 due」。
+   * @param {string} [kind] 来源，只用于日志
+   */
+  function markActivity(kind = 'turn') {
+    const at = now()
+    if (!dirty) {
+      dirty = true
+      activeSince = at
+    }
+    lastActivityAt = at
+    log?.debug?.(`coderef-dsh: dream activity (${kind})`)
+  }
+
+  /**
+   * 记一次「对话之外的材料变化」。写文件、提交、外部工具改动都走这里。
+   *
+   * 为什么不能只靠 markActivity：那条路径只在**有人说话**时被调，
+   * 所以用户埋头写代码十个钟头，梦一次都不醒——DREAM.md 十天没更新就是这么来的。
+   * @param {string} [kind] 来源，只用于日志
+   */
+  function markExternal(kind = 'write') {
+    const at = now()
+    externalMaterial = true
+    lastExternalAt = at
+    log?.debug?.(`coderef-dsh: dream external material (${kind})`)
+  }
+
+  /**
+   * Arm the observer. No-op unless the host opted in with `background:true`,
+   * and idempotent so two activation paths cannot arm two timers.
+   * @returns {{ started: boolean, timer: any }} `started` means this call armed it
+   */
+  function startBackground() {
+    if (bgRunning) return { started: false, timer: bgTimer }
+    if (!enabled || !background) {
+      log?.debug?.('coderef-dsh: background dream off (needs enabled:true and background:true)')
+      return { started: false, timer: null }
+    }
+    bgRunning = true
+    const timer = scheduleBackground(backgroundWarmupMs)
+    log?.info?.(
+      `coderef-dsh: background dream started (first check in ${Math.round(backgroundWarmupMs / 1000)}s, then every ${Math.round(backgroundIntervalMs / 1000)}s)`,
+    )
+    return { started: true, timer }
+  }
+
+  /** Stop the timer. A check already in flight finishes; nothing is rescheduled. */
+  function stopBackground() {
+    bgRunning = false
+    clearBackgroundTimer()
+  }
+
+  return {
+    due,
+    maybeRun,
+    markActivity,
+    markExternal,
+    hasFreshMaterial,
+    startBackground,
+    stop: stopBackground,
+    dispose: stopBackground,
+
+    /** One line for the next turn's injection, or '' before anything happened. */
+    summary() {
+      return lastSummary
+    },
+
+    /** @returns {{ runs: number, lastAt: number, lastStatus: string, lastError: string, running: boolean }} */
+    status() {
+      return { runs, lastAt, lastStatus, lastError, running: inFlight }
+    },
+  }
+}

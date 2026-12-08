@@ -1,0 +1,1257 @@
+/**
+ * coderef-dsh — governance shell around the CodeRef kernel.
+ *
+ * Division of labour, and it is not negotiable:
+ *   - the Python kernel keeps every detector, the graph, the audit reports and
+ *     the dream pipeline; it is the source of facts;
+ *   - this plugin adds only what the kernel's old host could not offer: guards
+ *     that can refuse a call, context injected before each turn, and observation
+ *     of what actually executed.
+ *
+ * Deliberately free of `@deepseek-ai/dsh-*` imports at runtime, so upstream
+ * pre-stable churn cannot reach it. The kernel is reached over a pipe.
+ */
+import { createHash } from 'node:crypto'
+import { watch, existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { join, resolve } from 'node:path'
+
+import { createBackend } from './backend/client.js'
+import { sessionKey } from './guards/deny.js'
+import { createPreStepHandler, renderBansFromIntentSet } from './context/index.js'
+import { readDream } from './dream/read.js'
+import { createCapabilityProbe } from './health/capability.js'
+import { createMemoryDigest } from './memory/digest.js'
+import {
+  createChangeGuard,
+  createImportGuard,
+  createIntentAssetGuard,
+  createIntentGuard,
+  createShellGuard,
+} from './guards/index.js'
+import { createGovConfirmGuard } from './guards/gov-confirm.js'
+import { buildRetrofitSignTool } from './tools/declarations/retrofit-sign.js'
+import { buildGovConfirmTool } from './tools/declarations/gov-confirm-tool.js'
+import { buildAssetChainTool } from './tools/declarations/asset-chain-tool.js'
+import { touchedPaths } from './guards/patch.js'
+import { loadIntents } from './intent/load.js'
+import { createDenialLog } from './observation/denial-log.js'
+import { createToolObserver } from './observation/observe.js'
+import { createMetricsToolDefinition } from './metrics/indicators.js'
+import { createSnapshotToolDefinition } from './metrics/snapshot.js'
+import { createGraphKeeper } from './graph/keeper.js'
+import { createDreamRunner } from './resident/dream.js'
+import { createGovernanceProbe } from './resident/governance.js'
+import { ensureBaseline } from './resident/baseline.js'
+import { createMetricsProbe } from './resident/metrics.js'
+import { createScanProbe } from './resident/scan-probe.js'
+import { createResident } from './resident/index.js'
+import { createTrace } from './observation/trace.js'
+import {
+  assertSubagentPrerequisites,
+  createAuditorGuard,
+  createRoleGuard,
+  createWriteScopeGuard,
+  resolveEffectiveRoles,
+  SUB_ROLE,
+} from './roles/index.js'
+import { govIssuesDigest } from './tools/declarations/gov-issues.js'
+import { createIntentBinding } from './intent/binding.js'
+import { createKernelToolDefinitions } from './tools/registry.js'
+import { createStageToolDefinition, GOVERNANCE_STAGES } from './tools/stage.js'
+import { createConfirmationGate, createPersistentConfirmation } from './skill/confirmation.js'
+import { createDreamProtocol } from './skill/dream-protocol.js'
+import { createStageMachine, createPersistentStageMachine } from './skill/stages.js'
+import { createTaskQueue } from './skill/task-queue.js'
+import { createProbeChain, PROBE_STAGES, probeNote } from './skill/probe.js'
+import { createAssetChain, ASSET_STAGES, assetNote } from './skill/asset.js'
+// 别名：guards/index.js 已有同名 createIntentGuard（写入拒绝守卫），
+// 这里是 resident 侧的意图盘查，两者职责不同，不能覆盖。
+import { createIntentGuard as createResidentIntentGuard } from './resident/intent-guard.js'
+import { renderFourStates } from './context/four-states.js'
+import { auditConclusion } from './context/audit-conclusion.js'
+import { buildStateDetail } from './context/state-detail.js'
+import { mineInnovation } from './report/innovation-digest.js'
+import { locateKgGraph, readKgGraph, buildArchDigest, renderArchLine } from './report/arch-digest.js'
+import { createPlainReportWriter } from './report/plain-page.js'
+import { createRetrofitChain, RETROFIT_STAGES, renderRetrofit, renderRetrofitPending } from './skill/retrofit.js'
+import { createRetrofitJournal } from './skill/retrofit-journal.js'
+import { createReportProbe } from './resident/report-probe.js'
+
+export const name = 'coderef-dsh'
+
+/** `tools` for guards, `agents` for the pre-step hook (same pair time-context injects). */
+export const inject = ['tools', 'agents']
+
+/**
+ * Readable degradation for governance switches left off by default. Both off
+ * means the plugin looks governed while enforcing only the path guards.
+ * @param {{ roleGuards: unknown, governance: unknown }} switches
+ * @returns {string | null} null when both switches are explicitly on
+ */
+export function governanceDegradation({ roleGuards, governance }) {
+  /** @type {string[]} */
+  const off = []
+  if (roleGuards !== true) off.push('不管谁能动哪些工具')
+  if (governance !== true) off.push('不用你点头也能进下一步')
+  if (off.length === 0) return null
+  // 原来这行直接露变量名（roleGuards=false / governance=false），用户看不懂；
+  // 而且它与 [治理] 那一行说的是同一件事。这里只说「配置决定、结论没变」，
+  // 具体两道防线是什么由 [治理] 那行讲（见 context/index.js）。
+  return `治理的两道防线默认没开（${off.join('、')}）：这是配置决定，不是出错，本轮的结论没因此改变。想开的话说一声`
+}
+
+/** @typedef {object} Config */
+
+/**
+ * Identify which rule produced a refusal, from the refusal text alone. Logging
+ * only: it never feeds back into whether the call is allowed.
+ * @param {string} reason
+ * @returns {{ ruleId: string, intentId: string }}
+ */
+function denialIds(reason) {
+  const intent = /违反意图\s+([A-Za-z0-9_.-]+)/.exec(reason)?.[1] ?? ''
+  if (intent.length > 0) return { ruleId: intent, intentId: intent }
+  if (/意图资产只由人维护/.test(reason)) return { ruleId: 'INTENT-ASSET', intentId: '' }
+  const builtin = /(CHANGE-0\d)/.exec(reason)?.[1] ?? ''
+  return { ruleId: builtin, intentId: '' }
+}
+
+/**
+ * 任务卡领取专用的绑定 key。`binding.js` 的 safeSession 只接受
+ * `[A-Za-z0-9._-]{1,128}`，而建议的 `task:<id>` 里的冒号会被它拒绝，
+ * 所以这里把非字母数字字符编码成 `_<hex>_`，再套 `task-` 前缀。
+ *
+ * 绝不能把主会话 session 直接交给 bind()：那会写进主 AI 的
+ * `<session>.json`，污染它的任务范围绑定。key 只由 work_item_id 派生。
+ * 超长 id 退化为 sha256，既满足 128 字符上限，也不会因截断而撞名。
+ */
+function taskBindingKey(workItemId) {
+  const id = String(workItemId ?? '')
+  const encoded = id.replace(/[^A-Za-z0-9]/g, ch => `_${ch.codePointAt(0).toString(16)}_`)
+  const key = `task-${encoded}`
+  return key.length <= 128 ? key : `task-${createHash('sha256').update(id).digest('hex')}`
+}
+
+/**
+ * 只替换 bind() 的 key，其他一切（幂等 / 冲突 / 不覆盖）仍由原 binding 决定。
+ * 传入的 session 刻意丢弃：领取写的是 task:<id> 的绑定，不是 <session>.json。
+ */
+function taskScopedBinding(binding) {
+  return {
+    bind(session, input) {
+      return binding.bind(taskBindingKey(input?.workItemId), input)
+    },
+  }
+}
+
+/**
+ * @param {import('@deepseek-ai/cordis').Context} ctx
+ * @param {Partial<Config>} config
+ */
+export async function apply(ctx, config = {}) {
+  const options = /** @type {any} */ (config)
+  /** @type {ReturnType<typeof createTaskQueue> | null} 默认不启用，opt-in 才创建 */
+  let taskQueue = null
+  const projectRoot = resolve(options.projectRoot ?? process.cwd())
+
+  /**
+   * 总纲：用户最先要的那句「有没有事、几件非我不可」。
+   *
+   * 为什么单独成函数：它要在 readHealth 里出（第一段注入），
+   * 而「几件」的数据来自治理台账与专项改造 journal。
+   * 这两处都不贵：台账 status() 是内存快照，journal 读一个小 json。
+   * 所以现场算，不依赖「上一轮算好」——否则第一轮会误报「没事」。
+   *
+   * 拿不到就返回空串：宁可这轮没有总纲，也不能编一句「没有事」。
+   *
+   * @returns {string}
+   */
+  function overviewOf() {
+    /** @type {string[]} */
+    const where = []
+    let total = 0
+    try {
+      const gov = governanceDigest?.status?.()
+      const open = Number(gov?.open)
+      if (Number.isFinite(open) && open > 0) {
+        total += open
+        where.push(`治理 ${open} 件`)
+      }
+    } catch { /* 读不到就不算这一项 */ }
+    try {
+      // readHealth 没有 sessionId：专项改造本来就按项目记，不按会话。
+      const retro = retrofitChain?.status?.('')
+      const pending = Array.isArray(retro?.pending) ? retro.pending.length : 0
+      if (pending > 0) {
+        total += pending
+        where.push(`改造 ${pending} 件`)
+      }
+    } catch { /* 同上 */ }
+
+    if (total > 0) return `[现在] 有 ${total} 件事非要你拿主意（${where.join('、')}），其余都不用管。`
+    // 只有真的问过两个数据源才敢说「没事」；两个都读不到就不要下这个结论。
+    const govKnown = governanceDigest !== null
+    const retroKnown = retrofitChain !== null && retrofitChain !== undefined
+    if (govKnown || retroKnown) return '[现在] 没有非要你拿主意的事，下面都是背景。'
+    return ''
+  }
+
+  /**
+   * 结构那一行的记忆化：图谱库没变就不重算。
+   *
+   * 为什么必须缓存：读一次要遍历 7905 条调用记录（SQLite 全表 + 拼关系），
+   * 而这一行在**每轮对话**都会生成。不缓存的话每轮都要为一句人话付几百毫秒。
+   * 键用「库文件 + mtime」：库没动，结构就不会变，也没必要重读。
+   */
+  let archMemo = { key: '', line: '' }
+
+  /**
+   * @param {string} root 被观察的项目根
+   * @param {Record<string, unknown> | null} summary peer_summary 的 summary
+   * @param {string} generatedAt
+   * @returns {string} 一行人话；拿不到结构时如实说拿不到，绝不编
+   */
+  function archLineFor(root, summary, generatedAt) {
+    const located = locateKgGraph(root)
+    const key = located.ok ? located.path : `no-kg:${root}`
+    if (archMemo.key === key) return archMemo.line
+
+    let graph = null
+    if (located.ok) {
+      const read = readKgGraph(located.path, { projectRoot: root })
+      if (read.ok) graph = read.graph
+    }
+    const digest = buildArchDigest({ project: '测试空间', generatedAt, summary: summary ?? {}, graph })
+    const line = renderArchLine(digest)
+    archMemo = { key, line }
+    return line
+  }
+
+  const intentDir = options.intentDir ? resolve(options.intentDir) : join(projectRoot, 'intent')
+  const protectedPatterns = options.protectedPatterns ?? ['intent/**']
+  const proposalPatterns = options.proposalPatterns ?? ['intent/.proposals/**']
+  const maxDigestBytes = Number(options.maxDigestBytes ?? 4000)
+  const log = ctx.logger ?? console
+  // The two switches are read once from the real options. Every status line and
+  // every degradation below is derived from these, so an off switch cannot be
+  // reported as on.
+  const roleGuardsEnabled = options.roleGuards === true
+  const governanceEnabled = options.governance === true
+  // Write scope is opt-in: an empty/unconfigured scope means every role stays
+  // read-only, so registering it by default would freeze normal development.
+  const writeScopes = options.writeScopes !== null && typeof options.writeScopes === 'object'
+    && !Array.isArray(options.writeScopes) && Object.keys(options.writeScopes).length > 0
+    ? options.writeScopes
+    : null
+
+  if (options.enabled === false) {
+    log.info?.('coderef-dsh: disabled by config')
+    if (typeof ctx.get === 'function') return
+    return { taskQueue: null, taskQueueEnabled: false, assertClaimed: undefined }
+  }
+
+  /** The live set. Guards are synchronous, so this must never await. */
+  let current = { dir: intentDir, missing: true, records: [], active: [], byId: new Map(), proposals: 0 }
+  /** Derived ban list; `ok:false` is sticky until a clean reload, never guessed. */
+  let bansState = { ok: true, entries: [] }
+
+  async function reload(reason) {
+    try {
+      const next = await loadIntents(intentDir)
+      current = next
+      bansState = renderBansFromIntentSet(next)
+      if (next.missing) {
+        log.warn?.(`coderef-dsh: intent directory not found: ${intentDir}`)
+      } else {
+        log.info?.(`coderef-dsh: ${next.active.length} active intent(s) from ${intentDir} (${reason})`)
+      }
+    } catch (error) {
+      // A broken intent file must keep the previous set in force and be loud:
+      // silently dropping every guard reads to the model as "nothing is wrong".
+      log.error?.(`coderef-dsh: intent reload failed, keeping previous set: ${String(error?.message ?? error)}`)
+      bansState = { ok: false, entries: [] }
+    }
+  }
+
+  await reload('startup')
+
+  // Watch, do not poll: a human edits an intent file and the guards follow.
+  let watcher
+  try {
+    watcher = watch(intentDir, { persistent: false }, () => {
+      void reload('filesystem change')
+    })
+    watcher.on?.('error', error => {
+      log.warn?.(`coderef-dsh: intent watch stopped: ${String(error?.message ?? error)}`)
+    })
+  } catch (error) {
+    log.warn?.(`coderef-dsh: cannot watch ${intentDir}: ${String(error?.message ?? error)}`)
+  }
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => () => { watcher?.close?.() })
+  }
+
+  // Durable guard outcomes: the trace below stays in memory, but a refusal or
+  // a guard that threw must leave evidence for the next session to measure.
+  const denialLog = createDenialLog({ dir: join(projectRoot, '.coderef', 'audit_log'), log })
+
+  // M1：宿主 pipeline 不注入 exec.agent.role，角色只能来自这里的显式配置映射。
+  // 模型写在工具参数里的 role 自述、或消息里的"我是审计者"，都不是角色来源；
+  // 映射未覆盖的 session 一律不设角色，角色守卫按设计跳过并 warn 出 session id。
+  const roleMap = options.roles !== null && typeof options.roles === 'object' && !Array.isArray(options.roles)
+    ? options.roles
+    : null
+  // roles 里的 `human` 值声明的是人侧身份（answeredBy 取值），不是会话 id；
+  // 没有命中确认门记录里 answeredBy 的会话不会得到 human。
+  // The trace needs the same mapping as the guards, otherwise every in-memory
+  // trace entry would read "unmapped" even for a configured auditor session.
+  // Pass a getter, not the raw map: effectiveRoles() includes human derived
+  // from answeredBy, so denial records and guards resolve the same role.
+  const trace = createTrace({ roles: () => effectiveRoles() })
+
+  // Task-scope binding. Unbound sessions stay unbound: no default L0, so a
+  // drift-rate denominator cannot be fabricated from nothing.
+  const intentBinding = createIntentBinding({ dir: projectRoot, log })
+
+  // 多卡队列默认关闭：日常调用不冻结、不写任何新文件。opt-in 后领取绑的是
+  // task:<work_item_id>，不是主会话的 <session>.json —— 主 AI 的任务范围
+  // 绑定绝不被任务卡领取覆盖。这里只接线，不修改 R3 的判定逻辑。
+  const taskQueueOption = options.taskQueue
+  const taskQueueEnabled = taskQueueOption === true
+    || (taskQueueOption !== null && typeof taskQueueOption === 'object' && !Array.isArray(taskQueueOption))
+  if (taskQueueEnabled) {
+    const queueConfig = taskQueueOption === true ? {} : taskQueueOption
+    const cards = Array.isArray(queueConfig.cards)
+      ? queueConfig.cards
+      : (Array.isArray(options.taskQueueCards) ? options.taskQueueCards : [])
+    taskQueue = createTaskQueue({
+      cards,
+      intentBinding: taskScopedBinding(intentBinding),
+      dir: typeof queueConfig.dir === 'string' ? queueConfig.dir : options.taskQueueDir,
+      log,
+      trace,
+    })
+    if (typeof ctx.effect === 'function') ctx.effect(() => () => { taskQueue?.close() })
+    log.info?.('coderef-dsh: task queue enabled (bindings under task:<work_item_id>)')
+  }
+
+  /** @type {Set<string>} */
+  const warnedSessions = new Set()
+
+  /**
+   * 当前有效角色映射：普通角色只来自 roles 配置，human 只来自确认门记录里的
+   * answeredBy 命中 roles 中声明的人侧身份。confirmation 在下方创建，guard 都是调用时
+   * 才执行，闭包读取时它已初始化。
+   * @returns {Record<string, string>}
+   */
+  function effectiveRoles() {
+    return resolveEffectiveRoles({
+      roles: roleMap,
+      answeredBy: typeof confirmation?.answeredBySources === 'function'
+        ? confirmation.answeredBySources()
+        : {},
+    })
+  }
+
+  /**
+   * 拒绝日志里记录的角色，只能是配置映射 / 人侧凭据映射的结果。
+   * 工具参数 / agent 自述里的 role 一律不参与，未映射就是 unmapped。
+   * @param {any} exec
+   * @returns {string}
+   */
+  function mappedRoleFor(exec) {
+    const map = effectiveRoles()
+    if (Object.keys(map).length === 0) return 'unmapped'
+    const sid = exec?.agent?.session?.id
+    const key = typeof sid === 'string' && sid.length > 0 ? sid : 'global'
+    if (Object.prototype.hasOwnProperty.call(map, key)) {
+      const role = map[key]
+      if (typeof role === 'string' && role.trim().length > 0) return role.trim()
+    }
+    return 'unmapped'
+  }
+
+  /**
+   * @param {any} exec
+   * @returns {any} 带配置角色的执行上下文（永不读取 exec.arguments.role）
+   */
+  function withMappedRole(exec) {
+    const map = effectiveRoles()
+    if (Object.keys(map).length === 0) return exec // 未配置映射：保持既有宿主行为不变
+    const sid = exec?.agent?.session?.id
+    const key = typeof sid === 'string' && sid.length > 0 ? sid : 'global'
+    if (Object.prototype.hasOwnProperty.call(map, key)) {
+      const role = map[key]
+      if (typeof role === 'string' && role.trim().length > 0) {
+        // 覆盖 exec 上任何自述角色：配置映射 / 人侧凭据是唯一来源。
+        return { ...exec, agent: { ...(exec?.agent ?? {}), role } }
+      }
+      log.warn?.(`coderef-dsh: session ${key} 的 roles 映射值非法，按未映射处理`)
+    }
+    if (!warnedSessions.has(key)) {
+      warnedSessions.add(key)
+      log.warn?.(`coderef-dsh: session ${key} 未配置 roles 映射，角色守卫跳过（不读取工具参数里的 role 自述）`)
+    }
+    const agent = exec?.agent
+    if (agent === null || typeof agent !== 'object' || !('role' in agent)) return exec
+    const stripped = { ...agent }
+    delete stripped.role
+    return { ...exec, agent: stripped }
+  }
+
+  /**
+   * 记录 guard 判定时已知的文件路径：只取工具参数里静态给出的被拒文件，
+   * 不推断、不发明 trace_id 之类的关联语义。shell 命令没有静态路径 → 空串。
+   * 参数可能是会抛错的 Proxy（见 test/telemetry.mjs），提取必须 fail-open：
+   * 任何异常都吞成空串，绝不打断 guard 的判定与放行。
+   * @param {any} exec
+   * @returns {string}
+   */
+  function deniedPath(exec) {
+    try {
+      const paths = touchedPaths(String(exec?.name ?? ''), exec?.arguments)
+      return paths.length > 0 ? String(paths[0]) : ''
+    } catch {
+      return ''
+    }
+  }
+
+  // One wrapper for all guards: a guard that throws would otherwise fail the
+  // tool call it was only supposed to judge. Fail open, loudly, never break a
+  // call — but record the exception so fail-open is measurable, not invisible.
+  const guarded = guard => (exec) => {
+    const resolved = withMappedRole(exec)
+    /** @type {{ session: string, role: string, turn: any, tool: string, path: string }} */
+    const event = {
+      session: sessionKey(resolved),
+      role: mappedRoleFor(exec),
+      turn: resolved?.turn ?? null,
+      tool: String(resolved?.name ?? ''),
+      path: deniedPath(resolved),
+    }
+    try {
+      const result = guard(resolved)
+      if (typeof result === 'string' && result.length > 0) {
+        const ids = denialIds(result)
+        denialLog.record('guard_denial', {
+          ...event,
+          rule_id: ids.ruleId,
+          intent_id: ids.intentId,
+          reason: result,
+        })
+      }
+      return result
+    } catch (error) {
+      const reason = String(error?.message ?? error)
+      log.warn?.(`coderef-dsh: guard threw, call allowed: ${reason}`)
+      denialLog.record('guard_error', { ...event, reason })
+      return undefined
+    }
+  }
+
+  // 角色 guard 不经 guarded()：它 fail-closed，判定异常不能放宽成"放行"。
+  // 但拒绝同样要落盘成 dsh-guard.jsonl 证据，否则守卫生效过却没有可审计痕迹。
+  const roleGuarded = guard => (exec) => {
+    const resolved = withMappedRole(exec)
+    /** @type {{ session: string, role: string, turn: any, tool: string, path: string }} */
+    const event = {
+      session: sessionKey(resolved),
+      role: mappedRoleFor(exec),
+      turn: resolved?.turn ?? null,
+      tool: String(resolved?.name ?? ''),
+      path: deniedPath(resolved),
+    }
+    /** @type {any} */
+    let result
+    try {
+      result = guard(resolved)
+    } catch (error) {
+      const reason = String(error?.message ?? error)
+      denialLog.record('guard_error', { ...event, rule_id: 'ROLE-GUARD', reason })
+      return `coderef-dsh 角色 guard 拒绝：角色判定失败，拒绝操作（fail-closed）\n  原因：${reason}`
+    }
+    if (typeof result === 'string' && result.length > 0) {
+      denialLog.record('guard_denial', { ...event, rule_id: 'ROLE-GUARD', reason: result })
+    }
+    return result
+  }
+
+  ctx.tools.guard(guarded(createIntentAssetGuard({ patterns: () => protectedPatterns, allow: () => proposalPatterns, projectRoot: () => projectRoot, trace })))
+  ctx.tools.guard(guarded(createIntentGuard({ intentSet: () => current, projectRoot: () => projectRoot, trace })))
+  ctx.tools.guard(guarded(createImportGuard({ intentSet: () => current, projectRoot: () => projectRoot, trace })))
+  ctx.tools.guard(guarded(createChangeGuard({ projectRoot: () => projectRoot, mode: options.changeGuard ?? 'all', trace })))
+  if (options.shellGuard !== false) ctx.tools.guard(guarded(createShellGuard({ intentSet: () => current, trace })))
+
+  // Kernel bridge. Constructing it never spawns anything; the first call does.
+  // A missing runtime therefore costs one unavailable tool, not a failed boot.
+  const backend = options.kernel === false
+    ? null
+    : createBackend({
+      command: options.kernelCommand ?? process.env.CODEREF_PYTHON ?? 'python',
+      args: options.kernelArgs ?? ['-m', 'core.mcp_server'],
+      cwd: options.kernelCwd ?? process.env.CODEREF_HOME ?? projectRoot,
+      env: {
+        CODEREF_TOOL_PROFILE: options.kernelProfile ?? 'lite',
+        CODEREF_AUTO_SETUP: '0',
+        PYTHONUTF8: '1',
+        PYTHONIOENCODING: 'utf-8',
+      },
+      timeoutMs: Number(options.kernelTimeoutMs ?? 120_000),
+      onStderr: options.kernelStderr === 'log' ? line => log.debug?.(`coderef: ${line}`) : undefined,
+    })
+
+  // Resident: consolidates after a turn instead of waiting to be called.
+  const resident = backend === null || options.resident === false
+    ? null
+    : createResident({
+      backend,
+      projectRoot: () => projectRoot,
+      trace,
+      log,
+      minIntervalMs: Number(options.residentIntervalMs ?? 180_000),
+      debounceMs: Number(options.residentDebounceMs ?? 8_000),
+      // 两条常驻线各自的内核任务上限：change_guard 与记忆复核的慢任务不能
+      // 无限期挂着。数值与 createResident 的缺省一致（90s / 120s），这里透出
+      // 成配置只是为了部署期可调，不改变默认行为。
+      jobDeadlineMs: Number(options.residentJobDeadlineMs ?? process.env.CODEREF_RESIDENT_JOB_DEADLINE_MS ?? 90_000),
+      memoryCheckDeadlineMs: Number(options.residentMemoryCheckDeadlineMs ?? process.env.CODEREF_RESIDENT_MEMORY_CHECK_DEADLINE_MS ?? 120_000),
+      // Deterministic audit: costs no model call, so it is on by default. The
+      // jobs that do cost money stay behind dreamAutoRun.
+      memoryCheck: options.memoryCheck !== false,
+      memoryCheckIntervalMs: Number(options.memoryCheckIntervalMs ?? 3_600_000),
+    })
+  if (resident !== null && typeof ctx.effect === 'function') ctx.effect(() => () => { resident.close() })
+
+  // The graph keeps itself fresh from filesystem events; the kernel does the
+  // incremental work (mtime+size snapshots), so this is cheap enough to leave on.
+  const graph = backend === null || options.graph === false
+    ? null
+    : createGraphKeeper({
+      backend,
+      projectRoot: () => projectRoot,
+      log,
+      options: {
+        minIntervalMs: Number(options.graphIntervalMs ?? 120_000),
+        debounceMs: Number(options.graphDebounceMs ?? 5_000),
+      },
+    })
+  if (graph !== null) {
+    graph.start()
+    if (typeof ctx.effect === 'function') ctx.effect(() => () => { graph.close() })
+  }
+
+  // A dream costs a model call, which costs money the user did not authorize.
+  // Off unless asked for, capped at one run per process.
+  // Capability probe: says out loud when the kernel is degraded, instead of
+  // letting a zero-edge graph read as "no impact found".
+  const health = backend === null || options.health === false
+    ? null
+    : createCapabilityProbe({ backend, projectRoot: () => projectRoot })
+  if (health !== null) void health.probe()
+
+  // System self-evidence: the gate hit rate and injection rate, so "everything
+  // looks configured" can be checked against "it is actually running".
+  const metrics = backend === null
+    ? null
+    : createMetricsProbe({ backend, projectRoot: () => projectRoot, log })
+
+  // Governance digest: in-flight work items, and nothing at all when the
+  // governance ledger was never opened.
+  const governanceDigest = backend === null
+    ? null
+    : createGovernanceProbe({ backend, projectRoot: () => projectRoot, log, digest: govIssuesDigest })
+  if (governanceDigest !== null) void governanceDigest.refresh('startup')
+
+  // Incremental scan: only newly-seen high findings are injected, and a wrong
+  // project path never reaches the kernel (backend rejects it above).
+  const scanProbe = backend === null
+    ? null
+    : createScanProbe({ backend, projectRoot: () => projectRoot, log })
+  if (metrics !== null) void metrics.refresh('startup')
+
+  const dreamRunner = backend === null || options.dreamAutoRun !== true
+    ? null
+    : createDreamRunner({
+      backend,
+      projectRoot: () => projectRoot,
+      log,
+      options: {
+        maxRuns: Number(options.dreamAutoRuns ?? 1),
+        minIntervalMs: Number(options.dreamAutoIntervalMs ?? 7_200_000),
+        // 后台常驻：没有对话也要醒。原来只挂在 pre-step 上，
+        // 结果是「有人才看」——而观察者应该「没人也看」（DREAM.md 曾 10 天没更新）。
+        // 仍然是 opt-in（要 dreamAutoRun 才走到这里），不替用户半夜花钱。
+        background: true,
+      },
+    })
+  if (dreamRunner !== null) {
+    // 先等内核起来再敲第一次，别在插件刚激活时撞上去。
+    const started = dreamRunner.startBackground?.()
+    // 启动成功用 info：用户需要知道「梦现在会自己醒」这件事已经生效；
+    // 没开就只留 debug，免得默认配置下每会话打一行噪音。
+    if (started?.started === true) log.info?.('coderef-dsh: dream 后台常驻已启动（按有无新材料判断，不按钟点）')
+    else log.debug?.('coderef-dsh: dream 后台未启动（dreamAutoRun 未开或内核不可用）')
+    if (typeof ctx.effect === 'function') ctx.effect(() => () => { dreamRunner.dispose?.() })
+  }
+
+  // Observation: around-dispatch, never mutating the result.
+  ctx.on('tools/execute', createToolObserver({
+    trace,
+    projectRoot: () => projectRoot,
+    onMutation: () => {
+      resident?.markDirty()
+      // 项目文件真的变了，梦也该知道——它整理的是「项目里发生的事」，
+      // 不是「有人说话」。只让对话置位的话，用户埋头写代码时梦永远不醒
+      // （DREAM.md 十天没更新的成因就是这个）。
+      dreamRunner?.markExternal?.('write')
+    },
+  }))
+
+  /** Anything that should have been available and is not. Surfaced to the model. */
+  const degradations = []
+
+  // 默认关闭的治理开关不是"功能缺失"，而是"看起来有、实际没开"。和工具注册
+  // 失败一样进 degradations，让 [能力] 段把它们说出来，不阻断、不抛错。
+  const governanceGap = governanceDegradation({ roleGuards: roleGuardsEnabled, governance: governanceEnabled })
+  // 治理开关的说明只由 [治理] 那一行讲（context/index.js 的治理段）。
+  // 这里再进 [能力] 就是同一件事说两遍——用户读到两行几乎一样的话，
+  // 只会以为「是不是出了两个问题」。
+  if (governanceGap !== null) log.debug?.(`coderef-dsh ${governanceGap}`)
+
+  if (backend !== null) {
+    if (typeof ctx.effect === 'function') ctx.effect(() => () => { backend.close() })
+    if (options.auditTool !== false) {
+      // Register each declaration on its own: one bad schema must not take the
+      // rest of the tools down with it, and a failure must not vanish into a log
+      // line the model never reads. (The audit tool's own schema was rejected by
+      // the host once, and the refusal was swallowed here.)
+      for (const definition of createKernelToolDefinitions({
+        backend,
+        projectRoot: () => projectRoot,
+        intentBinding,
+        // coderef_task_list reads the opt-in queue; null means not configured
+        // and its assert fails closed instead of claiming an empty queue.
+        taskQueue,
+        // gov_schedule's human gate needs the effective role map; human is
+        // derived from answeredBy at call time, never from tool arguments.
+        roleResolver: exec => {
+          const map = effectiveRoles()
+          const sid = String(exec?.agent?.session?.id ?? 'global')
+          return map[sid] ?? null
+        },
+        timeoutMs: Number(options.auditTimeoutMs ?? 600_000),
+      })) {
+        try {
+          ctx.tools.register(definition)
+          log.info?.(`coderef-dsh: ${definition.name} registered (kernel on demand)`)
+        } catch (error) {
+          const reason = String(error?.message ?? error)
+          log.warn?.(`coderef-dsh: ${definition.name} registration failed: ${reason}`)
+          degradations.push(`${definition.name} 工具未注册成功：${reason}`)
+        }
+      }
+    }
+  }
+
+  // 只读度量报告：默认开启（不改动任何判定，只查询已落盘证据）。
+  // 分母为 0 时输出「不可算」；近似口径改名，不冒充本名指标。
+  if (options.metricsTool !== false) {
+    try {
+      const definition = createMetricsToolDefinition({ root: projectRoot })
+      ctx.tools.register(definition)
+      log.info?.(`coderef-dsh: ${definition.name} registered (read-only metrics)`)
+    } catch (error) {
+      const reason = String(error?.message ?? error)
+      log.warn?.(`coderef-dsh: metrics report registration failed: ${reason}`)
+      degradations.push(`coderef_metrics_report 工具未注册成功：${reason}`)
+    }
+  }
+
+  // 度量快照工具：只读查询 + 显式写入，不改任何判定逻辑。
+  // 默认开启；写失败只 warn，绝不影响工具调用本身。
+  if (options.metricsSnapshotTool !== false) {
+    try {
+      const definition = createSnapshotToolDefinition({ root: projectRoot, log })
+      ctx.tools.register(definition)
+      log.info?.(`coderef-dsh: ${definition.name} registered (metrics snapshot)`)
+    } catch (error) {
+      const reason = String(error?.message ?? error)
+      log.warn?.(`coderef-dsh: metrics snapshot registration failed: ${reason}`)
+      degradations.push(`coderef_metrics_snapshot 工具未注册成功：${reason}`)
+    }
+  }
+
+  // 治理主链的阶段门。默认关闭：它会改变"能不能继续"的判定，属于会改变
+  // 日常协作节奏的东西，不该在用户没要求时生效。
+  const governance = governanceEnabled
+  const stageDir = join(projectRoot, '.coderef', 'dsh', 'stage')
+  const confirmation = createPersistentConfirmation({
+    confirmation: createConfirmationGate({ ctx, log, roles: roleMap }),
+    dir: stageDir,
+    log,
+  })
+
+  // 角色 guard 是显式开启才注册的新一层，单调叠加在上面五道路径 guard 之上：
+  // 不改它们的 fail-open 语义，也不经过 `guarded()`（而经 roleGuarded 记录拒绝）。
+  // 角色 guard 一律 fail-closed，角色来源只能是上面的 roles 映射。
+  // 默认不注册——没有配置映射时不能把日常调用全拦死。
+  if (roleGuardsEnabled) {
+    ctx.tools.guard(roleGuarded(createAuditorGuard({ projectRoot: () => projectRoot, log })))
+    if (writeScopes !== null) {
+      // fail-closed by construction; do not route through `guarded()` (fail-open).
+      ctx.tools.guard(roleGuarded(createWriteScopeGuard({
+        projectRoot: () => projectRoot,
+        roles: roleMap,
+        scopes: writeScopes,
+        log,
+      })))
+    }
+    // sub 不是默认角色：只有显式映射到 SUB_ROLE 的会话才会被这道守卫命中；
+    // 未映射会话的自述 role 会被 withMappedRole 剥掉，日常调用不被冻结。
+    ctx.tools.guard(roleGuarded(createRoleGuard({
+      role: SUB_ROLE,
+      rule: 'SUBAGENT-PREREQUISITES',
+      log,
+      decide: exec => {
+        try {
+          assertSubagentPrerequisites({
+            agent: exec?.agent,
+            tools: exec?.tools,
+            confirmation,
+            trace,
+          })
+          return undefined
+        } catch (error) {
+          // 把「缺哪几条」原样作为拒绝理由，不让 fail-closed 的通用文案盖掉它。
+          return String(error?.message ?? error)
+        }
+      },
+    })))
+    log.info?.('coderef-dsh: role guards enabled (fail-closed)')
+  }
+
+  // 执行前断言：只有显式列入 taskQueue.guardedTools 的工具才会被拦。名单默认空，
+  // 因此 opt-in 开启队列也不会注册守卫，既有工具/守卫行为保持不变。名单非空时
+  // 才把 R3 的 assertClaimed 真正接进工具执行路径（经 guarded() 与其他守卫同构）。
+  const guardedToolNames = taskQueueOption !== null && typeof taskQueueOption === 'object'
+    && Array.isArray(taskQueueOption.guardedTools)
+    ? taskQueueOption.guardedTools.map(name => String(name))
+    : []
+  if (taskQueue !== null && guardedToolNames.length > 0) {
+    const guardedTools = new Set(guardedToolNames)
+    ctx.tools.guard(guarded(exec => {
+      if (!guardedTools.has(String(exec?.name ?? ''))) return undefined
+      const workItemId = exec?.arguments?.work_item_id ?? exec?.work_item_id
+      return taskQueue.assertClaimed(exec, workItemId)
+    }))
+    log.info?.('coderef-dsh: task-claim guard enabled for listed tools')
+  }
+
+  // 治理确认的人闸：把问题标成「已确认」/ 判定误报，必须是人的决定。
+  //
+  // 实测发现 coderef_gov_transition 原本没有任何角色检查，AI 能自己把
+  // 「发现」标成「已确认」——那张台账的全部意义（人看过、认可这个判断）就没了。
+  //
+  // 为什么挂在这（链尾）而不是靠前：既有测试用 `guards[N]` 取具体那一道闸，
+  // 插在中途会把索引全部错位（我先插在角色守卫之前，四个测试连锁失败）。
+  // 放最后，前面的位置不动。
+  //
+  // 用 guarded() 而非 roleGuarded()：这是「业务规则」不是「安全边界」，
+  // 拒绝要落到 dsh-guard.jsonl 可查，但不该 fail-closed 到崩掉工具。
+  if (options.govConfirmGate !== false) {
+    ctx.tools.guard(guarded(createGovConfirmGuard({
+      mappedRoleFor: exec => mappedRoleFor(exec),
+      humanRoles: ['human'],
+      // 没配角色映射时这道闸不生效：否则「谁是人都判不出来」，
+      // 会把人也一起拒掉，治理工具彻底没法用。代价（默认下 AI 仍能自签）
+      // 已写进 [治理] 提示与已知限制。
+      hasRoleSystem: () => Object.keys(effectiveRoles()).length > 0,
+    })))
+  }
+
+  const stageMachine = createPersistentStageMachine({
+    stages: createStageMachine({ stages: GOVERNANCE_STAGES, confirmation }),
+    dir: stageDir,
+    log,
+  })
+  const dreamProtocol = createDreamProtocol({
+    readDream: () => readDream(projectRoot),
+    seed: async note => {
+      if (backend === null) return
+      await backend.call('coderef_dream', {
+        action: 'seed',
+        project_path: projectRoot(),
+        text: note.text,
+        kind: note.kind,
+      })
+    },
+    log,
+  })
+  if (governance) {
+    ctx.tools.register(createStageToolDefinition({ stageMachine, confirmation }))
+    log.info?.('coderef-dsh: governance stage gate enabled')
+  }
+
+  // L1/L3 编排链的常驻可见：只把状态投影进 pre-step，不注册工具、不接 guard。
+  // README:176-184 说"刻意不接成模型工具"——接成工具会变成又一层没人遵守的文档；
+  // 这里接的是 readSkill 注入：状态每轮可见，但绝不拒绝动作。
+  const probeChain = createProbeChain({
+    stages: createStageMachine({ stages: PROBE_STAGES }),
+    backend,
+    projectRoot: () => projectRoot,
+    log,
+  })
+  const assetChain = createAssetChain({
+    stages: createStageMachine({ stages: ASSET_STAGES }),
+    backend,
+    projectRoot: () => projectRoot,
+    log,
+  })
+
+  // 把「写文件」事件喂给探查链。
+  //
+  // 探查链原来**根本没接线**：`onChange` 全库 0 处调用，所以它永远停在第一步，
+  // 注入里那行提示永远说同一句话——等于装饰。
+  // 它的推进一步是「被动观察」：真的动了代码，链就往前走，不需要人手动点。
+  //
+  // 只喂探查链。资产链（assess / normalize / replicate）是「人登记设计资产」的
+  // 主动工具，压根没有 onChange——它不是被事件推进的，喂事件没有意义。
+  //
+  // 挂在这里而不是靠前，是因为 probeChain 在这才创建好；
+  // 且在 observer 之后注册，保证「写成功」才喂事件（失败的不算一步）。
+  if (typeof ctx.on === 'function') {
+    ctx.on('tools/execute', async (exec, next) => {
+      const result = await next()
+      // 记账失败绝不影响调用本身：这条链只是观察者，不能成为新的故障点。
+      try {
+        if (result?.isError === true) return result
+        const paths = touchedPaths(exec?.name, exec?.arguments)
+        if (paths.length === 0) return result
+        await probeChain.onChange({
+          type: 'pre-change',
+          session: sessionKey(exec),
+          tool: String(exec?.name ?? ''),
+          paths,
+        })
+      } catch (error) {
+        log.debug?.(`coderef-dsh: 探查链推进失败（${String(error?.message ?? error)}）`)
+      }
+      return result
+    })
+  }
+  // 专项改造链：四阶段、人确认不可由 AI 替代。只投影状态，不落地改码。
+  //
+  // 之前是「空转」的：状态只在内存闭包里，而 `record` 全仓 0 处调用——
+  // 没有任何入口写入内容，所以注入里永远是「未闭环（0/4 步）」。
+  // 现在两件事补上：contentContract 强制每阶段带可核验证据，
+  // journal 落盘让状态跨会话、跨重启存活（否则每次重启回到 0/4）。
+  const retrofitJournal = createRetrofitJournal(projectRoot, log)
+  const retrofitChain = createRetrofitChain({
+    stages: createStageMachine({ stages: RETROFIT_STAGES }),
+    log,
+    contentContract: true,
+    journal: retrofitJournal,
+  })
+
+  // 「等你点头」必须真的点得到。
+  //
+  // 盘点发现的死结：系统每轮说「2 件事等你拿主意」，但既没有工具也没有按钮，
+  // 用户照做不了——提示是对的，路是断的。这个工具就是那条路。
+  //
+  // 它是宿主侧工具（不走内核）：签字是人做的动作，不该混进「模型能调」的内核工具表。
+  try {
+    if (typeof ctx.tools?.register === 'function') {
+      ctx.tools.register(buildRetrofitSignTool({ retrofitChain, journal: retrofitJournal }))
+      log.info?.('coderef-dsh: coderef_retrofit_sign registered')
+    }
+  } catch (error) {
+    const reason = String(error?.message ?? error)
+    log.warn?.(`coderef-dsh: 签字工具注册失败：${reason}`)
+    degradations.push(`coderef_retrofit_sign 工具未注册成功：${reason}`)
+  }
+
+  // 治理那边的签字入口。缺了它，同一句「等你拿主意」就一半能办、一半办不了。
+  try {
+    if (typeof ctx.tools?.register === 'function') {
+      ctx.tools.register(buildGovConfirmTool({ backend, projectRoot: () => projectRoot }))
+      log.info?.('coderef-dsh: coderef_gov_confirm registered')
+    }
+  } catch (error) {
+    const reason = String(error?.message ?? error)
+    log.warn?.(`coderef-dsh: 治理签字工具注册失败：${reason}`)
+    degradations.push(`coderef_gov_confirm 工具未注册成功：${reason}`)
+  }
+
+  // 资产链的入口：注入里说「哪些做法值得留下来，还没记下一条」，
+  // 但原来没有工具能登记——话说得对，路是断的。
+  try {
+    if (typeof ctx.tools?.register === 'function') {
+      ctx.tools.register(buildAssetChainTool({ assetChain, projectRoot: () => projectRoot }))
+      log.info?.('coderef-dsh: coderef_asset_chain registered')
+    }
+  } catch (error) {
+    const reason = String(error?.message ?? error)
+    log.warn?.(`coderef-dsh: 资产链工具注册失败：${reason}`)
+    degradations.push(`coderef_asset_chain 工具未注册成功：${reason}`)
+  }
+  // 意图守卫：拿现成的意图集合与梦摘要，逐条盘查有无证据。
+  const residentIntentGuard = createResidentIntentGuard({
+    intentSet: () => current,
+    readDream: () => readDream(projectRoot),
+    log,
+  })
+  // 四态数据源：report 读落盘产物（纯本地 IO）；innovation 走限频内核调用。
+  // innovation 不在 resident allowlist —— 不让它自动跑，只在实例创建时备好，
+  // 由显式入口触发 refresh；pre-step 只读上次结果，绝不拖慢每轮。
+  const reportProbe = createReportProbe({ projectRoot: () => projectRoot, log })
+  // 报告页的生成器：assemble 写好了但一直没人调，页面停在 12-04。
+  // 数据指纹变了才重写；拿不到审计数据就不生成（不产一份空报告冒充结论）。
+  const plainReportWriter = createPlainReportWriter({
+    projectRoot: () => projectRoot,
+    probe: reportProbe,
+    chains: () => ({
+      probe: probeChain.status(''),
+      asset: assetChain.status(''),
+      retrofit: retrofitChain.status(''),
+      governance: typeof governanceDigest?.status === 'function' ? governanceDigest.status() : {},
+    }),
+    log,
+  })
+  // 测试端（peer）：从 projectRoot 逐级向上找 `{dir}-test`。
+  // 为什么不能直接拼 `{projectRoot}-test`：会话 cwd 可能是插件目录
+  // （…/mods/coderef-dsh），而测试空间在仓库根旁（D:/CodeRef-Dsh-test）。
+  // 逐级向上最多四层，命中即停；显式配置优先。
+  const peerRoot = (() => {
+    if (typeof options.peerProject === 'string' && options.peerProject.length > 0) {
+      return existsSync(options.peerProject) ? options.peerProject : null
+    }
+    let dir = projectRoot
+    for (let i = 0; i < 4 && dir.length > 3; i += 1) {
+      const candidate = `${dir}-test`
+      if (existsSync(candidate)) return candidate
+      const parent = dirname(dir)
+      if (parent === dir) break
+      dir = parent
+    }
+    return null
+  })()
+  const peerReportProbe = peerRoot === null
+    ? null
+    : createReportProbe({ projectRoot: () => peerRoot, log })
+  // 创新传播的常驻探针已不再需要：四态改为从人话报告里挖（见 four-states 段）。
+  // 内核的 coderef_innovation 工具仍在（AI 要主动深挖时还能调），
+  // 但「侧栏那一行」的真相来源是报告，不是独立扫描。
+
+  // 基线自动建立：启动时检测，没有或过期就在后台建（不阻塞任何交互）。
+  // 全量一次 27 分钟（7804 文件），但建完 no_change 只要 6 秒——这 270 倍差距
+  // 值得放后台自动做，而不是等人去手动跑。failure 只记日志，绝不抛。
+  if (backend !== null && options.autoBaseline !== false) {
+    try {
+      ensureBaseline({
+        call: (tool, args, opts) => backend.call(tool, args, opts),
+        projectRoot: () => projectRoot,
+        log: message => log.debug?.(message),
+      })
+    } catch (error) {
+      log.warn?.(`coderef-dsh: 基线检测失败（不影响启动）：${String(error?.message ?? error)}`)
+    }
+  }
+
+  ctx.on(
+    'agent/pre-step',
+    createPreStepHandler({
+      intentSet: () => current,
+      maxBytes: maxDigestBytes,
+      oncePerTurn: options.oncePerTurn !== false,
+      trace,
+      governanceStatus: () => ({
+        roleGuards: roleGuardsEnabled,
+        governance: governanceEnabled,
+        bans: bansState,
+      }),
+      readDream: options.dream === false ? undefined : () => readDream(projectRoot),
+      // Architecture identity is inject-only (never a guard) and opt-in: no
+      // configured reader means no architecture line, never a fabricated verdict.
+      readArchitecture: typeof options.readArchitecture === 'function'
+        ? options.readArchitecture
+        : undefined,
+      // Reading is also the scheduling point: a turn is starting, so whatever the
+      // previous turn left dirty gets consolidated in the background, and this
+      // turn reports the result from the run before it.
+      readResident: async () => {
+        const lines = [
+          resident?.summary?.(),
+          graph?.summary?.(),
+          dreamRunner?.summary?.(),
+        ].filter(line => typeof line === 'string' && line.length > 0)
+        // Queue the next rounds without waiting for them: a slow kernel must not
+        // delay the turn that is about to start.
+        resident?.schedule?.('pre-step')
+        void graph?.refresh?.('pre-step')
+        // 只记活动，不在 pre-step 里直接跑梦：判断集中在 dream 的后台一拍里。
+        // 直接跑的话每轮都要问内核 due（而且内核只看时间，不看有没有新材料）。
+        dreamRunner?.markActivity?.('pre-step')
+        return lines.join('\n')
+      },
+      // Always wired: degradations (including the default-off governance
+      // switches) must be visible even when there is no kernel backend to
+      // produce a capability line.
+      readHealth: async () => {
+        const lines = []
+        // 总纲必须是整段注入的第一行。
+        //
+        // 用户最先想问的只有一句：「这项目现在有没有事、几件非我不可」。
+        // 之前这句挂在 readSkill 里，而 readSkill 是第 5 段注入——
+        // 结果它落在第 29 行，被 [能力]、[禁令]、意图、梦全压在下面。
+        const overview = overviewOf()
+        if (overview.length > 0) lines.push(overview)
+        if (health !== null) {
+          const capability = health.summary()
+          if (capability.length > 0) lines.push(capability)
+        }
+        if (degradations.length > 0) lines.push(`[能力] ${degradations.join('；')}`)
+        return lines.join('\n')
+      },
+      readExtra: async () => {
+        const lines = []
+        if (metrics !== null) {
+          await metrics.refresh('pre-step')
+          const line = metrics.summary()
+          if (line.length > 0) lines.push(line)
+        }
+        if (governanceDigest !== null) {
+          await governanceDigest.refresh('pre-step')
+          const line = governanceDigest.summary()
+          if (line.length > 0) lines.push(line)
+        }
+        if (scanProbe !== null) {
+          await scanProbe.refresh('pre-step')
+          const line = scanProbe.summary()
+          if (line.length > 0) lines.push(line)
+        }
+        return lines.join('\n')
+      },
+      readSkill: async sessionId => {
+        const parts = []
+        // 每段独立降级：一处失败只丢那一行，不能让整段 skill 静默消失
+        // （此前四态/探查链从未进过注入，就是因为一个异常把整段吞了）。
+        const safe = async (label, fn) => {
+          try {
+            const value = await fn()
+            if (typeof value === 'string' && value.length > 0) parts.push(value)
+          } catch (error) {
+            log.warn?.(`coderef-dsh readSkill[${label}] 失败：${String(error?.message ?? error)}`)
+          }
+        }
+        const rootPath = typeof projectRoot === 'string' ? projectRoot : String(projectRoot ?? '')
+
+        if (governance) await safe('governance', () => stageMachine.summary(sessionId))
+        // openingNote 是 async：不 await 时 Promise.length === undefined，提醒从不进 context。
+        await safe('dream-opening', () => dreamProtocol.openingNote(sessionId))
+        // 环境标记：两个 UI 插件各占各的槽位，靠这条声明对齐语义，
+        // 不必互相读内部数据。判断依据只看路径是否等于探测到的测试端根。
+        await safe('environment', () => {
+          const isTestEnv = peerRoot !== null
+            && rootPath.replace(/[\\/]+$/, '').toLowerCase() === peerRoot.replace(/[\\/]+$/, '').toLowerCase()
+          return `当前环境：${isTestEnv ? '测试空间' : '开发空间'} ${rootPath}`
+        })
+
+        // 编排链常驻投影：只报状态与人话结论，不拒绝任何动作。
+        await safe('chains', () => {
+          const probe = probeChain.status(sessionId)
+          const asset = assetChain.status(sessionId)
+          // 两行都说人话：原来的「未闭环（0/7 步）」「未登记设计」是内部状态，
+          // 用户读到只会问「闭环是什么」「设计是什么」。改后说清这件事是干嘛的、要不要往下走。
+          return `${probeNote(probe)}\n${assetNote(asset)}`
+        })
+
+        // 测试端：审计基线（findings）优先，架构摘要作补充。
+        // 之前是反的——架构摘要存在就立刻返回，审计基线永远读不到。
+        // 审计数据更全（文件数/分级/扫描时间），架构摘要只补健康度与循环依赖。
+        if (peerRoot !== null) {
+          await safe('peer', () => {
+            const lines = []
+            if (peerReportProbe !== null) {
+              peerReportProbe.refresh()
+              const peer = peerReportProbe.status()
+              if (peer.available) {
+                // 原来把三档数字平铺（高危 97 / 中危 282 / 低危 1199），
+                // 用户读完不知道要不要动手。改成先给主次、再问要不要看。
+                const urgent = Number(peer.high) || 0
+                const rest = (Number(peer.medium) || 0) + (Number(peer.low) || 0)
+                lines.push(urgent > 0
+                  ? `[测试空间] 那个项目查了 ${peer.totalFiles} 个文件：${urgent} 处比较要紧，另有 ${rest} 处不急。要看最要紧的几个吗？`
+                  : `[测试空间] 那个项目查了 ${peer.totalFiles} 个文件，没发现比较要紧的`)
+              } else {
+                lines.push(`[测试空间] ${peer.reason ?? '还没出报告'}`)
+              }
+            }
+            const summaryPath = join(peerRoot, '.coderef', 'peer_summary.json')
+            let peerSummary = null
+            let peerAt = ''
+            if (existsSync(summaryPath)) {
+              try {
+                const raw = JSON.parse(readFileSync(summaryPath, 'utf8'))
+                peerSummary = raw?.summary ?? {}
+                peerAt = typeof raw?.generated_at === 'string' ? raw.generated_at : ''
+              } catch {
+                peerSummary = null
+              }
+            }
+            // 结构那一行：把「健康 0/10，上帝模块 2」这种分数单，
+            // 换成「哪几处互相绕圈、改一个容易碰坏另一个」——用户要的是会不会踩坑。
+            //
+            // 读图谱有成本（7905 条调用要走一次 SQLite），所以按「库文件变了才重读」
+            // 做记忆化；没变就复用上次那一行，不让每轮注入都去扫库。
+            lines.push(archLineFor(peerRoot, peerSummary, peerAt))
+            return lines.join('\n')
+          })
+        }
+
+        // 四态投影：只喂真实存在的常驻数据；没有数据源的态如实标 unknown，
+        // 不编造"健康"结论。report/innovation 目前无常驻数据源。
+        // report 读本地产物，便宜；每轮刷新以跟上审计落盘。
+        await safe('report-refresh', () => {
+          reportProbe.refresh()
+          // 刷新完顺手确认报告页是新的。
+          // 之前 assemble.js 全库 0 引用，页面停在 12-04——侧栏指着旧货，
+          // 用户按三天前的结论做判断。这里接上，数据变了才重写（不每轮写盘）。
+          const made = plainReportWriter.regenerate()
+          if (made.ok !== true) {
+            log.debug?.(`coderef-dsh: 报告页没更新：${made.reason ?? '未知原因'}`)
+          }
+          return ''
+        })
+        await safe('four-states', () => {
+          const reportState = reportProbe.status()
+          // 创新传播：**从人话报告里挖**，不再独立扫一遍代码。
+          //
+          // 一条 finding 自带 suggestion，它说的就是「这里该引入什么做法」。
+          // 同一条建议出现 1185 次 = 同一个做法要在 1185 个地方落地，那就是「传播」。
+          // 所以这里只做聚合，零额外内核调用、零 LLM——报告说什么，这里只能说什么。
+          const innovationState = mineInnovation(reportProbe.allFindings())
+          const residentState = resident.status().last
+          // 治理四态取台账实况，不是阶段机开关：
+          // 「阶段机开没开」只说明工具能不能用，「台账里有多少条待确认」才是用户关心的现状。
+          const governanceState = governanceDigest === null
+            ? { status: 'unknown', summary: '内核不可用，看不到治理台账' }
+            : governanceDigest.status()
+          // 审计态：本轮深检结论优先；没有深检就退回审计产物的结论，
+          // 不再写「无法判断」——那是状态词，用户要的是"现在有什么值得我管"。
+          const fourLines = renderFourStates({
+            audit: residentState === null
+              ? {
+                  status: reportState.available ? 'attention' : 'unknown',
+                  summary: auditConclusion(reportState),
+                  fresh: reportState.fresh !== false,
+                }
+              : {
+                  status: residentState.high > 0 ? 'attention' : 'ok',
+                  summary: residentState.verdict,
+                  fresh: Date.now() - residentState.at < 300_000,
+                },
+            report: reportState.available
+              ? {
+                  status: reportState.high > 0 ? 'attention' : 'ok',
+                  // 不再写「高危 4 / 中危 15 / 低危 1」三档堆砌——那是给人看的报表，
+                  // 不是给人说的话。这里只说两件用户关心的事：看了多少、发现多少。
+                  summary: (() => {
+                    const files = Number(reportState.totalFiles)
+                    const total = ['high', 'medium', 'low']
+                      .map(key => Number(reportState[key]))
+                      .filter(n => Number.isFinite(n))
+                      .reduce((sum, n) => sum + n, 0)
+                    if (!Number.isFinite(files)) return `发现 ${total} 个能改进的地方`
+                    return total > 0
+                      ? `看了 ${files} 个文件，${total} 个地方能改进`
+                      : `看了 ${files} 个文件，没发现问题`
+                  })(),
+                  fresh: reportState.fresh,
+                }
+              : { status: 'unknown', summary: reportState.reason ?? '还没出报告' },
+            governance: {
+              status: governanceState.status ?? 'unknown',
+              summary: governanceState.summary ?? stageMachine.summary(sessionId),
+            },            innovation: {
+              status: innovationState.state ?? 'unknown',
+              summary: innovationState.summary,
+            },
+          })
+          // 同一份事实再给一行结构化明细，供侧栏卡片展开第二三层。
+          // 必须与上面四行**同源**：四行说什么，明细就只能说什么，不许另算一套。
+          // 缺字段就是「没有那一层」——宁可少一层，不可造一层。
+          const detail = buildStateDetail({
+            resident: residentState,
+            report: reportState,
+            governance: governanceState,
+            innovation: innovationState,
+          })
+          return detail === null ? fourLines : `${fourLines}\n四态明细：${detail}`
+        })
+        // 人话报告下钻：摘要之上再给两条可点开的东西。
+        // 摘要回答「有多少」，这里回答「是哪几个」和「完整报告在哪」。
+        await safe('report-detail', () => {
+          const st = reportProbe.status()
+          if (!st.available) return ''
+          const items = Array.isArray(st.top) ? st.top : []
+          if (items.length === 0) {
+            // 原始计数有高危、降噪后一条不剩：这本身就是结论，要说出来。
+            // 不说的话，摘要写「高危 4」而展开为空，用户会以为坏了。
+            const rawHigh = Number(st.high ?? 0)
+            return rawHigh > 0
+              ? `报告高危：${rawHigh} 条经逐条核实均为误报或建议项，不需要处理`
+              : ''
+          }
+          const brief = items.map(item => {
+            const name = String(item?.title ?? '').trim()
+            const file = String(item?.file ?? '').split(/[\\/]/).pop() ?? ''
+            return file.length > 0 ? `${name}（${file}）` : name
+          }).filter(text => text.length > 0).join('；')
+          return brief.length > 0 ? `报告高危：${brief}` : ''
+        })
+        await safe('report-page', () => {
+          const st = reportProbe.status()
+          return st.htmlPath ? `报告页：${st.htmlPath}` : ''
+        })
+        await safe('retrofit', () => {
+          const state = retrofitChain.status(sessionId)
+          // 有待确认的内容时，顺手落一份人能读的清单：注入里放不下六条详情，
+          // 但用户得能看到「到底发现了什么」才有资格点头。
+          const pending = Array.isArray(state?.pending) ? state.pending : []
+          if (pending.length > 0) {
+            try {
+              const dir = join(projectRoot, '.coderef', 'retrofit')
+              mkdirSync(dir, { recursive: true })
+              writeFileSync(join(dir, '待确认清单.md'), renderRetrofitPending(state), 'utf8')
+            } catch (error) {
+              log.warn?.(`coderef-dsh: 专项改造待确认清单写不出来：${String(error?.message ?? error)}`)
+            }
+          }
+          return renderRetrofit(state)
+        })
+        await safe('intent-guard', () => residentIntentGuard.summary({ sessionId }))
+
+        // 只留 debug：注入内容每轮都变，info 级会把日志刷满。
+        log.debug?.(`coderef-dsh readSkill(${sessionId}) ${parts.length} 段 / ${parts.join('\n').length} 字符`)
+        return parts.join('\n')
+      },
+      readMemory: backend === null || options.memory === false
+        ? undefined
+        : createMemoryDigest({ backend, projectRoot: () => projectRoot }),
+    }),
+    { prepend: true },
+  )
+
+  // Cordis apply() 只能返回 void 或 Disposable——返回对象会被 fiber 判为 Invalid effect，
+  // 使整个插件不激活、三个 coderef 工具都不注册。
+  // 但独立调用方（task-queue-wiring / verify-*）直接 await apply() 取状态做断言。
+  // 真实 Cordis ctx 有 get() 服务解析方法，独立 mock ctx 没有——据此区分：
+  // 宿主环境严格遵守 void 契约，测试环境保留既有返回值形状。
+  if (typeof ctx.get === 'function') return
+  return {
+    taskQueue,
+    taskQueueEnabled,
+    assertClaimed: taskQueue === null ? undefined : taskQueue.assertClaimed,
+  }
+}

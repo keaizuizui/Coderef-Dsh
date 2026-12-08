@@ -1,0 +1,37 @@
+# CodeRef 5.21.22 本地补丁：coderef_interpret 坏路径落盘（P2 / 0005）
+# 基线：tarball coderef-ai.tar.gz 解出的 CodeRef-AI-master（LF）。
+#
+# 现场复现（test/interpret-repro.mjs）：传不存在的 project_path 调
+# coderef_interpret，返回 ok:true/unknown，且坏路径被创建出 .coderef/ 与 cache/kg/。
+#
+# 根因：Server._run() 里的 preconditions.evaluate（G-B 查图谱）、
+# memory_digest.inject_once（写 .coderef/dream）、mark_fact（写 session_state）
+# 和 audit.record（写 audit_log）都在 _run_inner() 的路径校验之前执行，
+# 先把目录建出来；随后 _validate_project_path 的 isdir 检查反而通过。
+#
+# 修法：把路径校验前置到 _run() 开头、任何写盘动作之前，沿用 _run_inner
+# 的例外语义（version / gov_workspace 不看路径；scan_list 仅在给了路径时校验）。
+# _run_inner 里的原校验保留为第二道闸，不删、不 weaken。
+#
+# 应用：git apply -p1 < 本文件（在 CodeRef-AI-master 根目录）
+diff --git a/core/mcp_server.py b/core/mcp_server.py
+index aed51fa81f..3acb35e47c 100644
+--- a/core/mcp_server.py
++++ b/core/mcp_server.py
+@@ -916,6 +916,16 @@ class Server:
+         if invalid:
+             return json.dumps(invalid, ensure_ascii=False)
+         p = a.get("project_path") or ""
++        # P2 早校验：闸门 / 记忆注入 / audit_log 都会在本函数后续、_run_inner
++        # 之前写盘；坏路径一旦被它们建成目录，后置校验的 isdir 就会误判为合法项目。
++        # 空路径与不依赖路径的工具保持原有语义；_run_inner 的校验仍是第二道闸。
++        if p and n not in ("coderef_gov_workspace", "coderef_version") \
++                and (n != "coderef_scan_list" or str(p).strip()):
++            # Unit tests may drive _run with a SimpleNamespace stand-in lacking
++            # this method; the real Server always has it.
++            validator = getattr(self, "_validate_project_path", None)
++            if validator is not None:
++                validator(n, p)
+         # 首次调用自动 setup：规则缺失/过期时先把记忆契约写进项目规则文件。
+         # 放在闸门之前：写完后 G-E 才能按“契约已安装”拦截未 recover 的调用。
+         setup_info = None

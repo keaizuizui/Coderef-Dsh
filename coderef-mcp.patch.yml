@@ -1,0 +1,16 @@
+- insert:
+    - id: mcp-coderef
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: coderef
+        transport: stdio
+        command: D:/CodeRef-Dsh/yilai/pyenv/coderef/Scripts/python.exe
+        args: ['-m', 'core.mcp_server']
+        cwd: D:/CodeRef-Dsh/mods/coderef-ai
+        toolCallTimeoutMs: 900000
+        startupTimeoutMs: 120000
+        env:
+          CODEREF_TOOL_PROFILE: lite
+          CODEREF_AUTO_SETUP: '0'
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: utf-8

@@ -1,0 +1,435 @@
+/**
+ * 技术汇报的人话渲染器（纯函数）。
+ *
+ * 只做一件事：把审计 findings 翻译成「不懂代码的人也能看懂」的 Markdown。
+ *
+ * 核心原则：不靠 LLM 编人话，靠「规则 → 人话」的确定性映射。
+ * - 先扔掉噪音：明确告诉用户哪些是误报 / 建议，不用管；
+ * - 按「你要做什么」分类，不按严重度堆表格；
+ * - 每条固定三问：这是什么意思 / 为什么重要 / 你需要做什么（含推荐项）；
+ * - 最后给「如果只做一件事」。
+ *
+ * 诚实边界：
+ * - 数字全部来自输入，绝不臆造；
+ * - 没有 mustDecide 时明说「没有需要你拍板的事」，不编问题；
+ * - 输出不残留 [RULE-ID] 这类原始规则编号；
+ * - 空输入不崩溃，给明确文案。
+ *
+ * 不 import 任何东西，不写文件，无副作用。
+ */
+
+/** 已知误报：规则 ID → 人话解释（本项目的实测结论，不随输入改变）。 */
+export const KNOWN_FALSE_POSITIVES = Object.freeze({
+  'AGENT-SEC-36':
+    '代码里用的是不带 shell 的调用方式（execFileSync 参数数组），外部输入拼不进命令，这类攻击进不来，**误报**。',
+  'IRON-SEC-01':
+    '命中的 `turnKey` 是会话标识，不是密钥，没有被盗用的价值，**误报**。',
+})
+
+// 误报的短标签（用于分组展示，不带括号里的技术限定词）。
+const FP_LABELS = Object.freeze({
+  'AGENT-SEC-36': '命令注入',
+  'IRON-SEC-01': '硬编码凭据',
+})
+
+// 单条规则的人话剧本。键是去掉方括号后的规则 ID。
+const RULE_PLAYBOOK = Object.freeze({
+  'MAT-CI-01': {
+    title: '改完代码后只能靠人工检查',
+    metaphor: '现在改完代码没有自动跑一遍的流程，像开车没有仪表盘，全靠人肉看一眼。',
+    why: '小问题容易漏到线上，等用户发现再修，代价通常更大。',
+    options: [
+      { label: '加一条最简的自动检查，每次提交自动跑测试', work: '小', effect: '明显减少漏检', recommended: true },
+      { label: '暂时继续人工检查', work: '无', effect: '风险继续存在' },
+    ],
+  },
+  'MAT-CFG-01': {
+    title: '敏感配置散落在代码里，容易泄露',
+    metaphor: '把家里钥匙直接插在门上，等于把密码写在便利贴上。',
+    why: '密钥一旦提交进代码仓库，任何能看到代码的人都能拿去用。',
+    options: [
+      { label: '把密钥挪到环境变量或配置中心', work: '中等', effect: '一次性堵住泄露口', recommended: true },
+      { label: '先记录待办，下一轮再改', work: '无', effect: '泄露风险继续存在' },
+    ],
+  },
+  'MAT-DEP-01': {
+    title: '别人拿到项目不知道怎么装依赖',
+    metaphor: '像给朋友一份菜谱，却没写要买哪些食材。',
+    why: '换台电脑或换个人接手，环境装不起来，项目就跑不起来。',
+    options: [
+      { label: '补一份依赖清单', work: '小', effect: '谁都能照着一次装好', recommended: true },
+      { label: '口头交代依赖', work: '无', effect: '容易漏、交接易出错' },
+    ],
+  },
+  'MAT-MON-01': {
+    title: '出问题时没有任何记录可查',
+    metaphor: '家里没装监控，东西丢了只能靠回忆。',
+    why: '线上出错时无法定位是哪一步、哪个用户出的问题。',
+    options: [
+      { label: '加上基础日志，关键操作记一笔', work: '小', effect: '出问题能追溯', recommended: true },
+      { label: '出问题再临时加', work: '无', effect: '排查依旧困难' },
+    ],
+  },
+  'MAT-TEST-01': {
+    title: '改动代码后没有自动检查，全靠手点',
+    metaphor: '每次开车前不检查刹车，直接上路。',
+    why: '改 A 功能时不小心弄坏 B 功能，没人会发现。',
+    options: [
+      { label: '先为核心流程写几条测试', work: '中等', effect: '关键路径有保障', recommended: true },
+      { label: '继续手工验证', work: '无', effect: '回归问题容易漏' },
+    ],
+  },
+})
+
+// 按类别兜底的人话剧本（规则 ID 未收录时使用）。
+const CATEGORY_PLAYBOOK = Object.freeze({
+  security: {
+    metaphor: '相当于家门没锁好，懂行的人能推门进来。',
+    why: '被利用后可能丢数据、被篡改，甚至影响真实用户。',
+    options: [
+      { label: '这次就修掉这个入口', work: '中等', effect: '直接堵住风险', recommended: true },
+      { label: '先记下来，排期处理', work: '无', effect: '风险继续暴露' },
+    ],
+  },
+  config: {
+    metaphor: '像把重要设置随手写在便签上，谁路过都能看到。',
+    why: '配置不当会让项目在换环境时跑不起来，或泄露敏感信息。',
+    options: [
+      { label: '按标准做法整理配置', work: '小', effect: '环境可复现、信息更安全', recommended: true },
+      { label: '维持现状，出问题再说', work: '无', effect: '隐患继续存在' },
+    ],
+  },
+  deps: {
+    metaphor: '像盖房子没列材料清单，换个人施工就抓瞎。',
+    why: '换环境或交接时依赖装不齐，项目直接跑不起来。',
+    options: [
+      { label: '补齐依赖清单并锁定版本', work: '小', effect: '环境稳定可复现', recommended: true },
+      { label: '先不处理', work: '无', effect: '交接和环境问题继续存在' },
+    ],
+  },
+  cicd: {
+    metaphor: '像工厂没有自动质检线，每件产品都靠人眼看。',
+    why: '改动缺自动验证，问题容易漏到用户手里。',
+    options: [
+      { label: '接入最简的自动检查流程', work: '中等', effect: '每次改动都有兜底', recommended: true },
+      { label: '继续人工把关', work: '无', effect: '漏检风险继续存在' },
+    ],
+  },
+  monitoring: {
+    metaphor: '像家里没装监控，出了问题只能凭印象复盘。',
+    why: '线上异常无法定位，排查时间长、影响面大。',
+    options: [
+      { label: '补上基础日志和错误记录', work: '小', effect: '问题可追溯', recommended: true },
+      { label: '出事再补', work: '无', effect: '排查依旧被动' },
+    ],
+  },
+  testing: {
+    metaphor: '像出门不检查门窗，回来才发现问题。',
+    why: '没有测试兜底，改一处可能悄悄弄坏另一处。',
+    options: [
+      { label: '先覆盖核心流程的测试', work: '中等', effect: '关键功能有保障', recommended: true },
+      { label: '继续手工验证', work: '无', effect: '回归问题容易漏' },
+    ],
+  },
+  quality: {
+    metaphor: '像两个人用不同格式写同一份文件，合起来就乱。',
+    why: '缺少统一的代码规范，维护成本会随人数上升。',
+    options: [
+      { label: '引入基础格式化 / 检查工具', work: '小', effect: '代码风格统一', recommended: true },
+      { label: '维持现状', work: '无', effect: '维护成本继续累积' },
+    ],
+  },
+  doc_coverage: {
+    metaphor: '像买了电器却没有说明书，新来的人只能猜。',
+    why: '文档缺失会让交接和上手变慢。',
+    options: [
+      { label: '先补核心模块的说明', work: '中等', effect: '新人能快速上手', recommended: true },
+      { label: '以后有空再补', work: '无', effect: '交接成本继续存在' },
+    ],
+  },
+})
+
+const DEFAULT_PLAYBOOK = Object.freeze({
+  metaphor: '这是一处需要留意的隐患，平时不显眼，出事时影响不小。',
+  why: '不处理的话，问题会在关键时刻冒出来，处理成本更高。',
+  options: [
+    { label: '现在安排人手处理掉', work: '视情况', effect: '直接消除这个隐患', recommended: true },
+    { label: '先记进待办，排期处理', work: '无', effect: '隐患继续存在' },
+  ],
+})
+
+const SEVERITY_DECIDE = new Set(['critical', 'blocker', 'high'])
+const SEVERITY_IGNORE = new Set(['info', 'low'])
+const KIND_IGNORE = new Set(['suggestion', 'advice'])
+
+/** @param {unknown} value @returns {string} 去空白后的字符串，否则空串 */
+function asText(value) {
+  return typeof value === 'string' && value.trim() ? value.trim() : ''
+}
+
+/** 从标题里取出规则 ID，例如 "[AGENT-SEC-36] 命令注入（Node）" → "AGENT-SEC-36" */
+function ruleIdOf(title) {
+  const match = asText(title).match(/^\s*\[([A-Za-z0-9][A-Za-z0-9-]*)\]/)
+  return match ? match[1].toUpperCase() : ''
+}
+
+/** 去掉标题里的 [RULE-ID] 前缀与 - warn / - fail 尾巴，得到可读短标签。 */
+function labelOf(title) {
+  let text = asText(title)
+  text = text.replace(/^\s*\[[A-Za-z0-9][A-Za-z0-9-]*\]\s*/, '')
+  text = text.replace(/\s*-\s*(fail|warn|pass|ok|info)\s*$/i, '')
+  return text.trim()
+}
+
+/** 「项目没有 docs/ 目录」这类集成检查项：是建议，不是缺陷。 */
+function isKnownSuggestion(finding) {
+  const text = `${asText(finding.title)} ${asText(finding.detail)}`
+  return /没有\s*docs\s*\/?\s*目录|docs\s*\/\s*目录/.test(text) && finding.tool === 'integ'
+}
+
+/** 该条是否应被扔进「不用你管」。 */
+function isIgnorable(finding) {
+  const ruleId = ruleIdOf(finding.title)
+  if (ruleId && Object.prototype.hasOwnProperty.call(KNOWN_FALSE_POSITIVES, ruleId)) return true
+  if (isKnownSuggestion(finding)) return true
+  if (SEVERITY_IGNORE.has(asText(finding.severity))) return true
+  if (KIND_IGNORE.has(asText(finding.kind))) return true
+  return false
+}
+
+/**
+ * 把 findings 分成「要不要你管」三类。
+ *
+ * @param {Array<Record<string, unknown>>} findings
+ * @returns {{ mustDecide: object[], discuss: object[], ignore: object[], stats: { total: number, ignoreCount: number, mustDecideCount: number, discussCount: number, filteredRatio: number } }}
+ */
+export function classifyFindings(findings) {
+  const list = Array.isArray(findings) ? findings.filter((item) => item && typeof item === 'object') : []
+
+  const mustDecide = []
+  const discuss = []
+  const ignore = []
+
+  for (const finding of list) {
+    if (isIgnorable(finding)) {
+      ignore.push(finding)
+      continue
+    }
+    const severity = asText(finding.severity)
+    if (SEVERITY_DECIDE.has(severity)) {
+      mustDecide.push(finding)
+    } else {
+      // medium 以及任何未明确归类的残余，都放进「可以商量」。
+      discuss.push(finding)
+    }
+  }
+
+  const total = list.length
+  const stats = {
+    total,
+    ignoreCount: ignore.length,
+    mustDecideCount: mustDecide.length,
+    discussCount: discuss.length,
+    filteredRatio: total === 0 ? 0 : Math.round((ignore.length / total) * 100) / 100,
+  }
+
+  return { mustDecide, discuss, ignore, stats }
+}
+
+/** 选出一条 finding 的人话剧本。 */
+function playbookOf(finding) {
+  const ruleId = ruleIdOf(finding.title)
+  if (ruleId && Object.prototype.hasOwnProperty.call(RULE_PLAYBOOK, ruleId)) {
+    return RULE_PLAYBOOK[ruleId]
+  }
+  const category = asText(finding.category)
+  if (category && Object.prototype.hasOwnProperty.call(CATEGORY_PLAYBOOK, category)) {
+    return CATEGORY_PLAYBOOK[category]
+  }
+  return DEFAULT_PLAYBOOK
+}
+
+/** 人话标题：优先用剧本标题，否则用去掉编号的可读标题。 */
+function humanTitleOf(finding) {
+  const playbook = playbookOf(finding)
+  if (playbook.title) return playbook.title
+  const label = labelOf(finding.title)
+  return label || '一处需要注意的问题'
+}
+
+/** 为什么重要：剧本没有单独 why 时，用 title 兜底拼一句。 */
+function whyOf(finding, playbook) {
+  if (playbook.why) return playbook.why
+  const label = labelOf(finding.title) || '这个问题'
+  return `不处理「${label}」的话，问题会在关键时刻冒出来，处理成本更高。`
+}
+
+/** 渲染一条问题的「三问」正文。 */
+function renderFindingBlock(finding, index) {
+  const playbook = playbookOf(finding)
+  const title = humanTitleOf(finding)
+  const lines = []
+  lines.push(`### 问题 ${index}：${title}`)
+  lines.push('')
+  lines.push(`**这是什么意思？** ${playbook.metaphor}`)
+  lines.push('')
+  lines.push(`**为什么重要？** ${whyOf(finding, playbook)}`)
+  lines.push('')
+  lines.push('**你需要做什么？**')
+  const options = Array.isArray(playbook.options) && playbook.options.length
+    ? playbook.options
+    : DEFAULT_PLAYBOOK.options
+  options.forEach((option) => {
+    const star = option.recommended ? '⭐ ' : ''
+    lines.push(`- ${star}选项：${option.label}（工作量 ${option.work}，效果 ${option.effect}）`)
+  })
+  return lines.join('\n')
+}
+
+/** 渲染「先说不用你管的」段。 */
+function renderIgnoreSection(ignore) {
+  const lines = ['## 先说不用你管的', '']
+  if (ignore.length === 0) {
+    lines.push('- 这次没有被判定为误报或建议的条目。')
+    return lines.join('\n')
+  }
+
+  // 误报按规则分组；其余建议项合并成一条。
+  const fpGroups = new Map()
+  const suggestionLabels = []
+  for (const finding of ignore) {
+    const ruleId = ruleIdOf(finding.title)
+    if (ruleId && Object.prototype.hasOwnProperty.call(KNOWN_FALSE_POSITIVES, ruleId)) {
+      const label = FP_LABELS[ruleId] || labelOf(finding.title) || ruleId
+      if (!fpGroups.has(label)) {
+        fpGroups.set(label, { count: 0, reason: KNOWN_FALSE_POSITIVES[ruleId] })
+      }
+      fpGroups.get(label).count += 1
+    } else {
+      const label = labelOf(finding.title) || '建议项'
+      suggestionLabels.push(label)
+    }
+  }
+
+  for (const [label, group] of fpGroups) {
+    lines.push(`- 「${label}」${group.count} 条：${group.reason}`)
+  }
+
+  if (suggestionLabels.length > 0) {
+    const shown = suggestionLabels.slice(0, 6).map((label) => `「${label}」`).join('、')
+    const more = suggestionLabels.length > 6 ? ` 等 ${suggestionLabels.length} 条` : ''
+    lines.push(
+      `- ${shown}${more}：都是「建议加装」类的检查项，不加也能正常跑，属于锦上添花，**不用你现在处理**。`
+    )
+  }
+
+  return lines.join('\n')
+}
+
+/** 渲染需要用户行动的两段。 */
+function renderActionSections(mustDecide, discuss) {
+  const blocks = []
+  let index = 0
+
+  blocks.push(`## 需要你拍板的（${mustDecide.length} 条）`)
+  blocks.push('')
+  if (mustDecide.length === 0) {
+    blocks.push('这次没有需要你拍板的事。')
+    blocks.push('')
+  } else {
+    for (const finding of mustDecide) {
+      index += 1
+      blocks.push(renderFindingBlock(finding, index))
+      blocks.push('')
+    }
+  }
+
+  blocks.push(`## 可以商量着办的（${discuss.length} 条）`)
+  blocks.push('')
+  if (discuss.length === 0) {
+    blocks.push('这次没有需要商量的事。')
+    blocks.push('')
+  } else {
+    for (const finding of discuss) {
+      index += 1
+      blocks.push(renderFindingBlock(finding, index))
+      blocks.push('')
+    }
+  }
+
+  return blocks.join('\n').replace(/\n+$/, '')
+}
+
+/** 渲染「如果只做一件事」。 */
+function renderOneThing(mustDecide, discuss) {
+  const first = mustDecide[0] || discuss[0]
+  if (!first) return '## 如果只做一件事\n\n这次没有必须动手的事，保持现状即可。'
+
+  const playbook = playbookOf(first)
+  const title = humanTitleOf(first)
+  const options = Array.isArray(playbook.options) && playbook.options.length
+    ? playbook.options
+    : DEFAULT_PLAYBOOK.options
+  const recommended = options.find((option) => option.recommended) || options[0]
+  const sentence = recommended
+    ? `先把「${title}」处理掉：${recommended.label}。`
+    : `先把「${title}」处理掉。`
+  return `## 如果只做一件事\n\n${sentence}`
+}
+
+/**
+ * 把 findings 渲染成给非技术同学看的 Markdown 报告。
+ *
+ * @param {Array<Record<string, unknown>>} findings
+ * @param {{ scannedFiles?: number, totalFiles?: number, scanTime?: string }} [meta]
+ * @returns {string} Markdown 字符串
+ */
+export function renderTechReport(findings, meta = {}) {
+  const { mustDecide, discuss, ignore, stats } = classifyFindings(findings)
+  const metaObj = meta && typeof meta === 'object' ? meta : {}
+
+  const scanned = Number.isFinite(metaObj.scannedFiles)
+    ? metaObj.scannedFiles
+    : Number.isFinite(metaObj.totalFiles)
+      ? metaObj.totalFiles
+      : null
+
+  const attentionCount = stats.mustDecideCount + stats.discussCount
+
+  const head = ['# 技术汇报（给不懂代码的人看）', '']
+  const scope = scanned === null
+    ? `这次检查完成，发现 ${stats.total} 条。`
+    : `这次检查了 ${scanned} 个文件，发现 ${stats.total} 条。`
+  head.push(`> ${scope}**其中 ${stats.ignoreCount} 条不用你管**（误报或建议），`)
+  head.push(`> 真正需要你关注的是 ${attentionCount} 条。`)
+
+  const parts = [
+    head.join('\n'),
+    renderIgnoreSection(ignore),
+    renderActionSections(mustDecide, discuss),
+    renderOneThing(mustDecide, discuss),
+  ]
+
+  return `${parts.join('\n\n')}\n`
+}
+
+/**
+ * 单条发现的人话标题。
+ *
+ * 供侧栏下钻等「只显示一行标题」的场合使用：有剧本的规则取剧本标题
+ * （「命令注入」→ 更有信息量的说法），没有的至少去掉 [RULE-ID] 前缀，
+ * 不让非技术人员面对一串编号。
+ *
+ * @param {unknown} finding
+ * @returns {string}
+ */
+export function plainTitle(finding) {
+  const raw = asText(/** @type {any} */ (finding)?.title ?? /** @type {any} */ (finding)?.detail)
+  if (raw.length === 0) return ''
+  const ruleId = ruleIdOf(raw)
+  if (ruleId !== '' && Object.prototype.hasOwnProperty.call(RULE_PLAYBOOK, ruleId)) {
+    const title = asText(RULE_PLAYBOOK[ruleId]?.title)
+    if (title.length > 0) return title
+  }
+  return raw.replace(/^\s*\[[A-Za-z0-9][A-Za-z0-9-]*\]\s*/, '').replace(/\s*-\s*(warn|fail)\s*$/i, '').trim()
+}
