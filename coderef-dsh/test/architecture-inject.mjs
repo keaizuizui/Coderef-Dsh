@@ -1,7 +1,7 @@
 /**
  * 阶段十一 AH 批：`architecture` 作为 inject 信号接入，不做 guard。
  *
- * 唯一权威口径是 design/F-角色与权限矩阵.md §6 #2：
+ * 唯一权威口径是内部设计文档《角色与权限矩阵》（不随本仓公开） §6 #2：
  * 内核 arch_audit.identity 确定性产出结构化结论（verdict + refs），
  * 裸 fan_in 只是信号不是判据，最终归属由人拍板。
  *

@@ -116,7 +116,7 @@ def load_chains() -> dict:
 
 def _fallback_hint() -> dict:
     return {"fallback": "dispatcher 不可用时，全部裸工具照常使用；"
-                        "也可按 skills/ 的 coderef-mcp 手工编排"}
+                        "需要编排时由宿主侧插件按阶段引导（本内核不再附带 skills/ 手册）"}
 
 
 def plan(intent: str, project_path: str, intent_text: str = "") -> dict:

@@ -3,7 +3,7 @@
  *
  * 一个会话同一时间只能有一个任务范围。绑定必须由调用方**显式**给出——本模块
  * 不猜"当前任务"，也没有"默认 L0"：没有绑定就是 `null`，否则跑偏率的分母会被
- * 一个伪造的范围污染（见 mods/design/H-跑偏检测与度量.md §1、§4）。
+ * 一个伪造的范围污染（设计依据见内部设计文档（不随本仓公开） §1、§4）。
  *
  * 落盘位置：`<project>/.coderef/dsh/intent/<session>.json`，字段：
  *   intent_id / tier (L0|L1|L2) / work_item_id / bound_at / session

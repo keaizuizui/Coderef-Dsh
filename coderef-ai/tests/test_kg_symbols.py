@@ -37,6 +37,18 @@ export function shout(name) {
 
 class KGSymbolNodesTest(unittest.TestCase):
     def setUp(self):
+        # 这组用例验的是「JS/TS 符号节点能否从 AST 结果补建」，前提是本机装了
+        # tree-sitter（可选依赖）。没装时 AST 解析器为空，补建逻辑根本不会触发——
+        # 那不是代码回归，是缺件。按项目既有原则**显式 SKIP 并说明缺什么**，
+        # 不让它红着（红着会被当成本次改动引入的缺陷），也不让它假绿。
+        try:
+            import tree_sitter  # noqa: F401
+            import tree_sitter_javascript  # noqa: F401
+        except ImportError as exc:
+            self.skipTest(
+                f"缺可选依赖 tree-sitter（{exc.name or exc}），"
+                "JS 符号补建无从触发；装 tree_sitter + tree_sitter_javascript 后本条自动恢复",
+            )
         self.proj = tempfile.mkdtemp(prefix="kg_symbols_")
         self._write("a.js", _A_JS)
         self._write("b.js", _B_JS)

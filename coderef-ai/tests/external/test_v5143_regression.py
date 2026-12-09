@@ -64,7 +64,13 @@ class TestMcpSetupToolCountTest(unittest.TestCase):
     def test_actual_tools_count_matches_doc(self):
         import re
         names = [t.get("name") for t in BUILTIN_TOOLS if t.get("name")]
-        mcp = Path(os.path.join(PROJECT_ROOT, "MCP_SETUP.md")).read_text(encoding="utf-8")
+        doc = Path(os.path.join(PROJECT_ROOT, "MCP_SETUP.md"))
+        # 6.X 起判定层只作为 Host 插件的内嵌内核，5.x 的 MCP_SETUP 已从本仓移除。
+        # 文档不存在时显式跳过并说明原因：留着红会被人当成本次改动引入的缺陷，
+        # 悄悄通过又是假绿。文档若放回来，这条断言自动恢复生效。
+        if not doc.is_file():
+            self.skipTest("MCP_SETUP.md 已移除（6.x 不再用 MCP 交付形态），本判据暂无可核对对象")
+        mcp = doc.read_text(encoding="utf-8")
         m = re.search(r"(\d+)\s*个工具", mcp)
         self.assertIsNotNone(m, "MCP_SETUP 未找到「N 个工具」表述")
         self.assertEqual(len(names), int(m.group(1)),

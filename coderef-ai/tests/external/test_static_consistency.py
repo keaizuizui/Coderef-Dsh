@@ -80,7 +80,16 @@ class DocsToolCountTest(unittest.TestCase):
                 self.assertEqual(int(c), expected,
                                  f"{os.path.basename(fp)} 声称 {c} 个工具，"
                                  f"manifest 实际 {expected}")
-        self.assertGreater(checked, 0, "README/MCP_SETUP 未找到工具数声明，测试失效")
+        # 5.x 的 README 与 MCP_SETUP 已从本仓移除：6.x 不再以 MCP 工具集作为交付形态，
+        # 判定层只作为 Host 插件的内嵌内核，对外文档在仓库根 README 与插件侧。
+        # 于是本判据暂时没有可核对的文档对象——**显式跳过并说明原因**，
+        # 而不是让它红着（红着会被人当成本次改动引入的缺陷）或悄悄通过（那是假绿）。
+        # 若将来把文档放回来，这条断言会自动恢复生效。
+        if checked == 0:
+            self.skipTest(
+                "5.x README / MCP_SETUP 已移除（6.x 不再用 MCP 交付形态），"
+                "本判据当前没有可核对的文档对象",
+            )
 
 
 class CanvasFaviconTest(unittest.TestCase):
