@@ -87,7 +87,7 @@ console.log('\n# apply')
 const ctx = fakeContext()
 await apply(ctx, { projectRoot: root, intentDir: join(root, 'intent'), protectedPatterns: ['intent/**'], dream: false })
 
-check('registers six guards', () => assert.equal(ctx.guards.length, 6))
+check('registers five guards (confirm=auto 不挂人闸)', () => assert.equal(ctx.guards.length, 5))
 check('subscribes the pre-step hook, the tool observer, and the probe-chain feeder', () => {
   assert.equal(ctx.listeners.filter(l => l.event === 'agent/pre-step').length, 1)
   // 两个 tools/execute 监听：一个记写入痕迹（observer），

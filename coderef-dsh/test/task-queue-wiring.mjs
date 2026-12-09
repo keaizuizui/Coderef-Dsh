@@ -137,7 +137,8 @@ try {
         guardedTools: ['coderef_execute'],
       },
     }))
-    assert.equal(guards.length, 7)
+    // 5 道路径 + claim 守卫；confirm=auto 不挂人闸（原先那道在链尾，已不注册）
+    assert.equal(guards.length, 6)
     const claimGuard = guards[5]
     const exec = (session, tool = 'coderef_execute') => ({
       name: tool,
@@ -163,7 +164,7 @@ try {
     await apply(noGuard.ctx, opts(noGuard.root, {
       taskQueue: { cards: [{ work_item_id: 'WI-N', tier: 'L0', intent_id: 'INT-N' }] },
     }))
-    assert.equal(noGuard.guards.length, 6, '未列 guardedTools 时不得注册 claim 守卫（人闸仍在）')
+    assert.equal(noGuard.guards.length, 5, '未列 guardedTools 时不得注册 claim 守卫（人闸仍在）')
   })
 } finally {
   for (const root of roots) rmSync(root, { recursive: true, force: true })

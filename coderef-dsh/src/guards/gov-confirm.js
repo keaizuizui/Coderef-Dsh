@@ -23,28 +23,38 @@ const HUMAN_ONLY_STATES = new Set(['Confirmed', 'Fixing', 'Verified', 'Archived'
  * @param {(exec: any) => string} options.mappedRoleFor 当前调用者的角色（人/机器）
  * @param {string[]} [options.humanRoles] 算「人」的角色名
  * @param {() => boolean} [options.hasRoleSystem] 有没有配角色体系（默认没配 = 这道闸不生效）
+ * @param {boolean} [options.forbidSelfSign] strict 模式：没配角色体系时**拒绝**而不是放行
  * @returns {(exec: any) => string | undefined} 返回拒绝理由；undefined 表示放行
  *   （**不能返回空串**：Host 的 checkGuards 只看 `!== undefined` 就判拒绝，
  *    空串会变成「拒绝但没理由」，错误消息空白。）
  */
-export function createGovConfirmGuard({ mappedRoleFor, humanRoles = ['human'], hasRoleSystem } = {}) {
+export function createGovConfirmGuard({ mappedRoleFor, humanRoles = ['human'], hasRoleSystem, forbidSelfSign = false } = {}) {
   return function govConfirmGuard(exec) {
     const name = String(exec?.name ?? '')
     // 两个工具都要卡，否则新加的 coderef_gov_confirm 就是一道侧门：
     // 它做的事和 gov_transition→Confirmed 完全一样，只卡其中一个等于没卡。
     if (name !== 'coderef_gov_transition' && name !== 'coderef_gov_confirm') return undefined
 
-    // 没有角色体系时这道闸**不生效**。
+    // 没有角色体系时，按策略决定 fail-open 还是 fail-closed。
     //
-    // 为什么必须这样：默认配置（~/.dsh/cordis.patch.yml 里没有 roles 映射）下
+    // 默认（review）fail-open：默认配置（~/.dsh/cordis.patch.yml 里没有 roles 映射）下
     // 「谁是人都判不出来」。若这时按 fail-closed 处理，**连人也会被拒**，
     // 治理工具彻底没法用——那比「AI 能自签」更糟。
     // 这与项目既有原则一致：withMappedRole 的注释就是「未配置映射：保持既有宿主行为不变」。
     //
-    // 代价如实说：默认配置下 AI 仍能自签。这一点写进 [治理] 的提示里，
-    // 不能让人以为闸已经生效了。
+    // strict 下反过来 fail-closed：这条策略的全部意义就是「不许 AI 自签」，
+    // 判不出谁是人时放行，等于它承诺的事没做到。所以此时**明确拒绝并告诉人怎么修**，
+    // 而不是悄悄降级成一个听起来很严、实际不拦的闸。
     const roleSystemOn = typeof hasRoleSystem === 'function' && hasRoleSystem() === true
-    if (!roleSystemOn) return undefined
+    if (!roleSystemOn) {
+      if (!forbidSelfSign) return undefined
+      return [
+        '治理确认当前是 strict 模式（不许 AI 代签），但没有配置角色映射，判不出谁是「人」。',
+        '被拦下的动作：改治理状态。',
+        '怎么修：在 profile 的 cordis.patch.yml 里给本会话配置 roles 映射（至少一个 human 角色），',
+        '或者把 confirm 改成 review（要人点头但不强求角色体系）或 auto（不用人点头）。',
+      ].join('\n')
+    }
 
     const args = exec?.arguments ?? exec?.args ?? {}
     const role = typeof mappedRoleFor === 'function' ? String(mappedRoleFor(exec) ?? '') : ''

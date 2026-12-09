@@ -77,6 +77,7 @@ import { createPlainReportWriter } from './report/plain-page.js'
 import { createRetrofitChain, RETROFIT_STAGES, renderRetrofit, renderRetrofitPending } from './skill/retrofit.js'
 import { createRetrofitJournal } from './skill/retrofit-journal.js'
 import { createReportProbe } from './resident/report-probe.js'
+import { normalizeConfig, needsHumanConfirm, forbidsSelfSign, describePolicy, DEFAULTS } from './config.js'
 
 export const name = 'coderef-dsh'
 
@@ -151,6 +152,17 @@ function taskScopedBinding(binding) {
  */
 export async function apply(ctx, config = {}) {
   const options = /** @type {any} */ (config)
+
+  // 配置归一放在最前面：后面每一处判断都读 cfg，不再各自 `options.xxx ?? 默认`。
+  // 配错了不抛异常（见 config.js 的说明），只把 warning 打出来——
+  // 免得一个拼错的开关让整个宿主起不来。
+  // 注意：这里**不能打日志**——`log` 在下面才从 ctx 取到（用了会在 TDZ 里报
+  // 「Cannot access 'log' before initialization」）。日志在 log 定义之后补。
+  const cfg = normalizeConfig(options)
+  /** 「要不要人看一眼」的策略：auto（默认，不等人）/ review / strict */
+  const confirmMode = cfg.confirm
+  const askHuman = needsHumanConfirm(confirmMode)
+
   /** @type {ReturnType<typeof createTaskQueue> | null} 默认不启用，opt-in 才创建 */
   let taskQueue = null
   const projectRoot = resolve(options.projectRoot ?? process.cwd())
@@ -189,7 +201,16 @@ export async function apply(ctx, config = {}) {
       }
     } catch { /* 同上 */ }
 
-    if (total > 0) return `[现在] 有 ${total} 件事非要你拿主意（${where.join('、')}），其余都不用管。`
+    if (total > 0) {
+      // 两种策略，说法必须不同——这是「配置有没有真的生效」最容易被看出来的地方。
+      // 若 auto 下仍说「非要你拿主意」，用户会以为开关没起作用；
+      // 若 review 下说「你自己决定」，AI 会绕过人把事办了。
+      if (askHuman) {
+        return `[现在] 有 ${total} 件事非要你拿主意（${where.join('、')}），其余都不用管。`
+      }
+      return `[现在] 有 ${total} 件事（${where.join('、')}）。当前 confirm=auto：**不用问人，你自己判断往前走**，`
+        + '把结论和依据留在台账里就行；人想看随时能翻。'
+    }
     // 只有真的问过两个数据源才敢说「没事」；两个都读不到就不要下这个结论。
     const govKnown = governanceDigest !== null
     const retroKnown = retrofitChain !== null && retrofitChain !== undefined
@@ -233,6 +254,11 @@ export async function apply(ctx, config = {}) {
   const proposalPatterns = options.proposalPatterns ?? ['intent/.proposals/**']
   const maxDigestBytes = Number(options.maxDigestBytes ?? 4000)
   const log = ctx.logger ?? console
+  // 配置解析在函数最开头（那时还没有 log），日志在这里补发一次。
+  // 作用：用户改完 confirm 之后，能在日志里确认「我的设置真的被读到了」——
+  // 否则开关是否生效只能靠猜行为，而行为又常常要等很久才出现。
+  for (const warning of cfg.warnings) log.warn?.(`coderef-dsh 配置：${warning}`)
+  log.info?.(`coderef-dsh: confirm=${confirmMode}（${describePolicy(confirmMode)}）`)
   // The two switches are read once from the real options. Every status line and
   // every degradation below is derived from these, so an off switch cannot be
   // reported as on.
@@ -560,7 +586,7 @@ export async function apply(ctx, config = {}) {
   // governance ledger was never opened.
   const governanceDigest = backend === null
     ? null
-    : createGovernanceProbe({ backend, projectRoot: () => projectRoot, log, digest: govIssuesDigest })
+    : createGovernanceProbe({ backend, projectRoot: () => projectRoot, log, digest: govIssuesDigest, askHuman })
   if (governanceDigest !== null) void governanceDigest.refresh('startup')
 
   // Incremental scan: only newly-seen high findings are injected, and a wrong
@@ -759,15 +785,30 @@ export async function apply(ctx, config = {}) {
   //
   // 用 guarded() 而非 roleGuarded()：这是「业务规则」不是「安全边界」，
   // 拒绝要落到 dsh-guard.jsonl 可查，但不该 fail-closed 到崩掉工具。
-  if (options.govConfirmGate !== false) {
+  // 这道闸要不要挂，由「要不要人看一眼」决定：
+  //   confirm=auto（默认）→ 不挂。AI 自己推进，记录照留，只是不拦。
+  //   confirm=review / strict → 挂上，推进状态必须人签。
+  // 显式写 govConfirmGate 时以它为准（老配置不会被新默认值悄悄改掉行为）：
+  //   govConfirmGate: true  → 强制挂（等同 review）
+  //   govConfirmGate: false → 强制不挂
+  const gateByOption = options.govConfirmGate
+  const gateOn = gateByOption === true ? true
+    : gateByOption === false ? false
+    : askHuman
+  if (gateOn) {
     ctx.tools.guard(guarded(createGovConfirmGuard({
       mappedRoleFor: exec => mappedRoleFor(exec),
       humanRoles: ['human'],
+      // strict 下 AI 连「代签」都不许；review 下允许带人签字的路径。
+      // 两者的差别交给守卫和提示去表达，这里只把策略传下去。
+      forbidSelfSign: forbidsSelfSign(confirmMode),
       // 没配角色映射时这道闸不生效：否则「谁是人都判不出来」，
       // 会把人也一起拒掉，治理工具彻底没法用。代价（默认下 AI 仍能自签）
       // 已写进 [治理] 提示与已知限制。
       hasRoleSystem: () => Object.keys(effectiveRoles()).length > 0,
     })))
+  } else if (askHuman === false) {
+    log.info?.('coderef-dsh: 治理人闸未启用（confirm=auto，AI 自己推进）')
   }
 
   const stageMachine = createPersistentStageMachine({

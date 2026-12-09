@@ -43,8 +43,9 @@ const STATUS_WORDS = Object.freeze({
  * @param {any} [options.digest] legacy renderer, accepted for call-site compatibility; the probe now renders every state itself
  * @param {number} [options.intervalMs]
  * @param {number} [options.deadlineMs]
+ * @param {boolean} [options.askHuman] 推进治理是否要人点头（confirm 策略）；默认 true = 沿用旧文案
  */
-export function createGovernanceProbe({ backend, projectRoot, log, digest, intervalMs = DEFAULT_INTERVAL_MS, deadlineMs = DEFAULT_DEADLINE_MS }) {
+export function createGovernanceProbe({ backend, projectRoot, log, digest, intervalMs = DEFAULT_INTERVAL_MS, deadlineMs = DEFAULT_DEADLINE_MS, askHuman = true }) {
   let lastLine = ''
   let lastAt = 0
   let lastError = ''
@@ -74,6 +75,13 @@ export function createGovernanceProbe({ backend, projectRoot, log, digest, inter
     if (kind === 'clear') return '老问题查过了，没有需要你拿主意的'
     if (kind === 'pending') {
       const open = facts.open
+      // confirm=auto：这些不是「等你的决定」，只是「手上还有没处理的老问题」。
+      // 说成「等你拿主意」会让用户以为有活要干，而去点它又什么都点不了。
+      if (!askHuman) {
+        return open === 1
+          ? '有 1 个老问题在手上，我按判定往下走'
+          : `有 ${open} 个老问题在手上，我按判定往下走`
+      }
       // 一件和几件，说法不一样；「待你确认」换成更直白的「等你拿主意」
       return open === 1
         ? '有 1 件事等你拿主意，你还没回复'
@@ -110,9 +118,13 @@ export function createGovernanceProbe({ backend, projectRoot, log, digest, inter
       return `${LABEL}老问题查过了，没有需要你拿主意的（累计查过 ${facts.total} 项）`
     }
     if (kind === 'pending') {
-      const head = facts.open === 1
-        ? `${LABEL}有 1 件事等你拿主意，你还没回复`
-        : `${LABEL}有 ${facts.open} 件事等你拿主意，你还没回复`
+      const head = !askHuman
+        ? (facts.open === 1
+            ? `${LABEL}有 1 个老问题在手上（confirm=auto，不用你点头，我按判定往下走）`
+            : `${LABEL}有 ${facts.open} 个老问题在手上（confirm=auto，不用你点头，我按判定往下走）`)
+        : (facts.open === 1
+            ? `${LABEL}有 1 件事等你拿主意，你还没回复`
+            : `${LABEL}有 ${facts.open} 件事等你拿主意，你还没回复`)
       const top = topTitles(lastResult)
       return top ? `${head}：${top}` : head
     }

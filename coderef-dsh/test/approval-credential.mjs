@@ -94,6 +94,9 @@ await apply({
   intentDir: join(root, 'intent'),
   kernel: false,
   roleGuards: true,
+  // 这条用例要验「谁能批准」，需要人闸在场；默认 confirm=auto 不挂人闸，
+  // 所以这里显式要 review，才是它原本要测的那套完整守卫栈。
+  confirm: 'review',
   roles,
 })
 for (const cleanup of cleanups) cleanup()

@@ -143,6 +143,9 @@ try {
     kernel: false,
     dream: false,
     roleGuards: true,
+    // 要验完整守卫栈（含治理人闸）的叠加关系，所以显式要 review；
+    // 默认 confirm=auto 下不挂人闸，那样数出来只有 7 道。
+    confirm: 'review',
     roles: { 'auditor-x': 'auditor', 'main-x': 'main_ai' },
   })
   assert.equal(guards.length, 8, '角色守卫必须叠加在路径守卫与治理人闸之上')
