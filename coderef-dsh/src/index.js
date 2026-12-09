@@ -70,6 +70,7 @@ import { createAssetChain, ASSET_STAGES, assetNote } from './skill/asset.js'
 import { createIntentGuard as createResidentIntentGuard } from './resident/intent-guard.js'
 import { renderFourStates } from './context/four-states.js'
 import { auditConclusion } from './context/audit-conclusion.js'
+import { auditOneLine, auditTally } from './report/tech-plain.js'
 import { buildStateDetail } from './context/state-detail.js'
 import { mineInnovation } from './report/innovation-digest.js'
 import { locateKgGraph, readKgGraph, buildArchDigest, renderArchLine } from './report/arch-digest.js'
@@ -862,17 +863,42 @@ export async function apply(ctx, config = {}) {
   // 挂在这里而不是靠前，是因为 probeChain 在这才创建好；
   // 且在 observer 之后注册，保证「写成功」才喂事件（失败的不算一步）。
   if (typeof ctx.on === 'function') {
+    // 哪些工具跑完算「探查做过了」。只收「真去查了」的两个：
+    // scan_list 只是列可选维度，没有产生结论，喂它等于虚报一步。
+    const SCAN_TOOLS = new Set(['coderef_audit', 'coderef_audit_advisor', 'coderef_scan'])
     ctx.on('tools/execute', async (exec, next) => {
       const result = await next()
       // 记账失败绝不影响调用本身：这条链只是观察者，不能成为新的故障点。
       try {
         if (result?.isError === true) return result
+        const toolName = String(exec?.name ?? '')
+        // 两条推进通路，证据形状不同：
+        //   ① 真落盘的写操作 → 有 paths，是「变更触发」
+        //   ② 跑完审计/扫描 → 有结论，是「增量探查」这一步真的做了
+        // 以前只喂 ①，于是「只查不改」的场景永远停在第一步——
+        // 而那恰恰是最常见的情形：先看看有什么问题，还没动手改。
+        const isScanTool = SCAN_TOOLS.has(toolName)
+        if (isScanTool) {
+          await probeChain.onChange({
+            type: 'scan-done',
+            session: sessionKey(exec),
+            tool: toolName,
+            // 用真实返回摘要当证据：没有 findings 文本时 summary 也能说明「查过了」。
+            summary: String(
+              result?.content?.[0]?.text
+              ?? result?.summary
+              ?? result?.text
+              ?? '已跑完一次探查',
+            ).slice(0, 400),
+          })
+          return result
+        }
         const paths = touchedPaths(exec?.name, exec?.arguments)
         if (paths.length === 0) return result
         await probeChain.onChange({
           type: 'pre-change',
           session: sessionKey(exec),
-          tool: String(exec?.name ?? ''),
+          tool: toolName,
           paths,
         })
       } catch (error) {
@@ -1165,7 +1191,14 @@ export async function apply(ctx, config = {}) {
           return ''
         })
         await safe('four-states', () => {
-          const reportState = reportProbe.status()
+          // 数字口径统一：侧栏这句和报告标题段必须用同一套算法。
+          // 以前侧栏数的是内核原始分级（含已核实误报），报告数的是降噪后的三分类，
+          // 于是同一个「15」在两边含义不同、总数还差 1（4+15=19 vs 15+5=20）。
+          // 现在统一由 auditTally 算，侧栏直接把它的结果贴出来。
+          const rawState = reportProbe.status()
+          const reportState = rawState.available === true
+            ? { ...rawState, tally: auditTally(reportProbe.allFindings()) }
+            : rawState
           // 创新传播：**从人话报告里挖**，不再独立扫一遍代码。
           //
           // 一条 finding 自带 suggestion，它说的就是「这里该引入什么做法」。
@@ -1184,7 +1217,8 @@ export async function apply(ctx, config = {}) {
             audit: residentState === null
               ? {
                   status: reportState.available ? 'attention' : 'unknown',
-                  summary: auditConclusion(reportState),
+                  // 优先用统一口径（和报告标题段同源）；拿不到才退回旧结论函数。
+                  summary: auditOneLine(reportState.tally) || auditConclusion(reportState),
                   fresh: reportState.fresh !== false,
                 }
               : {

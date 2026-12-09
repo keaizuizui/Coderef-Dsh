@@ -25,6 +25,7 @@ arch_gap_analyzer — 架构差距分析器（5.0 Phase 0 核心）
 import copy
 import json
 import os
+import uuid
 from collections import Counter, defaultdict
 from typing import Any, Dict, List, Optional, Set
 
@@ -53,6 +54,49 @@ SEVERITY = {
 
 # 游离模块默认报出上限（避免刷屏淹没 high 级差距）
 DEFAULT_MAX_UNASSIGNED = 50
+
+# ── 判定结论（结构化，供治理库直接消费）────────────────────────────
+# 以前判定结论只拼进 detail 字符串（如"（平行管线/设计并存，保留……）"），
+# 治理库拿到 gap 只能当"待确认"入库，人还得逐条点开读中文才知道分析器已经
+# 判过"保留"。这里把结论提升为独立字段：
+#   verdict  keep=分析器明确判定保留（不该排进待人确认队列）
+#            fix =分析器明确判定需收敛/修复
+#            review=信息不足或涉及取舍，交人判断
+#   advice  给人和下游看的一句话处理建议（detail 里仍保留，兼容旧消费者）
+#   scan_id 本轮扫描标识（同一轮所有 gap 共用），供治理库识别"本轮"边界
+VERDICT_KEEP = "keep"
+VERDICT_FIX = "fix"
+VERDICT_REVIEW = "review"
+
+# 各差距类型的默认判定。只有分析器能给出确定结论的才定调，其余一律交人：
+#   - missing/dependency_violation/cycle/business_gap：目标架构明确要求 vs 现状明确违反，改就是
+#   - duplicate：按 semantic_kind 覆盖（designed_parallel → keep）
+#   - god/large/unassigned/directory_duplicate/twin_identity：是否动、动哪个是取舍，需人判断
+_VERDICT_BY_TYPE: Dict[str, str] = {
+    "missing": VERDICT_FIX,
+    "dependency_violation": VERDICT_FIX,
+    "cycle": VERDICT_FIX,
+    "business_gap": VERDICT_FIX,
+    "duplicate": VERDICT_FIX,
+    "god_module": VERDICT_REVIEW,
+    "large_module": VERDICT_REVIEW,
+    "unassigned": VERDICT_REVIEW,
+    "directory_duplicate": VERDICT_REVIEW,
+    "twin_identity": VERDICT_REVIEW,
+}
+
+_ADVICE_BY_TYPE: Dict[str, str] = {
+    "missing": "目标角色声明的模块未实现，建议补齐实现或修正 target_modules",
+    "dependency_violation": "模块依赖违反角色间约束，建议调整依赖方向或放宽约束",
+    "cycle": "存在循环依赖，建议抽公共层或反转依赖打破环",
+    "business_gap": "业务步骤无有效代码实现，需确认该能力是否已下线/待排期",
+    "duplicate": "真重复，建议收敛/抽公共工具",
+    "god_module": "上帝模块需拆分，拆分边界与优先级需人工判断",
+    "large_module": "异常规模模块，是否拆分需人工判断",
+    "unassigned": "模块未纳入任何角色，需人工判断是补建模还是真游离",
+    "directory_duplicate": "目录级同构，是否合并需人工判断",
+    "twin_identity": "孪生模块真身/孤本，收敛哪一份需人工判断",
+}
 
 
 def _is_exempt_module(module_name: str) -> bool:
@@ -509,8 +553,11 @@ def _detect_duplicates(project_path: str, db_path: str,
             semantic = c.get("semantic_kind", "true_duplicate")
             if semantic == "designed_parallel":
                 advice = "平行管线/设计并存，保留（不建议收敛，抽公共工具可选）"
+                # 分析器已有明确结论：这是设计并存，不是缺陷 → 判定保留
+                verdict = VERDICT_KEEP
             else:
                 advice = "真重复，建议收敛/抽公共工具"
+                verdict = VERDICT_FIX
             gaps.append({
                 "type": "duplicate",
                 "severity": SEVERITY["duplicate"],
@@ -518,6 +565,9 @@ def _detect_duplicates(project_path: str, db_path: str,
                 "copies": locs,
                 "similarity": c.get("max_sim", 0.0),
                 "semantic_kind": semantic,
+                # 结论同时给结构化字段（下游据此自动豁免）与 detail 文本（兼容旧消费者）
+                "verdict": verdict,
+                "advice": advice,
                 "detail": (f"同构重复（孪生）: 符号 {c.get('name','')} 在 {mods} 跨目录重复实现，"
                            f"相似度 {c.get('max_sim', 0.0):.0%}（{advice}）"),
             })
@@ -966,6 +1016,22 @@ def _templating(project_path: str) -> dict:
     }
 
 
+def _stamp_verdicts(gaps: List[dict], scan_id: str) -> None:
+    """给整批 gap 补结构化判定字段（就地修改，不改 detail 文案）。
+
+    为什么集中补：各 _detect_* 只关心"检出"，结论口径应统一在一处维护，
+    同时让"某类型默认交人判断"这件事显式可见（_VERDICT_BY_TYPE）。
+    已自带 verdict 的（如 duplicate 按 semantic_kind 定调）不覆盖。
+    scan_id 是"本轮扫描"标识：同一轮所有 gap 共用，治理库据此判断
+    "这条记录本轮没再出现"（见 governance_store 的失效对账）。
+    """
+    for g in gaps:
+        g.setdefault("verdict", _VERDICT_BY_TYPE.get(g.get("type"), VERDICT_REVIEW))
+        g.setdefault("advice", _ADVICE_BY_TYPE.get(
+            g.get("type"), "需人工判断优先级与处理方式"))
+        g["scan_id"] = scan_id
+
+
 def analyze_gap(project_path: str, target_arch: Dict[str, Any],
                 max_unassigned: int = DEFAULT_MAX_UNASSIGNED,
                 db_path: Optional[str] = None) -> dict:
@@ -1054,6 +1120,9 @@ def analyze_gap(project_path: str, target_arch: Dict[str, Any],
     gaps.extend(_detect_business_gaps(flows, role_has_impl, member_resolved))
 
     # 汇总
+    # 先补结构化判定结论再汇总：判定字段属于 gap 的一部分，summary 计数只看 type/severity，
+    # 但下游（治理库导入）必须拿到 verdict/advice，故在 gaps 定型时统一盖章。
+    _stamp_verdicts(gaps, "scan_" + uuid.uuid4().hex[:12])
     result["gaps"] = gaps
     result["summary"] = _summarize(gaps, unassigned_total, unassigned_gaps,
                                    unassigned_free, unassigned_unmodeled)

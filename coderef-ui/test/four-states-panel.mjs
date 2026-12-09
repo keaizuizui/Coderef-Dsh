@@ -225,4 +225,151 @@ check('非法 key 不写进开关表', () => {
   assert.deepEqual(snapshotFor('s-bad').statePrefs.hidden, [])
 })
 
+// ── 就地看条目 vs 打开完整报告：两个入口必须各自成立 ──────────────────────────
+//
+// 原来的行为是「看具体条目」点下去只冒出「打开完整人话报告」，名字与动作不符，
+// 而且要点三层才看到文件。下面把新约定钉住：有条目就地列前 5 条（超出说还剩几条），
+// 报告页是并列入口，两者互不替代。
+
+/** 记录 count 插值的 t：测试既要看键，也要看「还有几条」。 */
+const tRec = (key, values) => (values && values.count !== undefined ? `${key}|${values.count}` : key)
+/** 取某一行的第二层。 */
+const layer2Of = (rows, key) => rows.find(row => row.props['data-key'] === key).props.children[1]
+/** 第二层里非空子节点。 */
+const kids = node => node.props.children.filter(child => child !== null && child !== undefined)
+/** 按类名找第二层里的某个节点（支持复合类名，按空格分词匹配）。 */
+const byClass = (node, className) => kids(node)
+  .find(child => child.props && String(child.props.className ?? '').split(' ').includes(className))
+
+/** 7 条明细 + 报告页：条目数超过就地展示上限。 */
+const DETAILS = {
+  audit: '注意：4 条高危都是误报，另有 15 条可商量',
+  report: '注意：审计 113 文件，高危 7 / 中危 0 / 低危 0',
+  governance: '不适用：治理还没启动过',
+  innovation: '无法判断：尚未分析',
+  stateDetail: JSON.stringify({
+    report: {
+      items: ['一', '二', '三', '四', '五', '六', '七'],
+      page: 'D:\\.coderef\\report\\plain\\index.html',
+    },
+  }),
+  at: Date.now(),
+}
+
+check('就地展开：条目只在卡片里列前 5 条，超出如实说还有几条', () => {
+  const { items, detailError } = buildFourStateItems(DETAILS)
+  const rows = rowsOf(FourStatesCard({
+    t: tRec, items, detailError, hidden: [], open: ['report'], deep: [],
+  }))
+  const layer2 = layer2Of(rows, 'report')
+  // 没点「看具体条目」之前，条目一条都不出现。
+  assert.equal(byClass(layer2, 'coderef-states__layer3'), undefined)
+
+  const deepRows = rowsOf(FourStatesCard({
+    t: tRec, items, detailError, hidden: [], open: ['report'], deep: ['report'],
+  }))
+  const deepLayer2 = layer2Of(deepRows, 'report')
+  const layer3 = byClass(deepLayer2, 'coderef-states__layer3')
+  assert.ok(layer3, '点下去要真的在卡片里看到条目')
+  assert.equal(layer3.props.children.length, 5, '就地最多 5 条')
+  assert.equal(layer3.props.children[0].props.children, '一')
+  const more = byClass(deepLayer2, 'coderef-states__entries-more')
+  assert.ok(more, '超出上限要有「还有几条」')
+  assert.equal(more.props.children, 'states.entriesMore|2')
+})
+
+check('报告页入口与条目按钮并列，不藏在「看具体条目」后面', () => {
+  const { items, detailError } = buildFourStateItems(DETAILS)
+  const rows = rowsOf(FourStatesCard({
+    t: tRec, items, detailError, hidden: [], open: ['report'], deep: [],
+  }))
+  const layer2 = layer2Of(rows, 'report')
+  // 还未展开条目，报告页按钮就已经在第二层。
+  assert.ok(byClass(layer2, 'coderef-states__open-page'))
+  assert.ok(byClass(layer2, 'coderef-states__more'))
+})
+
+check('两种入口互不替代：展开条目不打开文件，打开文件不展开条目', () => {
+  const { items, detailError } = buildFourStateItems(DETAILS)
+  const openedPages = []
+  const toggledKeys = []
+  const rows = rowsOf(FourStatesCard({
+    t: tRec,
+    items,
+    detailError,
+    hidden: [],
+    open: ['report'],
+    deep: [],
+    onToggleDeep: key => toggledKeys.push(key),
+    onOpenPage: path => openedPages.push(path),
+  }))
+  const layer2 = layer2Of(rows, 'report')
+  const stop = { stopPropagation() {} }
+
+  byClass(layer2, 'coderef-states__more').props.onClick(stop)
+  assert.deepEqual(toggledKeys, ['report'], '点条目按钮只切条目')
+  assert.deepEqual(openedPages, [], '点条目按钮不得顺手打开文件')
+
+  byClass(layer2, 'coderef-states__open-page').props.onClick(stop)
+  assert.deepEqual(openedPages, ['D:\\.coderef\\report\\plain\\index.html'])
+  assert.deepEqual(toggledKeys, ['report'], '打开文件不得顺手切条目')
+})
+
+check('只有计数没有条目的行：不画「看具体条目」，第二层说明明细在报告里', () => {
+  // 真实环境常见形状：只有报告页与统计行，没有 reportTop / items。
+  const { items, detailError } = buildFourStateItems({
+    ...STATES,
+    reportTop: '',
+  })
+  const rows = rowsOf(FourStatesCard({
+    t: tRec, items, detailError, hidden: [], open: ['report'], deep: [],
+  }))
+  const layer2 = layer2Of(rows, 'report')
+  assert.equal(byClass(layer2, 'coderef-states__more'), undefined, '没有条目就不得有「看具体条目」')
+  assert.ok(byClass(layer2, 'coderef-states__open-page'), '报告页入口照常存在')
+  const note = byClass(layer2, 'coderef-states__count-only')
+  assert.equal(note.props.children, 'states.countOnlyPage')
+})
+
+check('既无条目也无报告页的行：不画两个入口里的任何一个，并如实说明', () => {
+  const { items, detailError } = buildFourStateItems(STATES)
+  const rows = rowsOf(FourStatesCard({
+    t: tRec, items, detailError, hidden: [], open: ['governance'], deep: [],
+  }))
+  const layer2 = layer2Of(rows, 'governance')
+  assert.equal(byClass(layer2, 'coderef-states__more'), undefined)
+  assert.equal(byClass(layer2, 'coderef-states__open-page'), undefined)
+  assert.equal(byClass(layer2, 'coderef-states__count-only').props.children, 'states.countOnlyNone')
+})
+
+check('判据一致：四行用同一把尺子量「有没有条目」', () => {
+  // 同一份数据里，条目来自 stateDetail.items 与来自 reportTop 的行表现相同；
+  // 没有条目的行无论哪一态都不画按钮。这里把四行的「有无条目」与按钮是否出现一一对齐。
+  const { items, detailError } = buildFourStateItems({
+    ...STATES,
+    stateDetail: JSON.stringify({ audit: { items: ['误报一', '误报二'] } }),
+  })
+  for (const item of items) {
+    const rows = rowsOf(FourStatesCard({
+      t: tRec, items, detailError, hidden: [], open: [item.key], deep: [],
+    }))
+    const layer2 = layer2Of(rows, item.key)
+    const button = byClass(layer2, 'coderef-states__more')
+    assert.equal(button !== undefined, item.entries.length > 0, `${item.key} 的按钮要与条目数据一致`)
+  }
+})
+
+check('新老注入并存时条目去重：同一件事不说两遍', () => {
+  // Host 过渡期可能同时发 `四态明细.items` 和旧的 `报告高危` 行，内容会重叠。
+  const { items } = buildFourStateItems({
+    ...STATES,
+    stateDetail: JSON.stringify({
+      report: { items: ['命令注入（collector.js）', '硬编码凭据（index.js）'] },
+    }),
+  })
+  const report = items.find(item => item.key === 'report')
+  assert.equal(report.entries.length, 2)
+  assert.equal(report.entries[0], '命令注入（collector.js）')
+})
+
 console.log(`\n  ${passed} checks passed`)

@@ -310,4 +310,36 @@ await check('15. assetNote 有登记时说到「现在轮到谁做事」', async
   assert.doesNotMatch(note, /asset-review/)
 })
 
-console.log(`\n${passed} / 15 项通过`)
+await check('16. 宿主真实事件形状（只有 paths，没有 findings）也必须启动第一阶段', async () => {
+  // 这是 src/index.js 实际喂给 onChange 的形状：一次成功落盘的写操作，
+  // 只有 tool 与 paths，没有 status / findings / file。
+  // 之前 ARRAY_PAYLOAD 不认 paths，宿主每喂一次都被判「静默空」，
+  // 于是 onChange 接上了、链却一步没动——「有代码但没生效」。
+  const { chain, stages, session } = makeProbe(fakeBackend())
+  const result = await chain.onChange({ type: 'pre-change', session, tool: 'write', paths: ['src/a.js'] })
+  assert.equal(result.triggered, true, 'paths 就是「这次要改什么」的证据，不能被判成静默空')
+  assert.equal(stages.current(session), 'probe-route')
+  assert.equal(chain.status(session).stepsCompleted, 1)
+})
+
+await check('17. 停在中途时，注入说清「做什么才会前进」且不谎称已接通', async () => {
+  const { chain, session } = makeProbe(fakeBackend())
+  await chain.onChange({ type: 'pre-change', session, paths: ['src/a.js'] })
+  const note = probeModule.probeNote(chain.status(session))
+  assert.match(note, /已经做完 1 步/)
+  assert.match(note, /审计策略/, '要说清下一步靠什么，而不是只说「还没走完」')
+  assert.match(note, /通路还没接/, '第 2 步之后确实没有自动记录通路，不能暗示它会自己走')
+  assert.doesNotMatch(note, /probe-|未闭环|探查|定时/, '注入里不留内部标识，也不暗示它会自己走')
+})
+
+await check('18. assetNote 在「确认」这一步说清是人点头才会前进，并承认入口未接', async () => {
+  const stages = createStageMachine({ stages: ASSET_STAGES })
+  const chain = createAssetChain({ stages, backend: fakeBackend(), projectRoot: '/proj', log: silent })
+  chain.assess(validAsset('a1'))
+  const note = assetModule.assetNote(chain.status('a1'))
+  assert.match(note, /人确认才会往下走/, '要说清下一步靠人的确认，而不是一句「要往下走吗」')
+  assert.match(note, /确认入口还没接/, '确认闸没接就不能说「点头就前进」')
+  assert.doesNotMatch(note, /asset-review|定时/)
+})
+
+console.log(`\n${passed} / 18 项通过`)

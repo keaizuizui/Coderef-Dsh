@@ -43,6 +43,25 @@ function when(ts) {
 }
 
 /**
+ * 取 sidebar 用的统一计数（tech-plain 的 auditTally 结果）。
+ *
+ * 为什么不在本模块自己按 high/medium/low 算：那是内核原始分级，含已核实误报，
+ * 侧栏四行和报告标题段说的是另一套（不用管 / 要关注）。两套并排出现时，
+ * 用户展开卡片会看到和上面那一行对不上的数。这里只做投影：上游给统一计数就用，
+ * 给的数加不拢（ignore + attention ≠ total）就整条不用——宁可退回分级，也不给错数。
+ */
+function tallyOf(report) {
+  const raw = report !== null && typeof report === 'object' ? report.tally : null
+  if (raw === null || typeof raw !== 'object') return null
+  const total = finite(raw.total)
+  const ignore = finite(raw.ignore)
+  const attention = finite(raw.attention)
+  if (total === null || ignore === null || attention === null) return null
+  if (ignore + attention !== total) return null
+  return { total, ignore, attention }
+}
+
+/**
  * @param {object} input
  * @param {any} input.resident 本轮深检结论（可能为 null）
  * @param {any} input.report 人话报告 probe 的 status()
@@ -84,9 +103,17 @@ export function buildStateDetail({ resident, report, governance, innovation } = 
     const at = when(report.scanTs)
     if (at) entry.at = at
     const files = finite(report.totalFiles)
-    entry.scope = files === null
-      ? '审计产物'
-      : `审计 ${files} 文件 · 高危 ${finite(report.high) ?? '?'} / 中危 ${finite(report.medium) ?? '?'} / 低危 ${finite(report.low) ?? '?'}`
+    const tally = tallyOf(report)
+    if (tally !== null) {
+      // 有统一计数：和四行那句、报告标题段说同一件事，三个数相加等于总数。
+      entry.scope = `${files === null ? '审计产物' : `审计 ${files} 文件`} · `
+        + `${tally.total} 条：${tally.ignore} 条不用管 / ${tally.attention} 条要关注`
+    } else {
+      // 拿不到统一计数：只能报内核原始分级，它含已核实误报，故写明「按原始分级」。
+      entry.scope = files === null
+        ? '审计产物'
+        : `审计 ${files} 文件 · 按原始分级 高危 ${finite(report.high) ?? '?'} / 中危 ${finite(report.medium) ?? '?'} / 低危 ${finite(report.low) ?? '?'}`
+    }
     const items = Array.isArray(report.top)
       ? report.top.map(item => text(item?.title)).filter(Boolean).slice(0, MAX_ITEMS)
       : []

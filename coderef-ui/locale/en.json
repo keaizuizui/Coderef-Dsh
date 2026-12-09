@@ -33,6 +33,20 @@
     "mem.decisions": "Approaches this project once decided on",
     "mem.conventions": "Conventions the team agreed on",
     "mem.pitfalls": "Pitfalls noted before",
-    "mem.notes": "Observations I noted down"
+    "mem.notes": "Observations I noted down",
+
+    "states.title": "Four states",
+    "states.foot": "Each row is the conclusion the system injects every round. Open a row to see where it came from; when the row has entries, up to 5 are listed in place, and the full report is a separate entry. Turning a row off only hides it — nothing is deleted.",
+    "states.off": "Off · the data is still here; use the switch on the right to restore",
+    "states.onTag": "On",
+    "states.offTag": "Off",
+    "states.turnOn": "Turn this state on (the data was never deleted; turning it on shows the current state)",
+    "states.turnOff": "Turn this state off (only hides it; nothing is deleted)",
+    "states.expandItems": "See the entries",
+    "states.collapseItems": "Collapse the entries",
+    "states.entriesMore": "{count} more entries; the full list is in the report",
+    "states.countOnlyPage": "This row only has a count; the entries are in the report — open the full plain-language report to read them.",
+    "states.countOnlyNone": "This row only has a count; this injection carried no entries and there is no report page for it.",
+    "states.openPage": "Open the full plain-language report"
   }
 }

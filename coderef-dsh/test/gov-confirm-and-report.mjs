@@ -165,8 +165,11 @@ await check('有数据时真的写出页面，且页面带新鲜度标记', asyn
   assert.equal(r.ok, true, r.reason ?? '')
   assert.ok(existsSync(r.path))
   const html = readFileSync(r.path, 'utf8')
-  assert.match(html, /这份报告生成于/, '必须写明这份结论是什么时候的')
-  assert.match(html, /数据来自/, '必须区分「报告多新」与「数据多新」')
+  // 这里原来期望「这份报告生成于 <现在>」——那一条恰恰编码了要修掉的错误做法：
+  // 把墙钟时间写进页面，同一份数据每轮都产出不同字节，幂等就没了。
+  // 现在页面只写「数据来自哪次检查」，页面本身新旧交给文件 mtime（probe 据此判过期）。
+  assert.match(html, /数据来自/, '必须写明这份结论基于哪次检查')
+  assert.match(html, /coderef-plain-report:[0-9a-f]+/, '必须带内容指纹，换进程也能判断要不要重写')
 })
 
 await check('数据没变就不重写（不每轮写盘）', async () => {

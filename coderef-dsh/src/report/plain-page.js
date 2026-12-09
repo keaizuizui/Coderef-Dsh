@@ -3,29 +3,41 @@
  *
  * 为什么需要它（这是盘点抓到的第 4 号半成品）：
  * `assemble.js` 写得挺完整，但**全库 0 处调用、0 个测试**——
- * 侧栏「打开完整报告」指向的 `index.html` 是 12-04 一次性手跑出来的产物。
- * 用户以为看到的是最新结论，其实是三天前的。这比没有更危险：
+ * 侧栏「打开完整报告」指向的 `index.html` 是一次性手跑出来的产物。
+ * 用户以为看到的是最新结论，其实是几天前的。这比没有更危险：
  * 他按旧结论做判断，而系统每轮都在给他新数字。
  *
- * 三条设计：
+ * 四条设计（每一条都对应一次踩过的坑）：
  *
- * 1. **数据变了才重写**。findings 的条数 + 扫描时间戳作为指纹；
- *    没变就不碰文件，避免每轮对话都写一次磁盘。
+ * 1. **同样的输入产出同样的字节**。页面正文只是数据的函数，
+ *    不许把 `new Date()` 这种墙钟时间写进去——那样每轮都生成一份
+ *    「内容一样、字节不同」的文件，既看不出新在哪，也没法比对/校验。
+ *    「这份页面多新」交给文件 mtime 回答（见 `describePlainReport`）。
  *
- * 2. **页面上写明「这是什么时候的结论」**。不只写扫描时间，还写生成时间。
- *    两者不一样：扫描是「数据多新」，生成是「这份报告多新」。
- *    旧产物一眼能看出来，不用去猜。
+ * 2. **数据没变就不碰文件**。指纹写进页面自己（`<!-- coderef-plain-report:key -->`），
+ *    所以跨进程也认得出「这份页面就是当前数据生成的」，不必靠内存里的 lastKey。
+ *    内存指纹只用来省一次读盘。
  *
- * 3. **写不出来要说出来**，不能让侧栏继续指着一个不存在的文件。
- *    `htmlPath` 只在文件真的存在时才对外给。
+ * 3. **写不出来不许留半截**。先写 `.tmp` 再 rename；两个文件都写成功才 rename，
+ *    且 `index.html`（侧栏链接的目标）最后就位——任何一步失败，用户看到的仍是上一版完整页面。
+ *
+ * 4. **写不出来要说出来**，不能让侧栏继续指着一个不存在的文件。
+ *    `htmlPath` 只在文件真的存在时才对外给（见 report-probe）。
  */
-import { existsSync, mkdirSync, writeFileSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import * as nodeFs from 'node:fs'
 import { join } from 'node:path'
 
 import { assemblePlainReports } from './assemble.js'
 
 /** 报告页相对于项目根的位置（侧栏要指它，所以路径是契约）。 */
 export const PLAIN_REPORT_REL = join('.coderef', 'report', 'plain')
+/** 页面模板版本：改了页头/结构就升一号，让旧页面被识别为「与当前模板不符」而重写。 */
+const PAGE_VERSION = 2
+/** 指纹标记：写在 html 里，跨进程可读——判断「这份页面是不是当前数据生成的」。 */
+const KEY_RE = /<!--\s*coderef-plain-report:([0-9a-f]{1,64})\s*-->/
+/** 页面比数据「老」多久算过期。1 秒容差吸收文件系统时间戳精度（见 describePlainReport）。 */
+const STALE_TOLERANCE_MS = 1000
 
 /**
  * @param {object} options
@@ -33,10 +45,12 @@ export const PLAIN_REPORT_REL = join('.coderef', 'report', 'plain')
  * @param {{ allFindings?: () => any[], status?: () => any }} options.probe report-probe 实例
  * @param {() => Record<string, unknown>} [options.chains] 各流程 status 快照
  * @param {{ warn?: Function, info?: Function }} [options.log]
- * @returns {{ regenerate: () => { ok: boolean, path?: string, at?: string, reason?: string, bytes?: number } }}
+ * @param {any} [options.fs] 可注入（测试用假 fs 验「失败不留半截」），默认 node:fs
+ * @returns {{ regenerate: () => { ok: boolean, path?: string, key?: string, reason?: string, bytes?: number, skipped?: boolean } }}
  */
-export function createPlainReportWriter({ projectRoot, probe, chains, log } = {}) {
-  /** 上次生成时的指纹：只在数据变了才重写。 */
+export function createPlainReportWriter({ projectRoot, probe, chains, log, fs } = {}) {
+  const io = fs && typeof fs === 'object' ? fs : nodeFs
+  /** 上次生成时的指纹：纯内存优化，数据没变就不必再读一次盘。 */
   let lastKey = ''
   /** 上次结果，供调用方复读（避免同一轮重复生成）。 */
   let lastResult = { ok: false, reason: '还没生成过' }
@@ -50,14 +64,9 @@ export function createPlainReportWriter({ projectRoot, probe, chains, log } = {}
     }
   }
 
-  /** 指纹 = 扫描时间 + 发现条数。任何一个变了都说明数据是新的。 */
-  function fingerprint(status, findings) {
-    return `${String(status?.scanTs ?? '')}#${findings.length}`
-  }
-
   /**
    * 生成报告页。数据没变就跳过（返回上次结果，ok 仍为 true）。
-   * @returns {{ ok: boolean, path?: string, at?: string, reason?: string, bytes?: number, skipped?: boolean }}
+   * @returns {{ ok: boolean, path?: string, key?: string, reason?: string, bytes?: number, skipped?: boolean }}
    */
   function regenerate() {
     const base = root()
@@ -70,10 +79,6 @@ export function createPlainReportWriter({ projectRoot, probe, chains, log } = {}
     }
 
     const findings = typeof probe?.allFindings === 'function' ? probe.allFindings() : []
-    const key = fingerprint(status, findings)
-    if (key === lastKey && lastResult.ok) return { ...lastResult, skipped: true }
-
-    const at = new Date().toISOString()
     let assembled
     try {
       assembled = assemblePlainReports({
@@ -83,8 +88,6 @@ export function createPlainReportWriter({ projectRoot, probe, chains, log } = {}
           project: base,
           scannedFiles: status.totalFiles ?? null,
           scanTs: status.scanTs ?? '',
-          // 生成时间与扫描时间分开写：前者是「这份报告多新」，后者是「数据多新」
-          generatedAt: at,
         },
       })
     } catch (error) {
@@ -93,59 +96,136 @@ export function createPlainReportWriter({ projectRoot, probe, chains, log } = {}
       return (lastResult = { ok: false, reason })
     }
 
+    // 指纹只由内容算：同样的 findings/chains/meta 必然得到同一个 key。
+    // 不掺时间、不掺随机数——这正是「幂等」的定义。
+    // 掺 html 与模板版本：改了渲染或页头样式后，旧页面能被认出来重写，
+    // 而不是因为 markdown 没变就永远停在旧样式上。
+    const key = fingerprint(`${PAGE_VERSION}\u0000${assembled.markdown}\u0000${assembled.html}`)
     const dir = join(base, PLAIN_REPORT_REL)
     const htmlPath = join(dir, 'index.html')
+    const mdPath = join(dir, 'index.md')
+
+    if (key === lastKey && lastResult.ok) {
+      // 内存里记着「刚写过」，但文件可能被用户/清理脚本删了：先确认还在，
+      // 否则这一轮会跳过写入，侧栏继续指着一个不存在的路径。
+      if (sizeOf(io, htmlPath) > 0) return { ...lastResult, skipped: true }
+    }
+    // 跨进程幂等：页面里已经带着同一个指纹，说明它就是当前数据生成的。
+    // 不重写的好处是 mtime 不跳——「页面多久没更新」才有意义。
+    if (readKey(io, htmlPath) === key) {
+      lastKey = key
+      return (lastResult = { ok: true, path: htmlPath, key, bytes: sizeOf(io, htmlPath), skipped: true })
+    }
+
+    const html = withFreshness(assembled.html, { key, scanTs: status.scanTs })
     try {
-      mkdirSync(dir, { recursive: true })
-      // 页面上加一行「什么时候生成的」——旧产物必须一眼能看出来
-      writeFileSync(htmlPath, stampFreshness(assembled.html, at, status.scanTs), 'utf8')
-      writeFileSync(join(dir, 'index.md'), assembled.markdown, 'utf8')
+      io.mkdirSync(dir, { recursive: true })
+      // 两个文件都先写临时文件，全部写完才逐个就位（顺序见 replaceBoth 注释）。
+      replaceBoth(io, [
+        { path: mdPath, content: assembled.markdown },
+        { path: htmlPath, content: html },
+      ])
     } catch (error) {
       const reason = `写报告页失败：${String(error?.message ?? error)}`
       log?.warn?.(`coderef-dsh: ${reason}`)
+      // 注意：失败时 lastKey 不变——下一轮还会再试，不会因为一次写失败就永远停更。
       return (lastResult = { ok: false, reason })
     }
 
     lastKey = key
-    let bytes = 0
-    try {
-      bytes = statSync(htmlPath).size
-    } catch { /* 大小取不到不影响结论 */ }
+    const bytes = sizeOf(io, htmlPath)
     log?.info?.(`coderef-dsh: 人话报告页已更新（${findings.length} 条发现）`)
-    return (lastResult = { ok: true, path: htmlPath, at, bytes })
+    return (lastResult = { ok: true, path: htmlPath, key, bytes })
   }
 
   return { regenerate }
 }
 
+/** 内容指纹：sha1 足够（不是安全用途，是「变没变」的比对）。 */
+function fingerprint(markdown) {
+  return createHash('sha1').update(String(markdown ?? ''), 'utf8').digest('hex').slice(0, 16)
+}
+
+/** 读已有页面里的指纹；读不到/没有标记都算「对不上」。 */
+function readKey(io, path) {
+  try {
+    const text = io.readFileSync(path, 'utf8')
+    const match = typeof text === 'string' ? KEY_RE.exec(text) : null
+    return match ? match[1] : ''
+  } catch {
+    return ''
+  }
+}
+
+function sizeOf(io, path) {
+  try {
+    const stat = io.statSync(path)
+    const size = Number(stat?.size)
+    return Number.isFinite(size) && size > 0 ? size : 0
+  } catch {
+    return 0
+  }
+}
+
 /**
- * 在页头插一行新鲜度标记。
+ * 把多个文件「一起」替换：先全部写临时文件，再逐个 rename。
+ *
+ * 为什么不是直接 writeFileSync：写到一半抛错（磁盘满、进程被杀）时，
+ * 原文件已经被截断，用户点开就是半截页面——那正是本模块要消灭的病。
+ * 为什么 rename 顺序是「非链接目标 → 链接目标」：rename 本身也可能失败，
+ * 让 `index.html` 最后就位，可以保证侧栏给出的链接永远是一份完整页面。
+ *
+ * @param {any} io
+ * @param {Array<{path: string, content: string}>} entries
+ */
+function replaceBoth(io, entries) {
+  const stamp = `${process.pid}.${Date.now()}`
+  const temps = entries.map((entry, index) => ({ tmp: `${entry.path}.${stamp}.${index}.tmp`, path: entry.path }))
+  try {
+    entries.forEach((entry, index) => io.writeFileSync(temps[index].tmp, entry.content, 'utf8'))
+    for (const item of temps) io.renameSync(item.tmp, item.path)
+  } catch (error) {
+    // 半截临时文件也是垃圾，清掉；清不掉也不能让原始错误被吞。
+    for (const item of temps) {
+      try { io.unlinkSync(item.tmp) } catch { /* 可能压根没写出来 */ }
+    }
+    throw error
+  }
+}
+
+/**
+ * 在页头插一行「这份数据的由来」+ 一个指纹标记。
  *
  * 为什么插在 `<body>` 后而不是改 assemble 的模板：
  * 那个模板还可能被别的调用方用，改它等于替别人做决定。
- * 这里只做「补一行字」，不重排页面结构。
+ * 这里只做「补一行字 + 一个注释」，不重排页面结构。
+ *
+ * 为什么这里不写「生成于 <现在>」：那会让同一个输入每次产出不同字节，
+ * 幂等就没了。页面多新由文件 mtime 表达（`describePlainReport` 会据此判过期）。
  *
  * @param {string} html
- * @param {string} generatedAt ISO 时间
- * @param {string} scanTs 扫描时间（原样，是内核给的本地时间字符串）
+ * @param {{ key: string, scanTs?: string }} options
  * @returns {string}
  */
-function stampFreshness(html, generatedAt, scanTs) {
+function withFreshness(html, { key, scanTs } = { key: '' }) {
   const text = String(html ?? '')
-  const when = humanTime(generatedAt)
-  const scanned = scanTs ? humanTime(scanTs) : '时间未知'
+  const scanned = scanTs ? humanTime(scanTs) : ''
+  const when = scanned
+    ? `数据来自 <strong>${escapeHtml(scanned)}</strong> 那次检查`
+    : '数据时间未知'
   const bar = `<div id="freshness" style="margin:0 0 20px;padding:10px 16px;border-radius:10px;`
     + `background:#F1EFE8;border:1px solid #E4E2DA;font-size:13px;color:#5F5E5A;">`
-    + `这份报告生成于 <strong>${escapeHtml(when)}</strong>，数据来自 <strong>${escapeHtml(scanned)}</strong> 的那次检查。`
+    + `这份报告：${when}；数据一更新，这一页会重写。`
     + `如果你看到的时间和侧栏显示的对不上，说明它还没刷新。</div>`
+  const marker = `<!-- coderef-plain-report:${key} -->`
 
   // 插在 <body ...> 之后；找不到 body 就退回插在最前面（总比不标强）
   const bodyMatch = text.match(/<body[^>]*>/i)
   if (bodyMatch && typeof bodyMatch.index === 'number') {
     const cut = bodyMatch.index + bodyMatch[0].length
-    return `${text.slice(0, cut)}\n${bar}\n${text.slice(cut)}`
+    return `${text.slice(0, cut)}\n${marker}\n${bar}\n${text.slice(cut)}`
   }
-  return `${bar}\n${text}`
+  return `${marker}\n${bar}\n${text}`
 }
 
 /** ISO 或「YYYY-MM-DD HH:mm:ss」都转成中文可读，转不了就原样返回。 */
@@ -165,18 +245,53 @@ function escapeHtml(s) {
 }
 
 /**
- * 报告页是否存在。
+ * 报告页的现状：在不在、多新、是不是已经跟不上这轮数据。
  *
- * 侧栏原来无条件拼路径（`report-probe.js:188`），文件不在也照样给出去，
- * 用户点开是空白或者旧页。这里给一个真检查。
+ * 为什么需要「过期」而不只是「存在」：
+ * 文件在，但它可能是三天前生成的——侧栏把链接给出去时，用户会以为结论是新的。
+ * 判据（明确写死，避免各说各话）：页面 mtime 早于本轮审计产物的 mtime 超过 1 秒。
+ * 为什么是「比产物的 mtime」而不是「比 scan_ts」：scan_ts 是内核开始扫的时间，
+ * 产物落盘会晚于它；拿页面去比 scan_ts 会把刚生成的页面误判成过期。
+ * 为什么留 1 秒容差：正常顺序是「先读产物、再写页面」，两者 mtime 几乎同时，
+ * 文件系统时间戳精度不够时可能出现毫秒级倒挂。
+ *
+ * @param {string} projectRoot
+ * @param {{ dataMtimeMs?: number|null, fs?: any }} [options]
+ * @returns {{ exists: boolean, path: string, size: number, mtimeMs: number, stale: boolean, reason: string }}
+ */
+export function describePlainReport(projectRoot, { dataMtimeMs = null, fs } = {}) {
+  const io = fs && typeof fs === 'object' ? fs : nodeFs
+  const path = join(String(projectRoot ?? ''), PLAIN_REPORT_REL, 'index.html')
+  let stat
+  try {
+    stat = io.statSync(path)
+  } catch {
+    return { exists: false, path, size: 0, mtimeMs: 0, stale: false, reason: '报告还没生成' }
+  }
+  const size = Number(stat?.size)
+  // 0 字节＝写了但没写成，不能当成「有报告」
+  if (!Number.isFinite(size) || size <= 0) {
+    return { exists: false, path, size: 0, mtimeMs: 0, stale: false, reason: '报告还没生成' }
+  }
+  const mtimeMs = Number(stat?.mtimeMs)
+  const dataMs = Number(dataMtimeMs)
+  const stale = Number.isFinite(mtimeMs) && Number.isFinite(dataMs) && dataMs > 0
+    && mtimeMs + STALE_TOLERANCE_MS < dataMs
+  return {
+    exists: true,
+    path,
+    size,
+    mtimeMs: Number.isFinite(mtimeMs) ? mtimeMs : 0,
+    stale,
+    reason: stale ? '报告页比本轮数据旧，可能已过期' : '',
+  }
+}
+
+/**
+ * 报告页是否存在（兼容旧调用点）。
  * @param {string} projectRoot
  * @returns {boolean}
  */
 export function plainReportExists(projectRoot) {
-  try {
-    const path = join(String(projectRoot), PLAIN_REPORT_REL, 'index.html')
-    return existsSync(path) && statSync(path).size > 0
-  } catch {
-    return false
-  }
+  return describePlainReport(projectRoot).exists
 }

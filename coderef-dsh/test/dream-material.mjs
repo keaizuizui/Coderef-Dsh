@@ -169,6 +169,44 @@ checks.push({
   },
 })
 
+/**
+ * 只写不说：整段会话没有一句对话，文件却一直在变。
+ *
+ * 这是「梦十天没更新」最典型的一天：每写一次就刷新 lastExternalAt，
+ * 静默期永远不满足；而旧的兜底看的是 activeSince（只有 markActivity 才置位），
+ * 对这条路径恒为 0。于是两个出口同时失效，梦一次都不醒。
+ * 修法不是新规矩，而是让外部材料有自己的连续起点。
+ */
+checks.push({
+  label: '只写不说 + 连续动手：静默永不满足时，超过连续上限也必须醒',
+  fn: () => {
+    const { runner, clock } = makeRunner({ quietMs: 60, maxActiveMs: 100 })
+    for (let i = 0; i < 5; i += 1) {
+      clock.advance(30)
+      runner.markExternal('write')
+      // 前两次累计 30/60ms，都还没到连续上限，也不该打断
+      if (i < 2) assert.equal(runner.hasFreshMaterial(), false)
+    }
+    // 累计 150ms > maxActiveMs(100ms)：一直在写也要整理一次
+    assert.equal(runner.hasFreshMaterial(), true, '只写不说时，连续上限是唯一能叫醒梦的出口')
+  },
+})
+
+checkAsync('只写不说：自动整理过一次后清掉外部标记，不会同一批再烧一次', async () => {
+  const { runner, clock } = makeRunner({ quietMs: 60, maxActiveMs: 100 })
+  for (let i = 0; i < 5; i += 1) {
+    clock.advance(30)
+    runner.markExternal('write')
+  }
+  assert.equal(runner.hasFreshMaterial(), true)
+  assert.equal(await runner.maybeRun('background'), true)
+  assert.equal(runner.hasFreshMaterial(), false, '跑完必须清掉外部标记，否则每一拍都会再烧一次')
+  // 新一轮动手重新计时：刚写一下不该立刻又醒
+  runner.markExternal('write')
+  clock.advance(10)
+  assert.equal(runner.hasFreshMaterial(), false, '新的连续起点要重新等满上限')
+})
+
 for (const item of checks) {
   if (item.async) await item.fn()
   else item.fn()

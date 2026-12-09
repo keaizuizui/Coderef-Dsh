@@ -7,8 +7,11 @@
  * dream deniable, these tests fail before any guard is wired in.
  */
 import assert from 'node:assert/strict'
+import { readFileSync, readdirSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-import { assertDeniable, DENIABLE_ORIGINS } from '../src/guards/deniable.js'
+import { assertDeniable, DENIABLE_ORIGINS, DENIABLE_STATUS } from '../src/guards/deniable.js'
 
 let passed = 0
 const check = (label, fn) => {
@@ -102,6 +105,36 @@ console.log('\n# 可审查常量')
 check('DENIABLE_ORIGINS 只列出 intent 与 builtin', () => {
   assert.deepEqual([...DENIABLE_ORIGINS], ['intent', 'builtin'])
   assert.equal(DENIABLE_ORIGINS.includes('dream'), false)
+})
+
+/**
+ * 接线状态是可断言的，不是一句注释。
+ *
+ * 这条规则目前是「备而不用」：梦只产假设，架构上刻意不给它拦截权。
+ * 光在文件头写「没生效」会被下一个人当成过期文档，所以这里同时钉两件事：
+ *   - 常量说 wired:false；
+ *   - src 里除本文件外真的 0 处引用它。
+ * 哪天有人接线了，第二条先红，逼他回来把常量与理由一起改——不会出现
+ * 「代码接上了，文档还写着没接」的静默漂移。
+ */
+console.log('\n# 接线状态（有意未接）')
+check('没有任何 guard / 生产代码引用 deniable，且这是有意的', () => {
+  assert.equal(DENIABLE_STATUS.wired, false, '状态必须与真实接线情况一致')
+  assert.match(DENIABLE_STATUS.reason, /假设|有意/, '理由要能被人读懂，而不是空串')
+  const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+  const selfPath = join(projectRoot, 'src', 'guards', 'deniable.js')
+  const importRe = /from\s+['"][^'"]*deniable(?:\.js)?['"]|require\(\s*['"][^'"]*deniable(?:\.js)?['"]\s*\)/
+  const hits = []
+  for (const entry of readdirSync(join(projectRoot, 'src'), { recursive: true })) {
+    const path = join(projectRoot, 'src', String(entry))
+    if (!path.endsWith('.js') || path === selfPath) continue
+    if (importRe.test(readFileSync(path, 'utf8'))) hits.push(String(entry))
+  }
+  assert.deepEqual(
+    hits,
+    [],
+    `有代码引用了 deniable：${hits.join('、')}。若这是真的接线，请把 DENIABLE_STATUS.wired 改为 true 并更新本断言；若只是误引，请撤掉引用。`,
+  )
 })
 
 console.log(`\n${passed} passed`)

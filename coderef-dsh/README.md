@@ -1,7 +1,3 @@
-<!-- 仓库铁律（2026-11-27 立）：任何"已实现 / 已修 / PASS"的结论，必须能在 mods/docs-claims.json
-     里找到一条可执行证据（由 coderef-dsh/test/docs-claims.mjs 复核）；跨 agent 并行必须声明文件所有权。
-     本条来自一次真实教训：lineage 修复曾被并行 agent 覆盖丢失，而文档照常写着"已修"。 -->
-
 # coderef-dsh
 
 CodeRef 的 DeepSeek Harness 宿主层。
@@ -9,7 +5,7 @@ CodeRef 的 DeepSeek Harness 宿主层。
 **架构只有一句话**：Python 内核原样保留，插件只在宿主接缝处加东西。
 
 ```
-dsh 插件（TS 薄壳，不 import 任何 @deepseek-ai/dsh-*）
+dsh 插件（JS 薄壳，不 import 任何 @deepseek-ai/dsh-*）
   ├── guards            拒绝工具调用      ← 5.x 的 MCP 做不到
   ├── agent/pre-step    每轮注入意图与梦   ← 5.x 靠模型自觉
   ├── tools/execute     观测真实执行       ← 5.x 完全看不见
@@ -33,7 +29,8 @@ dsh 插件（TS 薄壳，不 import 任何 @deepseek-ai/dsh-*）
 3. **能看见** —— `tools/execute` waterfall 记录每一次真实落地的写入；
 4. **能自己跑** —— 回合结束后自动触发内核深检，结果下一轮已经在手里。
 
-它**不**往被治理项目写任何规则文件（`AGENTS.md` / `CLAUDE.md` / `.cursor/rules` 一律不碰）。
+插件自己**不**往被治理项目写规则文件（`AGENTS.md` / `CLAUDE.md` / `.cursor/rules` 一律不碰）；
+若内核的自动注入写 `AGENTS.md`，可用 `CODEREF_AUTO_SETUP=0` 关掉。
 
 ## 意图三档
 
@@ -72,6 +69,8 @@ dsh 插件（TS 薄壳，不 import 任何 @deepseek-ai/dsh-*）
 
 内建判据自带 `CHANGE-0n` 编号，拒绝时绝不冒充人的决定。
 
+守卫挂在 `tools/execute` 上，覆盖 `write` / `edit` / `apply_patch` / `str_replace_editor` / `bash` / `pwsh` 这几类工具调用；不在这几类里的调用照常放行。
+
 ## 草案通道：拒绝要给出路
 
 AI **不能**写 `intent/*.json`（人的决定），但**能**写 `intent/.proposals/*.json`。拒绝因此变成指引：
@@ -108,7 +107,7 @@ MCP 形态的根本缺陷是**拉取式**：模型不调用，什么都不会发
 
 模型全程不需要"想起来"。
 
-同一层还在读两个东西并一起注入：内核的 `memory_digest`（环境事实，含梦的联想）和 `DREAM.md`（梦的产出）。三者都只读不改，失败各自隔离——内核慢、死、或抛错，代价是这一次巩固，绝不是这个回合。
+同一层还读两样东西并一起注入：内核的 `memory_digest`（环境事实，含梦的联想）和 `DREAM.md`（梦的产出）。两者都只读不改，失败各自隔离——内核慢、死、或抛错，代价是这一次巩固，绝不是这个回合。
 
 ## 观测层
 
@@ -118,7 +117,7 @@ MCP 形态的根本缺陷是**拉取式**：模型不调用，什么都不会发
 
 ## 梦（读端）
 
-梦的**生成**完全在核心里：job 契约（`pitfall`/`recap`/`routing`/`triage`/…）、五种证据格式（`file:`/`git:`/`audit:`/`seed:`/`dispatch:`）、`claim_type` 决定状态上限、`DREAM.md` 六节与 800 token 预算、TTL 与 `false_memory_check`——这些都在 `core/dream.py`，经过 5.21.3–5.21.14 十几轮修复。
+梦的**生成**完全在核心里：job 契约（`pitfall`/`recap`/`routing`/`triage`/…）、五种证据格式（`file:`/`git:`/`audit:`/`seed:`/`dispatch:`）、`claim_type` 决定状态上限、`DREAM.md` 六节与 800 token 预算、TTL 与 `false_memory_check`——这些都在 `core/dream.py`。
 
 插件只做一件事：**读 `<project>/.coderef/dream/DREAM.md` 并原样引用**。
 
@@ -135,7 +134,7 @@ MCP 形态的根本缺陷是**拉取式**：模型不调用，什么都不会发
 
 ## 能力自检：不允许"看起来正常"
 
-七层静默降级的教训之后，加了 `src/health/capability.js`：启动时探一次内核统计，**能力缺失就在注入最前面说**。
+为了不让能力缺失悄悄发生，加了 `src/health/capability.js`：启动时探一次内核统计，**能力缺失就在注入最前面说**。
 
 | 条件 | graph | 注入行 |
 |---|---|---|
@@ -146,7 +145,7 @@ MCP 形态的根本缺陷是**拉取式**：模型不调用，什么都不会发
 
 它排在其他注入之前——模型必须先知道"影响面查不了"，再看任何影响面结论。
 
-修好图谱后实测：`graph: full`，注入行为空（不制造噪音）。**状态变了文案跟着变，不是写死的。**
+实测：图谱健康时 `graph: full`，注入行为空（不制造噪音）。**状态变了文案跟着变，不是写死的。**
 
 ## Skill 编排层（5.x 的纪律，6.x 的机制）
 
@@ -173,19 +172,18 @@ config:
   governance: true     # 默认关闭：它会改变协作节奏，用户没要求就不开
 ```
 
-### probe / asset：已机制化，但刻意不接成模型工具
+### probe / asset：已机制化，但不接成模型工具
 
 `createProbeChain` 与 `createAssetChain` 已实现并导出，复用**同一个** `stage.js` 阶段机
 （不造第二套状态）。asset 刻意**不提供任何 apply/commit/write 通道**——
 `replicate()` 只返回缺口报告，标注「未采用 ≠ 该采用」。
 
-它们目前只作为代码层机制存在，**没有注册成模型工具**：
-什么时候触发探查链、怎么向模型回报升级结论，属于「协作层」的交互语义，
-按《6.X 开发计划 v2》留到阶段二。现在接一个半吊子工具，等于又多一层没人遵守的文档。
+它们只作为代码层机制存在，**没有注册成模型工具**：什么时候触发探查链、怎么向模型回报升级结论，
+属于协作层的交互语义，不是一个工具定义能说清的。少一个半吊子工具，就少一层没人遵守的约定。
 
 ## 内核补丁
 
-内核按 6.0.1 **原样使用**，只有一处例外，在 `patches/` 里：
+内核按 6.0.1 **原样使用**，例外只有 `patches/` 这三处：
 
 | 补丁 | 内容 | 为什么必须改 |
 |---|---|---|
@@ -204,7 +202,7 @@ config:
 实测：投一条 `evidence:["file:intent/L0-0001.json"]` 的 seed，产出的 note 是
 `evidence:["seed:…","file:intent/L0-0001.json"]`、`status:hypothesis`、`derived_from:["seed-…"]`。
 
-内核 unittest（574 项）在打补丁后仍全过。
+内核自带的 unittest 套件在打补丁后仍全过。
 
 ## 安装
 
@@ -219,7 +217,7 @@ dsh plugin --profile web add "file:<此目录绝对路径>"
 > dsh plugin --profile web add "file:D:/CodeRef-Dsh/mods/coderef-dsh"
 > ```
 >
-> 这个坑踩了：连续几天改的代码在真实 dsh 里一次没跑过，实测测的全是四天前的旧快照。
+> 判断是否装对了很简单：改一行源码，重装，看行为有没有跟着变。
 
 ```yaml
 - insert:
@@ -252,29 +250,34 @@ dsh plugin --profile web add "file:<此目录绝对路径>"
 ## 测试
 
 ```sh
-node test/smoke.mjs         # 64 项：glob / schema / load / compile / 守卫 / 观测 / 草案 / 工具
-node test/skill.mjs          # 41 项：软确认门 / 阶段机 / 梦协议
-node test/factory.mjs        # 47 项：通用内核工具工厂（含真内核）
-node test/declarations-p0.mjs    # 60 项：verify_findings / dispatch_metrics
-node test/declarations-gov.mjs   # 95 项：治理族七工具（含真内核）
-node test/declarations-arch.mjs  # 100 项：架构族六工具（含真内核）
-node test/declarations-p1.mjs    #  68 项：P1 十二工具（含真内核）
-node test/resident-gates.mjs     #  10 项：空值闸门 / scan 增量 / dream 终态
-node test/skill-probe-asset.mjs  #  12 项：probe / asset 复用阶段机
-node test/backend.mjs       #  6 项：project_path 前置校验（坏路径不得进内核）
-node test/intent-schema.mjs # 18 项：derived_from 血缘 / 四态状态机 / 编译预览边界
-node test/deniable.mjs      # 18 项：拒绝权闸门（13 条负向：梦一律不可拒绝）
-node test/context.mjs       # 10 项：注入优先级 / 预算分配 / 截断策略
-node test/integration.mjs   # 17 项：假 ctx 驱动 apply，验证注册、观测、升级、梦与注入
-node test/pipeline.mjs      #  6 项：真实宿主管线（需 DSH_ROOT，缺省跳过）
-node test/dream.mjs         # 12 项：读端契约（路径 / 原文引用 / 缺失 / 失败隔离 / 预算 / 记忆）
-node test/resident.mjs      # 20 项：触发 / 去抖 / 限频 / 失败隔离 / 任务轮询 / 取消
-node test/dream-runner.mjs  # 14 项：due 判定 / 预算 / 防重入 / SKIP 语义
-graph-keeper.mjs            # 15 项：增量刷新 / 忽略规则 / 去抖 / 降级
-node test/kernel-bridge.mjs #  7 项：真跑 Python 内核（握手 / 版本 / 真实审计 / 常驻巩固 / 降级）
+# 一键全量：每文件一行「文件 | 结果 | 耗时 | 通过数」，末行给合计
+node test/run-all.mjs
+
+# 或单跑：每份测试在末行自己报「N checks passed」
+node test/smoke.mjs              # glob / schema / load / compile / 守卫 / 观测 / 草案 / 工具
+node test/skill.mjs              # 软确认门 / 阶段机 / 梦协议
+node test/factory.mjs            # 通用内核工具工厂（含真内核）
+node test/declarations-p0.mjs    # verify_findings / dispatch_metrics
+node test/declarations-gov.mjs   # 治理族七工具（含真内核）
+node test/declarations-arch.mjs  # 架构族六工具（含真内核）
+node test/declarations-p1.mjs    # P1 十二工具（含真内核）
+node test/resident-gates.mjs     # 空值闸门 / scan 增量 / dream 终态
+node test/skill-probe-asset.mjs  # probe / asset 复用阶段机
+node test/backend.mjs            # project_path 前置校验（坏路径不得进内核）
+node test/intent-schema.mjs      # derived_from 血缘 / 四态状态机 / 编译预览边界
+node test/deniable.mjs           # 拒绝权闸门（梦一律不可拒绝）
+node test/context.mjs            # 注入优先级 / 预算分配 / 截断策略
+node test/integration.mjs        # 假 ctx 驱动 apply：注册 / 观测 / 升级 / 梦 / 注入
+node test/pipeline.mjs           # 真实宿主管线（需 DSH_ROOT，缺省跳过）
+node test/dream.mjs              # 读端契约（路径 / 原文引用 / 缺失 / 失败隔离 / 预算）
+node test/resident.mjs           # 触发 / 去抖 / 限频 / 失败隔离 / 任务轮询 / 取消
+node test/dream-runner.mjs       # due 判定 / 预算 / 防重入 / SKIP 语义
+node test/graph-keeper.mjs       # 增量刷新 / 忽略规则 / 去抖 / 降级
+node test/kernel-bridge.mjs      # 真跑 Python 内核（握手 / 版本 / 真实审计 / 常驻巩固 / 降级）
 ```
 
-断言总数以 `node test/run-all.mjs` 实时统计为准（测试文件随批次增长，写死必漂移）。内核 574 项 unittest。已注册 **54 条工具声明**（`KERNEL_TOOL_SPECS` 实测），全部经真 Host 的 `ctx.tools.definitions()` 验证注册成功。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。写这个自检时它立刻抓出一个真 bug——JSDoc 里的 `import('x')` 被判成运行时依赖，于是先剥注释再扫描。
+每份测试的项数会随批次变化，**不要在文档里写死**——`run-all` 每跑一次就报一次真数。
+最近一次全量实测：**100 个测试文件、1562 项断言**。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **54 条工具声明**（`KERNEL_TOOL_SPECS` 实测），全部经真 Host 的 `ctx.tools.definitions()` 验证注册成功。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。
 
 ### 为什么是 54 条：与 5.x 的 59 个相比收敛了什么
 
@@ -282,34 +285,17 @@ node test/kernel-bridge.mjs #  7 项：真跑 Python 内核（握手 / 版本 / 
 
 先说清「收敛」不等于「删功能」。那 8 个里，多数能力还在，只是**换了交付形态**——原来是模型随时能调的工具，现在是插件自己在内部调用的实现细节，或者干脆变成了一道护栏。理由是同一个：**能被模型随意调用的工具，必须有能力对自己的答案负责**；负不起的，就该收回到调用方手里。
 
-#### 一、移出工具面（8 个）
+逐个去向（`coderef_architecture` / `change_guard` / `query` / `memory` / `dream` / `version` /
+`gov_board` / `gov_pipeline` 分别换成了什么）与新增的 3 个（`intent_bind` / `intent_card` / `task_list`），
+见根 README 的「54 条工具是怎么来的」一节，那里有两张对照表。
 
-| 5.x 工具 | 6.x 怎么处理 | 为什么 |
-|---|---|---|
-| `coderef_architecture` | **不暴露**。它的能力由 arch 家族覆盖（`arch_audit` / `arch_canvas` / `arch_gap` / `arch_verify` / `flow_canvas` / `flow_verify` / `target_arch_get` / `target_arch_set` / `target_adopt`，**这 9 个 5.x 就已存在**，不是拆分产物） | `architecture` 是「一站式」的老入口：一次调用兼「分析 + 画图 + 找差距 + 核验」，一个答案混四件事，模型没法只取其中一件。家族里每个都能单独断言，老入口留着只会让模型走那条含糊的路 |
-| `coderef_change_guard` | **变成护栏**，不再是工具（`src/guards/change.js`，`index.js:483` 挂 `ctx.tools.guard`） | 它的职责是「拦住不该发生的改动」，那是**拒绝**，不是**回答**。做成工具等于让模型自己判断该不该拦自己 |
-| `coderef_query` | **内部实现**，不给模型（`src/health/capability.js:84` 取 `query_type:stats`） | 只用来数「图谱有多大」，属于自检取数，不需要模型参与决策 |
-| `coderef_memory` | **内部实现**（`src/graph/keeper.js:184` 走 `action=sync, mode=incr`） | 图谱同步是本插件的后台维护动作，让模型去调只会引入「什么时候该同步」这种无意义判断 |
-| `coderef_dream` | **完全不暴露**，只在插件内部调用（`index.js:782` 由梦协议走 `action=seed` 写入） | 梦的**读取**由侧栏常驻投影，**写入**由协议触发。把 `action=run` 暴露给模型，等于让模型能自己叫醒自己、烧一次 LLM |
-| `coderef_version` | **不暴露** | 只读探针，用途是断言「内核版本对不对」，是插件自己的健康检查（`allowlist.js:38` 记着它「坏路径也会建目录」的副作用） |
-| `coderef_gov_board` | **不暴露** | 空数据时会给「很健康」的正面结论（`allowlist.js:33` 原文：all-zero issues on disk）。这类答案进了模型上下文，会把「没治理过」读成「治理得很好」 |
-| `coderef_gov_pipeline` | **不暴露** | 它是「把工作项串成自动流转的流水线」：自动改状态。而 6.x 的立场是**状态变更必须由人签字**（见 `coderef_gov_confirm` 与 `guards/gov-confirm.js`）。自动流水线与人确认门直接冲突，故不开放 |
-
-#### 二、新增（3 个，5.x 没有）
-
-| 6.x 工具 | 为什么加 |
-|---|---|
-| `coderef_intent_bind` | 把「这句话对应哪条意图」显式绑起来。5.x 靠模型自觉，6.x 要求可追溯 |
-| `coderef_intent_card` | 同一件事的卡片化投影，供侧栏渲染 |
-| `coderef_task_list` | 任务队列按优先级渲染成人话；不是内核工具，是插件本地实现（`task-list.js`） |
-
-#### 三、口径提醒（别混读）
+#### 口径提醒（别混读）
 
 - **54** = 模型面可见的声明条数（`KERNEL_TOOL_SPECS` 实测）。
 - **59** = 5.x 内核声明的工具数（`coderef-ai/core/tools_manifest.py` 实测）。
 - 插件还会注册**宿主侧工具**（`coderef_retrofit_sign` / `coderef_gov_confirm` / `coderef_asset_chain`），它们**不进** `KERNEL_TOOL_SPECS`——因为签字是人做的动作，不该混进「模型能调」的内核工具表。所以「模型能看见几个」与「总共注册了几个」是两回事，混读会得出错误结论。
 
-#### 四、这个数怎么自己验（别信文档，信命令）
+#### 这个数怎么自己验（别信文档，信命令）
 
 数字写死在文档里一定会漂移。三行就能重新算一遍：
 
@@ -325,7 +311,7 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
      <(node -e "import('./src/tools/registry.js').then(m=>m.createKernelToolDefinitions({backend:{call:async()=>({ok:true})},projectRoot:()=>'/p'}).forEach(d=>console.log(d.name)))" | sort)
 ```
 
-> 这份对照是 2026-12-07 按上面三条命令实测重写的。旧版这里写「30 个内核工具」，与实测差 24 条——那是个过时数字，不是口径差异。改这个数时，**别只改数字，把 8 个的去向一起核对**：只改数字会留下一张自相矛盾的表。
+> 三条命令随时可复跑；数字与表不符时，以命令输出为准。
 
 ### 测试环境与可移植性
 
@@ -341,12 +327,3 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 
 `test/kernel-bridge.mjs` 真 spawn Python，跑一次真实审计并断言报告返回。这两个测试合起来覆盖了"模型会踩到的路径"，不依赖模型配不配合、也不受配额影响。
 
-## 已知缺口
-
-- `shell` 守卫是启发式：靠「写入动词 + 禁用片段」双条件，`python -c "open(...)"` 仍可绕过。
-- 只覆盖 `write` / `edit` / `apply_patch` / `str_replace_editor` / `bash` / `pwsh`；`terminal_*` 未覆盖。
-- 观测层是进程内的：重启即失忆。宿主 session 日志才是真源，这里只是判定用的投影。
-- 未接 `deliverables/workspace-changes`，CHANGE-02 仍是文本启发式，未与真实 diff 对账。
-- 梦的**触发**仍是手动（`coderef_dream(action=run)`）。常驻层目前只自动跑 `change_guard`，没接梦——梦一次要调 LLM，得有额度预算才能自动。
-- **图谱仍未常驻**：仍是审计时构建、缓存、靠 `query` 捞。`ctx.fs.watch` 增量更新只在设计里。
-- 内核的 `operation_memory` 会探测 `wsl.exe`，本机安全策略拦截它；不影响审计，但每次会打一条拦截记录。

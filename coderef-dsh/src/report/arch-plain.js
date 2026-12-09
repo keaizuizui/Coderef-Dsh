@@ -193,7 +193,7 @@ function oneLineConclusion(health, noise = null) {
  * @param {Record<string, unknown>} health
  * @returns {string}
  */
-function overview(health) {
+function overview(health, noise = null) {
   const kg = isObject(health.kg_stats) ? health.kg_stats : {}
   const nodes = toFinite(kg.node_count)
   const edges = toFinite(kg.edge_count)
@@ -222,6 +222,14 @@ function overview(health) {
       parts.push(`在这套结构上，这次一共查出 ${total} 个问题：高危 ${hi} 个、中危 ${mid} 个、低危 ${lo} 个。`)
     } else {
       parts.push(`在这套结构上，这次一共查出 ${total} 个问题。`)
+    }
+    // 这三档是内核的原始分级，含逐条核实过的误报。不说清楚的话，
+    // 「高危 4 个」会和下面「需要你拍板的 0 条」正面打架。
+    if (noise !== null && Number.isFinite(noise.filtered) && noise.filtered > 0) {
+      const rest = Number.isFinite(noise.verifiedHigh)
+        ? `真正要处理的高危是 ${noise.verifiedHigh} 条。`
+        : '真正要处理的条数见技术汇报。'
+      parts.push(`注意：上面是原始计数，其中 ${noise.filtered} 条逐条核实后是误报或建议项，${rest}`)
     }
   }
 
@@ -256,22 +264,31 @@ function describe(item) {
 }
 
 /**
- * 需要用户拍板的方面：证据不足、没检查、得分低。
- * @param {{key: string, name: string, state: string, score: number, dim: Record<string, unknown>|null}} item
+ * 「这次没检查」的方面：只说明事实，不给用户派决定。
+ *
+ * 「现在是否补做这项检查」不是用户要拍板的事，那是系统自己没做——
+ * 写成「你要决定」会让用户以为自己欠了一堆决策，而实际上他手上什么都没有。
+ * @param {{key: string, name: string, state: string, dim: Record<string, unknown>|null}} item
  * @returns {string}
  */
-function decideText(item) {
+function gapText(item) {
   if (item.state === 'missing') {
-    return `「${item.name}」这次没检查——你要决定：现在是否补做这项检查。`
+    return `「${item.name}」这次没检查，所以对它没有任何结论。`
   }
-  if (item.state === 'unknown') {
-    const reason = humanizeReason(item.dim && item.dim.reason)
-    const why = reason || '缺少这项检查需要的信息'
-    return `「${item.name}」证据不足——因为${why}，所以系统无法判断这块到底好不好。`
-      + '你要决定：是否补上这部分信息或检查。'
-  }
-  return `「${item.name}」只有 ${item.score} 分，偏低。`
-    + '你要决定：是这次集中修它，还是先处理其他更急的问题。'
+  const reason = humanizeReason(item.dim && item.dim.reason)
+  return reason
+    ? `「${item.name}」这次没检查出结论（${reason}）。`
+    : `「${item.name}」这次没拿到检查结果，所以对它没有任何结论。`
+}
+
+/**
+ * 分数偏低：这是有结论的（不是盲区），但也不构成「要你拍板」。
+ * 建议措辞代替决策措辞，避免和「需要你拍板」的条数搅在一起。
+ * @param {{name: string, score: number}} item
+ * @returns {string}
+ */
+function lowScoreText(item) {
+  return `「${item.name}」只有 ${item.score} 分，偏低，建议这次集中修它，别再往后拖。`
 }
 
 /**
@@ -349,7 +366,7 @@ export function renderArchReport(health, dimensions = [], meta = {}) {
   lines.push(oneLineConclusion(safeHealth, noiseParam), '')
 
   lines.push('## 你的项目现在长什么样', '')
-  lines.push(overview(safeHealth), '')
+  lines.push(overview(safeHealth, noiseParam), '')
 
   lines.push('## 五个方面分别怎么样', '')
   lines.push('| 方面 | 状态 | 这意味着什么 |')
@@ -359,16 +376,42 @@ export function renderArchReport(health, dimensions = [], meta = {}) {
   }
   lines.push('')
 
-  lines.push('## 需要你拍板的', '')
-  const decisions = dims.filter(
-    (item) => item.state === 'unknown' || item.state === 'missing' || item.state === 'poor',
-  )
-  if (decisions.length === 0) {
-    lines.push('这次没有需要你拍板的事——五个方面都没有明显的低分或信息缺口。')
+  // 「需要你拍板的」只能有同一个判据：技术汇报逐条核实后剩下的真问题。
+  // 那个数由 assemble 用 classifyFindings 的 mustDecide 算出来，经 meta.noise.verifiedHigh
+  // 传进来（mustDecide 的定义就是 high/critical/blocker，两者恒等）。
+  // 以前这里自己另立一套（没检查 + 证据不足 + 低分），于是同一份报告里
+  // 架构说「需要你拍板 5 条」（其实全是没检查的方面），技术说「0 条」。
+  const verifiedHigh = noiseParam !== null && Number.isFinite(noiseParam.verifiedHigh)
+    ? Math.trunc(noiseParam.verifiedHigh)
+    : null
+  lines.push(verifiedHigh === null ? '## 需要你拍板的' : `## 需要你拍板的（${verifiedHigh} 条）`, '')
+  if (verifiedHigh === null) {
+    lines.push('这次没有拿到逐条核实的结论，有几件要你拍板以下方「技术汇报」的说法为准。')
+  } else if (verifiedHigh === 0) {
+    lines.push('这次没有需要你拍板的事——逐条核实后没有剩下的真问题。')
   } else {
-    for (const item of decisions) lines.push(`- ${decideText(item)}`)
+    lines.push(`有 ${verifiedHigh} 件要你拿主意，逐条写在下面的「技术汇报」里，那儿写清了每件该怎么办。`)
   }
   lines.push('')
+
+  // 没检查 ≠ 没问题，也 ≠ 要你拍板：如实说「没有结论」就够了。
+  const gaps = dims.filter((item) => item.state === 'missing' || item.state === 'unknown')
+  lines.push(`## 这次没检查的方面（${gaps.length} 个）`, '')
+  if (gaps.length === 0) {
+    lines.push('五个方面这次都拿到了结果，没有盲区。')
+  } else {
+    lines.push('下面这些方面这次没拿到结果，所以没有结论——既不能说「好」，也不能说「差」：')
+    for (const item of gaps) lines.push(`- ${gapText(item)}`)
+  }
+  lines.push('')
+
+  // 低分是有结论的方面，单独说建议；它不计入上面的拍板条数，否则两份汇报又对不上。
+  const lowScored = dims.filter((item) => item.state === 'poor')
+  if (lowScored.length > 0) {
+    lines.push('## 分数偏低、值得先动手的方面', '')
+    for (const item of lowScored) lines.push(`- ${lowScoreText(item)}`)
+    lines.push('')
+  }
 
   lines.push('## 如果只做一件事', '')
   lines.push(oneThing(safeHealth, dims, isObject(safeMeta.noise) ? safeMeta.noise : null), '')

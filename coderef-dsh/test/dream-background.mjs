@@ -9,6 +9,9 @@
  *   - 失败只记日志（内核/LLM 挂了都算没做成一次梦）。
  */
 import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { createDreamRunner } from '../src/resident/dream.js'
 
@@ -136,6 +139,55 @@ await check('后台到点且内核说 due 时会完整跑一次梦', async () =>
   assert.match(runner.summary(), /补梦完成/, 'the run must be summarised for the next turn')
   const run = backend.calls.find(c => c.args.action === 'run')
   assert.equal(run.args.background, false, 'the background trigger still runs the dream synchronously')
+})
+
+await check('自动醒留下可核对的记录：trigger=background，summary 标明自动', async () => {
+  const records = []
+  const backend = fakeKernel({ status: DUE_TRUE })
+  const runner = runnerFor(backend, {
+    background: true,
+    backgroundIntervalMs: 15,
+    backgroundWarmupMs: 5,
+    minIntervalMs: 0,
+    maxRuns: 3,
+    recordRun: record => records.push(record),
+  })
+  runner.startBackground()
+  runner.markExternal('write')
+  assert.equal(await waitFor(() => backend.runs() === 1), true)
+  runner.dispose()
+  assert.equal(records.length, 1, '一次醒只留一条记录')
+  assert.equal(records[0].trigger, 'background', '内核记录分不出自动/人叫，这条必须写明 background')
+  assert.equal(records[0].status, 'ok')
+  assert.match(runner.summary(), /^\[梦·自动\]/, '注入里要一眼看出这是自己醒的')
+})
+
+await check('默认记录落在项目内 .coderef/dsh/dream-runs.jsonl', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'coderef-dream-record-'))
+  try {
+    const backend = fakeKernel({ status: DUE_TRUE })
+    const runner = createDreamRunner({
+      backend,
+      projectRoot: dir,
+      log: quiet,
+      options: { minIntervalMs: 0, maxRuns: 1 },
+    })
+    assert.equal(await runner.maybeRun('background'), true)
+    const line = JSON.parse(readFileSync(join(dir, '.coderef', 'dsh', 'dream-runs.jsonl'), 'utf8').trim())
+    assert.equal(line.trigger, 'background')
+    assert.equal(line.status, 'ok')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await check('人叫醒的梦不会被记成自动', async () => {
+  const records = []
+  const backend = fakeKernel({ status: DUE_TRUE })
+  const runner = runnerFor(backend, { minIntervalMs: 0, recordRun: record => records.push(record) })
+  assert.equal(await runner.maybeRun('manual'), true)
+  assert.equal(records[0].trigger, 'manual')
+  assert.match(runner.summary(), /^\[梦\] /)
 })
 
 await check('后台按间隔反复检查，但受 minIntervalMs 约束不重复跑', async () => {

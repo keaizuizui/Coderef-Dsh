@@ -21,7 +21,21 @@
  * timer that asks `due()` on its own clock. It is off by default and needs
  * `background:true`: a timer that spends the user's LLM credit at 3 a.m. must
  * be opted into, never inherited from a default.
+ *
+ * 12-08 补的两个窟窿（都是「有代码但没生效」）：
+ *   1. 外部材料原来只有「静默够久」一条路。埋头写代码时每写一次就刷新
+ *      `lastExternalAt`，静默永远不满足；而兜底用的 `activeSince` 只在
+ *      `markActivity`（有人说话）时置位，于是「只写不说」等于一次都不醒。
+ *      现在外部材料有自己的连续起点 `externalSince`，超过 `maxActiveMs`
+ *      强制整理一次——与对话那条路径同一条规矩，不是新规矩。
+ *   2. 内核的 MCP 处理函数把 trigger 写死成 "manual"（coderef-ai/core/
+ *      handlers_misc.py 的 `_dream`），所以无论谁触发，内核运行记录都写着
+ *      manual。宿主侧因此自己留一份记录：`.coderef/dsh/dream-runs.jsonl`，
+ *      外加 summary 的 `[梦·自动]` 前缀，让「自动醒的」可被核对。
  */
+
+import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
 /** Below this gap between runs, another dream would mostly repeat the last one. */
 const DEFAULT_MIN_INTERVAL_MS = 2 * 3600_000
@@ -59,6 +73,8 @@ const DEFAULT_MAX_ACTIVE_MS = 4 * 3600_000
  * @property {boolean} [background] opt in to the timer that wakes the dream with no conversation
  * @property {number} [backgroundIntervalMs] how often the background path asks `due()`
  * @property {number} [backgroundWarmupMs] delay before the first background check
+ * @property {(record: object) => void | null} [recordRun] 每醒一次写一条记录；
+ *   默认写 `<projectRoot>/.coderef/dsh/dream-runs.jsonl`，传 null 可关掉
  */
 
 /**
@@ -99,6 +115,9 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
     // 时钟可注入：拿真实 setTimeout 卡毫秒阈值在负载下必然 flaky，
     // 测试用假时钟才能把「静默期」「连续活动上限」这两条边界测准。
     now = () => Date.now(),
+    // 记录入口可注入：单测用回调断言「自动醒留下了 trigger=background 的痕迹」，
+    // 不去碰真实磁盘；生产默认写项目内的 jsonl（见 defaultRecordRun）。
+    recordRun,
   } = options ?? {}
 
   let runs = 0
@@ -131,11 +150,45 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
    */
   let externalMaterial = false
   let lastExternalAt = 0
+  /**
+   * 连续动手的起点：第一次 markExternal 时记下，整段连续动手不再改。
+   *
+   * 为什么不能复用 `activeSince`：它只在有人说话时置位，而这里要回答的正是
+   * 「没人说话、但一直有文件在变」——那段活动的起点只能由外部材料自己记。
+   */
+  let externalSince = 0
 
   /** Sibling modules pass a getter; a plain string is accepted for direct use. */
   function root() {
     return typeof projectRoot === 'function' ? projectRoot() : projectRoot
   }
+
+  /**
+   * 默认的宿主侧记录：`<projectRoot>/.coderef/dsh/dream-runs.jsonl`，一行一次。
+   *
+   * 为什么必须由宿主自己记：内核的 `_dream` 处理函数把 trigger 写死成
+   * "manual"，改它要动 coderef-ai（不在本模块的修改范围），所以内核那边的
+   * 运行记录永远分不出「自动醒」和「人叫醒」。这条 jsonl 是宿主能提供的、
+   * 可核对的那一份：trigger 字段如实写 background。
+   *
+   * 三条克制：项目根不存在（单测的 '/proj'）就什么也不写；写失败只留 debug，
+   * 记录丢一次远好过让一次梦因为 IO 失败而报错。
+   * @param {object} record
+   */
+  function defaultRecordRun(record) {
+    const dir = root()
+    if (typeof dir !== 'string' || dir.length === 0 || !existsSync(dir)) return
+    const file = join(dir, '.coderef', 'dsh', 'dream-runs.jsonl')
+    try {
+      mkdirSync(dirname(file), { recursive: true })
+      appendFileSync(file, `${JSON.stringify(record)}\n`, 'utf8')
+    } catch (error) {
+      log?.debug?.(`coderef-dsh: dream 运行记录写不进去：${String(error?.message ?? error)}`)
+    }
+  }
+
+  /** `recordRun: null` 表示显式关掉；undefined 用默认落盘。 */
+  const record = recordRun === undefined ? defaultRecordRun : recordRun
 
   /**
    * The client already parses JSON text blocks, but a future kernel may return a
@@ -192,12 +245,23 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
 
     // Reserved synchronously, before `due()` awaits, or concurrent callers pass
     // the check together and two LLM jobs start.
+    // 自动醒要一眼看得出来：注入里的这一行会跟着 summary 进入下一轮。
+    const tag = trigger === 'background' ? '[梦·自动]' : '[梦]'
+    /** 一次醒只留一条记录：成功、SKIP、失败都算「醒过」，只是结果不同。 */
+    const note = (status, extra = {}) => record?.({
+      ts: new Date(now()).toISOString(),
+      trigger,
+      job,
+      status,
+      ...extra,
+    })
     inFlight = true
     try {
       if (!(await due())) return false
 
       lastAt = now()
       runs += 1
+
       // `background:false` is deliberate: the kernel defaults `action=run` to a
       // task id, and a background task would outlive the deadline we enforce here.
       const body = parse(
@@ -211,7 +275,8 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
       if (body === null || typeof body !== 'object') {
         lastStatus = 'error'
         lastError = '内核返回了非结构化结果'
-        lastSummary = `[梦] 补梦失败：${lastError}`
+        lastSummary = `${tag} 补梦失败：${lastError}`
+        note('error', { error: lastError })
         return false
       }
 
@@ -223,12 +288,14 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
         const verified = count(notes.verified)
         const rejected = count(notes.rejected)
         lastError = ''
-        lastSummary = `[梦] 补梦完成：新增 ${added} 条（已验证 ${verified}，拒绝 ${rejected}）`
+        lastSummary = `${tag} 补梦完成：新增 ${added} 条（已验证 ${verified}，拒绝 ${rejected}）`
         log?.info?.(`coderef-dsh: dream ran (${trigger}) — ${lastSummary}`)
+        note('ok', { added, verified, rejected })
         // 材料已整理：清掉 dirty，免得下一拍把同一批再整理一遍（重复烧钱）。
         dirty = false
         // 外部材料也一起清：这一轮已经把当时那批东西整理进去了。
         externalMaterial = false
+        externalSince = 0
         activeSince = 0
         return true
       }
@@ -237,20 +304,23 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
         // SKIP is an honest fact ("no LLM key"), not a failure. Recording it as
         // an error would make a correctly-configured-off kernel look broken.
         lastError = ''
-        lastSummary = '[梦] 无有效 LLM 配置，跳过'
+        lastSummary = `${tag} 无有效 LLM 配置，跳过`
         log?.info?.(`coderef-dsh: dream skipped (${trigger}): no usable LLM config`)
+        note('SKIP', { reason: String(body.reason ?? '') })
         return true
       }
 
       lastError = String(body.error ?? `未知状态：${lastStatus || '空'}`)
-      lastSummary = `[梦] 补梦失败：${lastError}`
+      lastSummary = `${tag} 补梦失败：${lastError}`
       log?.warn?.(`coderef-dsh: dream failed (${trigger}): ${lastError}`)
+      note('error', { error: lastError })
       return false
     } catch (error) {
       lastStatus = 'error'
       lastError = String(error?.message ?? error)
-      lastSummary = `[梦] 补梦失败：${lastError}`
+      lastSummary = `${tag} 补梦失败：${lastError}`
       log?.warn?.(`coderef-dsh: dream failed (${trigger}): ${lastError}`)
+      note('error', { error: lastError })
       return false
     } finally {
       inFlight = false
@@ -308,6 +378,12 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
    *      意味着：用户埋头写代码不说话，梦就一次都不醒——这正是盘点抓到的
    *      「梦十天没更新」的成因。）
    *
+   * 外部材料的两个出口，缺一个就会出现「一直写代码就永远不醒」：
+   *   - 写完停手满 quietMs → 整理这一轮；
+   *   - 一直在写、静默永远不满足 → 从这段连续动手的起点算满 maxActiveMs
+   *     强制整理一次。第二出口原来错用了 `activeSince`（只在有人说话时置位），
+   *     所以对「只写不说」恒为假——这次改成 `externalSince`。
+   *
    * @returns {boolean} 该不该去问内核 `due()`
    */
   function hasFreshMaterial() {
@@ -319,7 +395,7 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
     if (externalMaterial) {
       const sinceWrite = at - lastExternalAt
       if (sinceWrite >= quietMs) return true
-      return activeSince > 0 && at - activeSince >= maxActiveMs
+      return externalSince > 0 && at - externalSince >= maxActiveMs
     }
     return false
   }
@@ -350,6 +426,9 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
    */
   function markExternal(kind = 'write') {
     const at = now()
+    // 连续动手的起点只在整段活动的第一次记下；之后每次写都刷新 lastExternalAt
+    // （静默判断用），但不刷新 externalSince（连续上限判断用）。
+    if (!externalMaterial) externalSince = at
     externalMaterial = true
     lastExternalAt = at
     log?.debug?.(`coderef-dsh: dream external material (${kind})`)
@@ -395,7 +474,12 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
       return lastSummary
     },
 
-    /** @returns {{ runs: number, lastAt: number, lastStatus: string, lastError: string, running: boolean }} */
+    /**
+     * 形状不动：`test/dream-runner.mjs` 把 status() 的键钉成了契约。
+     * 「自动醒过没有」由 summary 的 `[梦·自动]` 前缀与 dream-runs.jsonl 回答，
+     * 不在这里加字段。
+     * @returns {{ runs: number, lastAt: number, lastStatus: string, lastError: string, running: boolean }}
+     */
     status() {
       return { runs, lastAt, lastStatus, lastError, running: inFlight }
     },

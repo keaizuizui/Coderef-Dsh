@@ -344,9 +344,14 @@ export function OperationMemoryCard(props) {
 //
 // 分层纪律：有几层画几层，缺的那层连入口都不画。
 //   第一层（必有）  态名 + 状态词 + 一句话结论
-//   第二层（点开）  这句结论从哪来：收到时间 / 数据时间 / 统计范围 / 时效
-//   第三层（再点开）具体条目、报告页 ← 只有上面那几项真的存在时才有
+//   第二层（点开）  这句结论从哪来：收到时间 / 数据时间 / 统计范围 / 时效，
+//                   外加两个**互不替代**的入口：就地看条目 / 打开完整报告
+//   第三层（再点开）就地条目的前 N 条 ← 只有 Host 真的给了条目才有
 // 宁可少一层，不可编一层。
+//
+// 为什么把报告页入口从第三层提到第二层：原来「看具体条目」点下去只冒出
+// 「打开完整人话报告」，等于名字说的是看条目、做的是再去开文件，要点三层。
+// 现在条目就地展开（名实相符），报告页仍是独立入口，各点各的、谁也不藏在谁后面。
 
 /** 四态顺序与名字：与 coderef-dsh/src/context/four-states.js 的 STATE_LABELS 逐字一致。 */
 export const FOUR_STATE_ROWS = [
@@ -367,6 +372,12 @@ const STATUS_CLASS = {
 }
 /** Host 在数据过期时追加的行尾标记（见 renderFourStates 的 STALE_MARK）。 */
 const STALE_MARK = '（数据可能过期）'
+/**
+ * 就地展开时最多列出的条目数。
+ * 侧栏高度有限，列全清单会把它撑成第二个报告页；超出的部分如实说「还有几条」，
+ * 想看全部再走独立的「打开完整人话报告」入口。
+ */
+export const FOUR_STATE_ENTRY_LIMIT = 5
 /** 与 Host 的 EMPTY_SUMMARY 同文：没结论时也说「没结论」，不写「无问题」。 */
 const NO_CONCLUSION = '暂无可展示结论'
 /** 这一态压根没被注入时的说明（缺数据＝缺数据，不是「没问题」）。 */
@@ -475,7 +486,7 @@ export function buildFourStateItems(states) {
     if (coverage.length > 0) facts.push({ label: '覆盖', value: coverage })
     if (line.stale) facts.push({ label: '时效', value: 'Host 标记为可能过期' })
 
-    // 第三层：具体条目 / 报告页。只有 Host 给了才有。
+    // 条目：`四态明细.items` 与旧的 `报告高危` 行两条来源，只有 Host 给了才有。
     const entries = asEntries(extra.items)
     // 人话报告：高危清单与报告页走两条独立注入行（reportTop / reportPage）。
     if (row.key === 'report' && reportTop.length > 0) {
@@ -487,6 +498,10 @@ export function buildFourStateItems(states) {
     const page = row.key === 'report' && reportPage.length > 0
       ? reportPage
       : asField(extra.page)
+
+    // 同一件事可能同时出现在 `四态明细.items` 与旧注入行 `报告高危` 里（新老注入并存）。
+    // 就地展开时去重，否则同一行会重复列两遍，看起来像数据出了错。
+    const uniqueEntries = entries.filter((text, index) => entries.indexOf(text) === index)
 
     return {
       key: row.key,
@@ -500,7 +515,7 @@ export function buildFourStateItems(states) {
       factsNote: injected && Object.keys(extra).length === 0
         ? '更细的来源（数据时间 / 扫描范围）还没随注入下发，这一层只能给到收到时间。'
         : '',
-      entries,
+      entries: uniqueEntries,
       page,
     }
   })
@@ -518,8 +533,16 @@ function fourStateRow(item, ctx) {
   const isHidden = ctx.hidden.includes(item.key)
   const isOpen = !isHidden && ctx.open.includes(item.key)
   const isDeep = isOpen && ctx.deep.includes(item.key)
-  const hasLayer3 = item.entries.length > 0 || item.page.length > 0
+  // 判据只有一条：有没有条目数据。与数据来自 `四态明细.items` 还是 `报告高危` 无关，
+  // 四行用同一把尺子量，用户才不会觉得「凭什么这行能点那行不能」。
+  const hasEntries = item.entries.length > 0
+  // 报告页是独立入口，可用性与条目无关：只有条目、没有页的行也能开条目。
+  const hasPage = item.page.length > 0
   const canExpand = item.injected
+
+  // 就地只列前 N 条；超出部分由调用方在下面如实说「还有几条」。
+  const visibleEntries = isDeep ? item.entries.slice(0, FOUR_STATE_ENTRY_LIMIT) : []
+  const restEntries = item.entries.length - visibleEntries.length
 
   const toggle = () => { if (canExpand && !isHidden) ctx.onToggleOpen(item.key) }
   const head = h('div', {
@@ -561,7 +584,20 @@ function fourStateRow(item, ctx) {
         item.factsNote.length > 0
           ? h('div', { className: 'coderef-states__note' }, item.factsNote)
           : null,
-        hasLayer3
+        // 报告页入口放在第二层、且与条目按钮并列：两条路互不替代。
+        // 只有页没有条目的行，也不用先点「看具体条目」才找得到报告。
+        hasPage
+          ? h('button', {
+              type: 'button',
+              className: 'coderef-states__open-page',
+              onClick: (event) => {
+                if (typeof event.stopPropagation === 'function') event.stopPropagation()
+                ctx.onOpenPage(item.page)
+              },
+            }, t('states.openPage'))
+          : null,
+        // 只有真有条目才画这个按钮：点了就地出条目，按钮名字才对得起动作。
+        hasEntries
           ? h('button', {
               type: 'button',
               className: 'coderef-states__more',
@@ -571,20 +607,21 @@ function fourStateRow(item, ctx) {
               },
             }, isDeep ? t('states.collapseItems') : t('states.expandItems'))
           : null,
-        isDeep && item.entries.length > 0
+        visibleEntries.length > 0
           ? h('div', { className: 'coderef-states__layer3' },
-              ...item.entries.map(text => h('div', { className: 'coderef-states__entry' }, text)))
+              ...visibleEntries.map(text => h('div', { className: 'coderef-states__entry' }, text)))
           : null,
-        isDeep && item.page.length > 0
-          ? h('button', {
-              type: 'button',
-              className: 'coderef-states__open-page',
-              onClick: (event) => {
-                if (typeof event.stopPropagation === 'function') event.stopPropagation()
-                ctx.onOpenPage(item.page)
-              },
-            }, t('states.openPage'))
-          : null)
+        // 超出 N 条必须说清还剩多少，不能让人以为条目就这几条。
+        isDeep && restEntries > 0
+          ? h('div', { className: 'coderef-states__entries-more' },
+              t('states.entriesMore', { count: restEntries }))
+          : null,
+        // 没有条目数据的行不画按钮（现状是对的），但第二层必须讲清为什么，
+        // 别让人以为「点了没反应」或者「明细丢了」。有报告页就说去报告里看。
+        hasEntries
+          ? null
+          : h('div', { className: 'coderef-states__note coderef-states__count-only' },
+              t(hasPage ? 'states.countOnlyPage' : 'states.countOnlyNone')))
     : null
 
   return h('div', {

@@ -49,7 +49,16 @@ const SILENT_STATUSES = new Set(['none', 'empty', 'silent', 'unknown', 'skip', '
 
 const STATUS_FIELDS = Object.freeze(['status', 'state'])
 const KIND_FIELDS = Object.freeze(['type', 'kind', 'event', 'phase'])
-const ARRAY_PAYLOAD = Object.freeze(['findings', 'claims', 'evidence', 'signals', 'changes', 'artifacts', 'items', 'results', 'issues', 'whitelist'])
+/**
+ * 数组载荷里哪些字段算「有证据」。
+ *
+ * `paths` 必须在这里：宿主把一次真正落盘的写操作喂过来时，事件形状是
+ * `{ type:'pre-change', tool, paths:[...] }`（见 src/index.js 的 tools/execute
+ * 观察者），它没有 findings/报告，只有「动了哪几个文件」。那串路径本身就是
+ * 「这次要改什么」的证据——之前不在名单里，于是宿主每喂一次都被判成
+ * 「静默空」，链永远停在第一步：接线是通的，判断把它全拒了。
+ */
+const ARRAY_PAYLOAD = Object.freeze(['paths', 'findings', 'claims', 'evidence', 'signals', 'changes', 'artifacts', 'items', 'results', 'issues', 'whitelist'])
 const TEXT_PAYLOAD = Object.freeze(['report', 'summary', 'detail', 'note', 'explanation', 'reason', 'scope', 'strategy', 'path', 'file', 'description'])
 
 /**
@@ -101,6 +110,34 @@ const STAGE_PLAIN = Object.freeze({
 })
 
 /**
+ * 每个阶段「靠什么才会往前走」。
+ *
+ * 这一段是 12-08 补的，起因很具体：链上七步里，宿主只有**一个**可靠信号——
+ * 「一次写操作真的落盘了」（src/index.js:864-883 的 tools/execute 观察者，
+ * 事件形状 { type:'pre-change', tool, paths }）。它足以把第一步「变更触发」
+ * 记下来并推进到第二步，再往后就没有事实会送到这里了：
+ *   - 策略路由要 coderef_audit_advisor 的结论；
+ *   - 增量探查要 coderef_scan 的结论；
+ *   - 确定性核验要 coderef_verify_findings 的结论；
+ *   - 变更防护由 change_guard 在改动时比对；
+ *   - 降噪要人拍板白名单，登记归治理链与人。
+ * 这些结论**没有任何调用方喂给 onChange**（宿主只喂写操作那一种事件），
+ * 所以调工具本身并不会让链前进。按「不许硬造」的规矩，本模块不替它们编造
+ * 进度，也不说「调了就会前进」——注入里如实写「要谁把什么记进来，这条通路
+ * 还没接」。真要接，位置在 index.js：把对应工具的结果作为
+ * `{ stage: 'probe-route', status, ... }` 交给 onChange（见交付说明）。
+ */
+const NEXT_ACTION = Object.freeze({
+  'probe-trigger': '真写或改一个文件，它就会自己开始',
+  'probe-route': '把审计策略（全查还是只查改动附近）的结论记进来',
+  'probe-scan': '把翻查结果记进来',
+  'probe-verify': '把逐条核对的结论记进来',
+  'probe-guard': '把变更防护的比对结果记进来',
+  'probe-denoise': '人拍板哪条是误报',
+  'probe-register': '人把结论登记下来',
+})
+
+/**
  * 注入里那一行「摸底进度」。
  *
  * 原文案是「探查链：未闭环（0/7 步）；当前停在「probe-trigger」」——
@@ -124,11 +161,16 @@ export function probeNote(status) {
 
   const plain = STAGE_PLAIN[status?.stage]
   const where = typeof plain === 'string' ? `卡在「${plain}」` : '停在一个我说不出名字的步骤上'
+  // 把「等什么」说出来：没有它，读者只会以为进度条自己会走（它不会）。
+  const action = typeof status?.nextAction === 'string' && status.nextAction.length > 0
+    ? status.nextAction
+    : null
 
   if (done === 0) {
-    return `[摸底] 动手改代码前，我本该带你先把「这次改什么、会碰坏哪儿」看清楚。现在一步都还没做，第一件是「${plain ?? '先弄清要改什么'}」。要我带着往下走吗？`
+    return `[摸底] 动手改代码前，我本该带你先把「这次改什么、会碰坏哪儿」看清楚。现在一步都还没做，第一件是「${plain ?? '先弄清要改什么'}」${action === null ? '' : `——${action}`}。要我带着往下走吗？`
   }
-  return `[摸底] 「先看清再动手」这套流程已经做完 ${done} 步（共 ${total} 步），${where}，还没走完。要我接着走吗？`
+  // 第一步之后没有自动通路：不说「调了工具就会前进」，免得把没接的线说成接了。
+  return `[摸底] 「先看清再动手」这套流程已经做完 ${done} 步（共 ${total} 步），${where}，还没走完。${action === null ? '' : `要往下走，需要${action}；这条记录通路还没接。`}要我接着走吗？`
 }
 
 /**
@@ -498,6 +540,8 @@ export function createProbeChain({ stages, backend, projectRoot, log } = {}) {
       summary: stages.summary(session),
       complete,
       allowed: complete,
+      // 「靠什么才前进」与「停在哪」一起给：注入要能把下一步说成具体动作。
+      nextAction: complete ? '' : (NEXT_ACTION[position.stageId] ?? ''),
       steps,
       stepsCompleted: done,
       stepsTotal: total,

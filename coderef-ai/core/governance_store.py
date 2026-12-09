@@ -78,8 +78,50 @@ def gap_key(g: Dict[str, Any]) -> str:
 
 
 def gap_snapshot(g: Dict[str, Any]) -> str:
-    """把一条差距序列化为留痕快照（避免治理记录随图谱重建而漂移）。"""
+    """把一条差距序列化为留痕快照（避免治理记录随图谱重建而漂移）。
+
+    快照原样保留整条 gap（含 scan_id，供"本轮是否再现"对账使用）；
+    "证据是否变化"的比较一律走 _evidence_key()，那里会忽略轮次等易漂字段。
+    """
     return json.dumps(g, ensure_ascii=False, sort_keys=True)
+
+
+def _evidence_key(snapshot: str) -> str:
+    """快照的证据指纹：剔除易漂字段后的规范化 JSON，用于判断"证据是否变化"。
+
+    scan_id 每轮都变，若参与比较，豁免项（Rejected）每轮都会被判"证据变化"而
+    重新激活 → 豁免形同虚设。行号等真实证据变化不受影响，仍会触发复核。
+    """
+    try:
+        d = json.loads(snapshot or "{}")
+    except Exception:  # noqa: BLE001
+        return snapshot or ""
+    if not isinstance(d, dict):
+        return snapshot or ""
+    payload = {k: v for k, v in d.items() if k not in _SNAPSHOT_VOLATILE_KEYS}
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True)
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 对象失效判定（过期记录清理的依据）
+# ═══════════════════════════════════════════════════════════════════
+
+# 比较证据时忽略的易漂字段（见 _evidence_key；快照本身仍完整保存）
+_SNAPSHOT_VOLATILE_KEYS = ("scan_id",)
+
+# 判定结论为"保留"时直接豁免、不进待人确认队列（与 arch_gap_analyzer.VERDICT_KEEP 对齐）
+_VERDICT_KEEP = "keep"
+
+# 可以用"文件/模块是否还在磁盘上"判定失效的差距类型。
+# 反例（故意排除）：missing 的语义就是"该模块不存在"，它天然"文件不在"，
+# 用存在性去判它会把所有职责缺失项一次性归档掉；business_gap 没有文件锚点。
+_OBJECT_GONE_CHECKABLE = {
+    "large_module", "god_module", "unassigned", "duplicate",
+    "directory_duplicate", "twin_identity", "cycle",
+}
+
+# 非终态：这些状态才需要重新对账；Archived/Rejected 是终态，不碰
+_NON_FINAL_STATUSES = (STATUS_DETECTED, STATUS_CONFIRMED, STATUS_FIXING)
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -196,6 +238,197 @@ class GovernanceStore:
                 pass
             raise
 
+    # ---------- 对象失效判定（过期记录清理） ----------
+    # 背景：upsert_issue 只处理"问题还出现"，对象被删掉后旧记录永远挂在 Detected
+    # 等人确认（真实台账里 src/resident/innovation-probe 已删，记录还在）。
+    # 这里补"反向对账"：对象不成立 → 自动归档（Archived），事件留痕，绝不删记录。
+
+    @staticmethod
+    def _copy_file_of(entry: Any) -> str:
+        """从 duplicate 副本描述 'mod:file:line' 中取出文件路径。
+
+        格式由 arch_gap_analyzer._detect_duplicates 决定；file 可能是相对路径，
+        也可能带盘符的绝对路径（真实台账里就是绝对路径），故先剥行号、再剥首个
+        ':' 前的模块名，剩余整体视为路径。
+        """
+        s = str(entry or "").strip()
+        if not s:
+            return ""
+        head, _, tail = s.rpartition(":")
+        if head and tail.isdigit():
+            s = head                      # 去掉行号
+        if ":" in s:
+            s = s.split(":", 1)[1]        # 去掉 "mod:" 前缀
+        return s.replace("\\", "/").strip()
+
+    def _file_on_disk(self, path: str) -> bool:
+        """路径是否仍在项目里（相对路径按项目根解析，绝对路径原样判断）。"""
+        p = str(path or "").strip().replace("\\", "/")
+        if not p:
+            return True                       # 无锚点 → 不断言失效（保守）
+        cand = p if os.path.isabs(p) else os.path.join(
+            self.project_path, p.replace("/", os.sep))
+        return os.path.isfile(cand) or os.path.isdir(cand)
+
+    def _module_on_disk(self, module: str) -> bool:
+        """模块（相对路径、无扩展名）是否还在磁盘上。
+
+        模块名不带扩展名（module_of 的产物），所以不能只猜 .py/.js：
+        先精确探测，再用"同目录同名主干"兜底（覆盖 .rb/.vue 等任意扩展名），
+        避免因为不认识扩展名把真存在的模块误判成"已消失"。
+        目录读不了（权限/IO 异常）时保守返回 True —— 归档有后果，证据不足不做。
+        """
+        rel = _norm(module)
+        if not rel:
+            return True
+        p = os.path.join(self.project_path, rel.replace("/", os.sep))
+        if os.path.exists(p):
+            return True
+        d, base = os.path.split(p)
+        if not base:
+            return True
+        try:
+            names = os.listdir(d)
+        except OSError:
+            return True
+        return any(n == base or n.startswith(base + ".") for n in names)
+
+    def _object_gone(self, gap: Dict[str, Any]) -> bool:
+        """该差距所指的对象是否已经不成立（模块/文件/目录已从项目消失）。
+
+        只对能落到磁盘路径的类型下结论；其余类型一律返回 False ——
+        宁可留一条让人看一眼，也不误归档。
+        """
+        gtype = _norm(gap.get("type"))
+        if gtype not in _OBJECT_GONE_CHECKABLE:
+            return False
+        if gtype in ("duplicate", "twin_identity"):
+            # 副本簇：只要还有一份实现在，重复问题就仍成立；全部消失才算对象没了
+            files = [self._copy_file_of(c) for c in (gap.get("copies") or [])
+                     if isinstance(c, str)]
+            left = [f for f in files if f]
+            if not left:
+                mods = [_norm(c.get("module")) for c in (gap.get("copies") or [])
+                        if isinstance(c, dict)]
+                mods = [m for m in mods if m]
+                return bool(mods) and not any(self._module_on_disk(m) for m in mods)
+            return not any(self._file_on_disk(f) for f in left)
+        if gtype == "cycle":
+            mods = [_norm(m) for m in (gap.get("modules") or []) if _norm(m)]
+            return bool(mods) and not any(self._module_on_disk(m) for m in mods)
+        if gtype == "directory_duplicate":
+            dirs = [_norm(d) for d in (gap.get("dir_a"), gap.get("dir_b")) if _norm(d)]
+            return bool(dirs) and not any(self._module_on_disk(d) for d in dirs)
+        # god_module / large_module / unassigned：模块本身就是锚点
+        return not self._module_on_disk(gap.get("module") or "")
+
+    @staticmethod
+    def _load_snapshot(row: Dict[str, Any]) -> Dict[str, Any]:
+        """把库里的 snapshot 文本还原成 gap dict（坏数据当空 dict，不抛）。"""
+        try:
+            snap = json.loads(row.get("snapshot") or "{}")
+            return snap if isinstance(snap, dict) else {}
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def _auto_archive(self, issue_id: str, cur_status: str, reason: str,
+                      now: str = "") -> bool:
+        """把一条在途工作项直接归档，并写事件留痕。
+
+        为什么不复用 transition()：状态机要求 Archived 前必须 Verified，那是
+        「人工修复流程」的护栏；本路径不是"修好了"，而是"问题对象没了"，
+        属于外部事实导致记录失效。若绕道 Confirmed→Fixing→Verified 会伪造一整套
+        修复流水线事件，反而污染历史。故单独开口，但仍做条件更新 + 事件留痕，
+        且不删除记录（历史要可追溯）。
+        """
+        now = now or datetime.now().strftime("%Y-%m-%d %H:%M")
+        with self._tx() as c:
+            n = c.execute("UPDATE gov_issue SET status=?, last_seen=? "
+                          "WHERE id=? AND status=?",
+                          (STATUS_ARCHIVED, now, issue_id, cur_status)).rowcount
+            if n != 1:
+                return False                  # 状态已被别的 agent 改走，放弃
+            c.execute("INSERT INTO issue_event(issue_id,at,action,actor,detail) "
+                      "VALUES(?,?,?,?,?)",
+                      (issue_id, now, "auto_archive", "system",
+                       f"对象已消失，自动归档（原状态 {cur_status}）: {reason}"))
+        logger.info(f"工作项 {issue_id} 对象已消失，自动归档（原 {cur_status}）")
+        return True
+
+    def _auto_reject(self, issue_id: str, cur_status: str, advice: str,
+                     now: str = "") -> bool:
+        """按分析器判定把在途工作项直接置为 Rejected（豁免），并写事件留痕。
+
+        为什么需要：分析器已判"设计并存、保留"的项若照常进 Detected，
+        人工只会原样点一遍豁免——既浪费确认位，也让"为什么没问我"无从追查。
+        仅从 Detected 收口：Confirmed/Fixing 说明人已接手，不替人降级。
+        """
+        now = now or datetime.now().strftime("%Y-%m-%d %H:%M")
+        with self._tx() as c:
+            n = c.execute("UPDATE gov_issue SET status=?, note=?, last_seen=? "
+                          "WHERE id=? AND status=?",
+                          (STATUS_REJECTED, advice, now, issue_id,
+                           cur_status)).rowcount
+            if n != 1:
+                return False                  # 状态已被别的 agent 改走，放弃
+            c.execute("INSERT INTO issue_event(issue_id,at,action,actor,detail) "
+                      "VALUES(?,?,?,?,?)",
+                      (issue_id, now, "auto_reject", "system",
+                       f"分析器判定保留（设计并存），自动豁免、不进入待人确认: {advice}"))
+        logger.info(f"工作项 {issue_id} 分析器判定保留，自动豁免")
+        return True
+
+    def reconcile_vanished(self, scan_id: str = "",
+                           cycle_id: str = "") -> Dict[str, Any]:
+        """对账：把"本轮没再出现且对象已消失"的在途记录推进到终态。
+
+        判定口径（两项同时满足才归档，证据不足一律不动）：
+          1) 本轮没再出现 —— 记录里的 scan_id 与传入的不一致（同轮出现的不可能失效）；
+          2) 对象已消失   —— 按 gap 类型落到磁盘上确认模块/文件/目录真的没了。
+        返回 {checked, archived, skipped}，供调用方观测（archived 为本次归档明细）。
+
+        幂等：同一 scan_id 只对账一次（meta.last_scan_id 记录），避免每次 upsert
+        都全表扫一遍；不传 scan_id 时强制对账一次（手工清理入口）。
+        """
+        c = self._ensure()
+        now = datetime.now().strftime("%Y-%m-%d %H:%M")
+        last = ""
+        row = c.execute("SELECT value FROM meta WHERE key='last_scan_id'").fetchone()
+        if row is not None:
+            last = row["value"] or ""
+        if scan_id and scan_id == last:
+            return {"checked": 0, "archived": [], "skipped": 0}
+        rows = c.execute(
+            "SELECT * FROM gov_issue WHERE status IN (?,?,?)"
+            + (" AND cycle_id=?" if cycle_id else ""),
+            (*_NON_FINAL_STATUSES, cycle_id) if cycle_id else _NON_FINAL_STATUSES
+        ).fetchall()
+        archived, skipped = [], 0
+        for r in rows:
+            d = dict(r)
+            snap = self._load_snapshot(d)
+            # 本轮出现过（scan_id 相同）→ 仍在，不是过期记录
+            if scan_id and _norm(snap.get("scan_id")) == scan_id:
+                continue
+            if d["gap_type"] not in _OBJECT_GONE_CHECKABLE:
+                continue
+            if not self._object_gone(snap):
+                continue
+            anchor = _norm(snap.get("module")) or _norm(d.get("module")) or d["gap_key"]
+            if self._auto_archive(d["id"], d["status"],
+                                  f"{d['gap_type']} @ {anchor} 已从项目中消失",
+                                  now):
+                archived.append({"id": d["id"], "gap_type": d["gap_type"],
+                                 "anchor": anchor, "from": d["status"]})
+            else:
+                skipped += 1
+        if scan_id:
+            # INSERT OR REPLACE 兼容低版本 sqlite（避免依赖 ON CONFLICT DO UPDATE 语法）
+            with self._tx() as c:
+                c.execute("INSERT OR REPLACE INTO meta(key,value) "
+                          "VALUES('last_scan_id',?)", (scan_id,))
+        return {"checked": len(rows), "archived": archived, "skipped": skipped}
+
     # ---------- HealthCycle ----------
 
     def create_cycle(self, name: str, description: str = "",
@@ -255,7 +488,11 @@ class GovernanceStore:
           - kept     : 已存在且仍 open（仅刷新 last_seen，不改变人工状态）
           - recurred : 曾 Archived 又出现 → 重开为 Detected 并标记复发
           - reactivate: 曾 Rejected 且证据变化 → 重新激活为 Detected（提示复核）
-          - skipped  : 曾 Rejected 且证据未变 → 豁免仍生效，跳过
+          - skipped  : 不进待人确认队列。三种来源：①曾 Rejected 且证据未变（豁免生效）；
+                       ②分析器已判 verdict=keep（设计并存），落定为 Rejected；
+                       ③gap 所指对象已消失，旧记录被自动归档
+        事件日志用不同 action 区分来源：auto_reject / auto_archive，便于回答
+        "这条为什么没问我"。
         """
         key = gap_key(gap)
         now = datetime.now().strftime("%Y-%m-%d %H:%M")
@@ -266,12 +503,39 @@ class GovernanceStore:
         mod = _norm(gap.get("module"))
         rid = _norm(gap.get("role_id")) or _norm(gap.get("from_role"))
         fid = _norm(gap.get("flow_id")) or _norm(gap.get("step_id"))
+        keep = _norm(gap.get("verdict")) == _VERDICT_KEEP
+        advice = _norm(gap.get("advice")) or "分析器判定保留（设计并存）"
+        scan_id = _norm(gap.get("scan_id"))
         c = self._ensure()
+
+        # 只有带 scan_id 的 gap（analyze_gap 产物）才做磁盘失效判定：它代表"一次真实扫描"，
+        # 其 module 路径相对本项目可信。第三方/手工构造的 gap 无此标识，不臆测失效。
+        if scan_id:
+            # ① 轮次对账：本轮首条 gap 进来时，先把"本轮没再出现、且对象已消失"的在途
+            #    记录归档（同 scan_id 只做一次，见 reconcile_vanished）。必须放在处理
+            #    本条之前：否则已消失的旧记录会被下面的"复发/重新激活"逻辑误重开。
+            self.reconcile_vanished(scan_id)
+
+            # ② 本条 gap 自己的对象若不成立（典型：文件已删但知识图谱还是旧的），
+            #    不新建、不重开，只把历史记录推进终态并留痕——这种项永远不该问人。
+            if self._object_gone(gap):
+                gone = c.execute("SELECT * FROM gov_issue WHERE gap_key=?",
+                                 (key,)).fetchone()
+                if gone is None:
+                    return "", "skipped"      # 无历史可留痕，不入库
+                gd = dict(gone)
+                if gd["status"] in _NON_FINAL_STATUSES:
+                    self._auto_archive(gd["id"], gd["status"],
+                                       f"{gtype} @ {mod or key} 已从项目中消失", now)
+                return gd["id"], "skipped"
 
         row = c.execute("SELECT * FROM gov_issue WHERE gap_key=?",
                         (key,)).fetchone()
         if row is None:
             iid = "iss_" + uuid.uuid4().hex[:12]
+            # 分析器已判"保留"的项：建档即 Rejected，不占用人待确认位
+            init_status = STATUS_REJECTED if keep else STATUS_DETECTED
+            init_note = advice if keep else ""
             try:
                 with self._tx() as c:
                     c.execute(
@@ -280,11 +544,17 @@ class GovernanceStore:
                         "note,snapshot,recurred,first_detected,last_seen) "
                         "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (iid, cycle_id, key, gtype, sev, title[:500], mod, rid, fid,
-                         STATUS_DETECTED, "medium", "", "", "", snap, 0, now, now))
+                         init_status, "medium", "", "", init_note, snap, 0, now, now))
                     c.execute("INSERT INTO issue_event(issue_id,at,action,actor,detail) "
                               "VALUES(?,?,?,?,?)",
                               (iid, now, "created", "system",
                                f"体检导入: {gtype} @ {key}"))
+                    if keep:
+                        # 建档的同时把"为什么不进待人确认"写进事件，可追溯
+                        c.execute("INSERT INTO issue_event(issue_id,at,action,actor,detail) "
+                                  "VALUES(?,?,?,?,?)",
+                                  (iid, now, "auto_reject", "system",
+                                   f"分析器判定保留（设计并存），自动豁免、不进入待人确认: {advice}"))
             except sqlite3.IntegrityError:
                 # 并发下同 gap_key 已被另一 agent 插入：重读走 kept，不抛裸 UNIQUE 错误
                 row2 = c.execute("SELECT * FROM gov_issue WHERE gap_key=?",
@@ -300,10 +570,31 @@ class GovernanceStore:
                                   (d2["id"], now, "seen", "system",
                                    "并发导入同 key 冲突，重读为 kept"))
                     return d2["id"], "kept"
-                return iid, "created"
-            return iid, "created"
+                return iid, ("skipped" if keep else "created")
+            # keep 项虽然建档，但按"未进入待人确认"计入 skipped，避免统计把
+            # 自动豁免项算成新增待治理工作量（记录与事件仍然完整留痕）
+            return iid, ("skipped" if keep else "created")
 
         d = dict(row)
+        if keep:
+            # 分析器已判"保留"（设计并存等）：不该占用人工确认位。
+            # 注意与 Rejected 分支的区别——这里不因快照漂移（行号/轮次变化）重新激活。
+            if d["status"] == STATUS_ARCHIVED:
+                return d["id"], "skipped"     # 终态：分析器说保留，无需重开
+            if d["status"] == STATUS_REJECTED:
+                with self._tx() as c:
+                    c.execute("UPDATE gov_issue SET last_seen=?, snapshot=? "
+                              "WHERE gap_key=?", (now, snap, key))
+                return d["id"], "skipped"
+            if d["status"] == STATUS_DETECTED:
+                # 历史遗留的"待人确认"记录（本次改造前的 Detected）：就地收口为豁免
+                if self._auto_reject(d["id"], d["status"], advice, now):
+                    return d["id"], "skipped"
+            # Confirmed/Fixing：人已接手，不替人降级，只刷新证据
+            with self._tx() as c:
+                c.execute("UPDATE gov_issue SET last_seen=?, snapshot=? "
+                          "WHERE gap_key=?", (now, snap, key))
+            return d["id"], "kept"
         if d["status"] == STATUS_ARCHIVED:
             # 复发：归档项再次出现 → 重开并打复发标记（条件更新防并发覆盖新状态）
             with self._tx() as c:
@@ -319,8 +610,9 @@ class GovernanceStore:
                            "已归档差距再次出现，复发重开为 Detected"))
             return d["id"], "recurred"
         if d["status"] == STATUS_REJECTED:
-            # 豁免项：证据变化则重开提请复核，未变化则跳过（条件更新防并发覆盖）
-            if snap != (d.get("snapshot") or ""):
+            # 豁免项：证据变化则重开提请复核，未变化则跳过（条件更新防并发覆盖）。
+            # 比较用 _evidence_key：忽略 scan_id 等易漂字段，否则每轮都会被判"证据变化"。
+            if _evidence_key(snap) != _evidence_key(d.get("snapshot") or ""):
                 with self._tx() as c:
                     n = c.execute("UPDATE gov_issue SET status=?, cycle_id=?, snapshot=?, "
                                   "last_seen=? WHERE gap_key=? AND status=?",

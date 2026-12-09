@@ -80,6 +80,26 @@ const STAGE_PLAIN = Object.freeze({
 })
 
 /**
+ * 每个阶段「靠什么才会往前走」。
+ *
+ * 资产链比探查链好一点：`coderef_asset_chain` 这个工具真的存在，`assess`
+ * 过门槛就会把「识别 → 确认」推进一步——那是真实动作，不是定时器。
+ * 但从「确认」往后，阶段机要求**人的确认**（ASSET_STAGES 里 review 的
+ * requiresConfirmation=true），而 index.js 创建这台阶段机时**没有传
+ * confirmation 闸**，所以 isConfirmed 恒为 false：即使人说了「确认」，
+ * 也进不到下一步。本模块又刻意不提供写入口（见文件头）。
+ * 因此注入不能说「你点头就往下走」，只能如实说：要人确认，而确认入口还没接。
+ */
+const NEXT_ACTION = Object.freeze({
+  'asset-identify': '我调 coderef_asset_chain 登记一条候选（采用数 ≥2 且有证据）才会开始',
+  'asset-review': '人确认才会往下走',
+  'asset-register': '人把它记进册子；本模块没有写入口',
+  'asset-solidify': '人写成以后能照着用的样子',
+  'asset-blueprint': '人补齐它说不清的地方',
+  'asset-interpret': '人用大白话定稿解读',
+})
+
+/**
  * 注入里那一行「值得留下的设计」。
  *
  * 原文案是「资产链：未登记设计」——「资产链」「登记」都是内部词，而且
@@ -99,7 +119,10 @@ export function assetNote(status) {
   if (typeof plain !== 'string') {
     return `[好设计] 已经记下 ${accepted.length} 条值得留下的做法，但这轮读不到它们走到哪一步了（不确定，不是走完了）。要我重读一次吗？`
   }
-  return `[好设计] 已经记下 ${accepted.length} 条值得留下的做法，现在轮到「${plain}」这一步。要接着往下走吗？`
+  const action = typeof status?.nextAction === 'string' && status.nextAction.length > 0
+    ? `要往下走，需要${status.nextAction}${status?.stage === 'asset-review' ? '；确认入口还没接' : ''}。`
+    : ''
+  return `[好设计] 已经记下 ${accepted.length} 条值得留下的做法，现在轮到「${plain}」这一步。${action}要接着往下走吗？`
 }
 
 /**
@@ -383,6 +406,8 @@ export function createAssetChain({ stages, backend, projectRoot, log } = {}) {
       stage: position?.stageId ?? '',
       position,
       summary: usable ? stages.summary(session) : '',
+      // 「靠什么才前进」：确认及以后需要人，注入要把这件事说出来。
+      nextAction: usable ? (NEXT_ACTION[position?.stageId] ?? '') : '',
       acceptedAssets: [...assets.keys()],
       knownNames: Object.fromEntries(knownNames),
       stages,

@@ -48,7 +48,7 @@ const COPIES = {
   'assistant.statesBroken': '四态卡片没能画出来：{reason}（其它内容照常，下面不受影响）',
   // 四态卡片内的文案（cards.js 的 FourStatesCard 统一走这里给的 t）
   'states.title': '四态',
-  'states.foot': '每一行都是系统每轮注入的结论。点开看它从哪来，再点开看具体条目。关掉只是不看，数据没删。',
+  'states.foot': '每一行都是系统每轮注入的结论。点开看它从哪来；有条目就就地看前 5 条，完整报告是另一个入口。关掉只是不看，数据没删。',
   'states.off': '已关闭 · 数据还在，点右边开关恢复',
   'states.onTag': '开',
   'states.offTag': '关',
@@ -56,6 +56,9 @@ const COPIES = {
   'states.turnOff': '关掉这一态（只是不看，数据不删）',
   'states.expandItems': '看具体条目',
   'states.collapseItems': '收起条目',
+  'states.entriesMore': '还有 {count} 条，完整清单在报告里',
+  'states.countOnlyPage': '这一行只有计数，明细在报告里——点「打开完整人话报告」看全文。',
+  'states.countOnlyNone': '这一行只有计数，这次注入没有附明细，也没有对应的报告页。',
   'states.openPage': '打开完整人话报告',
 }
 

@@ -236,6 +236,94 @@ export function classifyFindings(findings) {
   return { mustDecide, discuss, ignore, stats }
 }
 
+/**
+ * 由三分类结果算出「唯一口径」的计数。
+ *
+ * 为什么要把这堆数字收在一个函数里：同一份审计数据以前被数了三遍，
+ * 解法各不相同——侧栏那句结论数的是内核原始分级（high / medium / low，
+ * 含已核实误报），报告的标题段数的是逐条降噪后的三分类。于是同一份
+ * 20 条数据，侧栏说「4 件误报 + 15 件不急」（加起来 19，少了一条低危），
+ * 而报告说「15 条不用管 + 5 条要关注」（加起来 20）。更糟的是两个「15」
+ * 不是同一批：侧栏的 15 条不含那 4 条误报，报告的 15 条含 4 条误报。
+ * 用户没法判断哪句可信，只会认为这套检查在瞎报。
+ *
+ * 不变量：total === ignore + attention，且 ignore === falsePositive + suggestion。
+ * 任何一处报数字都必须走这个函数，相加必须等于总数，不再允许各算一套。
+ *
+ * @param {object[]} mustDecide
+ * @param {object[]} discuss
+ * @param {object[]} ignore
+ */
+function tallyOf(mustDecide, discuss, ignore) {
+  let falsePositive = 0
+  for (const finding of ignore) {
+    const ruleId = ruleIdOf(finding.title)
+    if (ruleId && Object.prototype.hasOwnProperty.call(KNOWN_FALSE_POSITIVES, ruleId)) {
+      falsePositive += 1
+    }
+  }
+  return {
+    total: mustDecide.length + discuss.length + ignore.length,
+    // 「不用你管」= 误报 + 建议项（如「建议加装」类检查、info/low 之类的告知项）
+    ignore: ignore.length,
+    // 「要你关注」= 需要拍板 + 可以商量
+    attention: mustDecide.length + discuss.length,
+    mustDecide: mustDecide.length,
+    discuss: discuss.length,
+    falsePositive,
+    suggestion: ignore.length - falsePositive,
+  }
+}
+
+/**
+ * 对外暴露的统一计数口：侧栏、报告、明细都从这里取数。
+ * @param {Array<Record<string, unknown>>} findings
+ * @returns {{ total: number, ignore: number, attention: number, mustDecide: number, discuss: number, falsePositive: number, suggestion: number }}
+ */
+export function auditTally(findings) {
+  const { mustDecide, discuss, ignore } = classifyFindings(findings)
+  return tallyOf(mustDecide, discuss, ignore)
+}
+
+/** @param {unknown} value @returns {boolean} 非负整数 */
+function isCount(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && Math.trunc(value) === value
+}
+
+/**
+ * 侧栏「常驻审计」那一行的人话结论。
+ *
+ * 和报告标题段共用 auditTally 的数，所以两处永远是同一个口径：
+ * 「不用管 + 要关注 = 全部」，任何一处相加都对得上总数。
+ *
+ * 传进来的计数对不上（ignore + attention ≠ total）时返回空串，
+ * 由调用方退回原结论——宁可不说话，也不报一组合不拢的数。
+ *
+ * @param {{ total?: unknown, ignore?: unknown, attention?: unknown, falsePositive?: unknown }} tally
+ * @returns {string} 不超过 60 字；拿不到可信计数时为空串
+ */
+export function auditOneLine(tally) {
+  if (tally === null || typeof tally !== 'object') return ''
+  const { total, ignore, attention, falsePositive } = tally
+  if (!isCount(total) || !isCount(ignore) || !isCount(attention)) return ''
+  if (ignore + attention !== total) return ''
+  if (!isCount(falsePositive) || falsePositive > ignore) return ''
+
+  if (total === 0) return '这次没发现问题'
+  if (attention === 0) return `${total} 条查完了：${ignore} 条是误报或建议，没有要你动手的`
+  if (ignore === 0) return `${total} 条都要你拿主意，去报告里看是哪几件`
+  const fp = falsePositive > 0 ? `（其中误报 ${falsePositive} 条）` : ''
+  return `${total} 条里 ${ignore} 条不用你管${fp}，${attention} 条要你拿主意。想看那 ${attention} 条吗？`
+}
+
+/** 误报 + 建议的拆解：让「15 条不用你管」自己能对上 4 + 11。 */
+function ignoreBreakdown(tally) {
+  const parts = []
+  if (tally.falsePositive > 0) parts.push(`误报 ${tally.falsePositive}`)
+  if (tally.suggestion > 0) parts.push(`建议 ${tally.suggestion}`)
+  return parts.length > 0 ? `（${parts.join(' + ')}）` : ''
+}
+
 /** 选出一条 finding 的人话剧本。 */
 function playbookOf(finding) {
   const ruleId = ruleIdOf(finding.title)
@@ -331,6 +419,8 @@ function renderActionSections(mustDecide, discuss) {
   const blocks = []
   let index = 0
 
+  // 这里的条数就是架构汇报「需要你拍板」用的那个数：两边都来自
+  // classifyFindings 的 mustDecide，谁要改判据只能改那一处，不能各写一套。
   blocks.push(`## 需要你拍板的（${mustDecide.length} 条）`)
   blocks.push('')
   if (mustDecide.length === 0) {
@@ -385,7 +475,10 @@ function renderOneThing(mustDecide, discuss) {
  * @returns {string} Markdown 字符串
  */
 export function renderTechReport(findings, meta = {}) {
-  const { mustDecide, discuss, ignore, stats } = classifyFindings(findings)
+  const { mustDecide, discuss, ignore } = classifyFindings(findings)
+  // 标题段的每个数字都从同一份计数取：不用管 + 要关注 = 发现总数，
+  // 并且把「不用管」拆成误报 / 建议，读者自己相加也能对上。
+  const tally = tallyOf(mustDecide, discuss, ignore)
   const metaObj = meta && typeof meta === 'object' ? meta : {}
 
   const scanned = Number.isFinite(metaObj.scannedFiles)
@@ -394,14 +487,12 @@ export function renderTechReport(findings, meta = {}) {
       ? metaObj.totalFiles
       : null
 
-  const attentionCount = stats.mustDecideCount + stats.discussCount
-
   const head = ['# 技术汇报（给不懂代码的人看）', '']
   const scope = scanned === null
-    ? `这次检查完成，发现 ${stats.total} 条。`
-    : `这次检查了 ${scanned} 个文件，发现 ${stats.total} 条。`
-  head.push(`> ${scope}**其中 ${stats.ignoreCount} 条不用你管**（误报或建议），`)
-  head.push(`> 真正需要你关注的是 ${attentionCount} 条。`)
+    ? `这次检查完成，发现 ${tally.total} 条。`
+    : `这次检查了 ${scanned} 个文件，发现 ${tally.total} 条。`
+  head.push(`> ${scope}**其中 ${tally.ignore} 条不用你管**${ignoreBreakdown(tally)}，`)
+  head.push(`> 真正需要你关注的是 ${tally.attention} 条。`)
 
   const parts = [
     head.join('\n'),

@@ -50,6 +50,23 @@
 export const DENIABLE_ORIGINS = ['intent', 'builtin']
 
 /**
+ * 接线状态：一份能被断言的「没生效」。
+ *
+ * 结论是 (b) 保留但不接线：梦只产假设，架构上刻意不让它有拦截权，所以
+ * 现在没有任何 guard 读本模块。只写注释不够——注释会被当成过期文档，
+ * 后来的人看到 `deniable.js` 会以为它在生效。所以把状态做成常量：
+ * `test/deniable.mjs` 会同时断言 `wired === false` 与「src 里除本文件外
+ * 0 处引用」，两边只要有一边变了，测试就红，接线的人必须回来改这里。
+ *
+ * 真接线时要满足的三条写在文件头（确定性证据 / 显式调用 / 保留负向测试）。
+ * @type {{ wired: false, reason: string }}
+ */
+export const DENIABLE_STATUS = Object.freeze({
+  wired: false,
+  reason: '梦是假设不是观察，架构上刻意不让它获得拦截权；当前没有 guard 引用本模块，这是有意的，不是漏接。',
+})
+
+/**
  * @typedef {object} DenialCandidate
  * @property {'intent' | 'builtin' | 'dream' | string} [origin]
  * @property {'rule' | 'pitfall' | 'association' | 'observation' | 'hypothesis' | 'advice' | string} [kind]

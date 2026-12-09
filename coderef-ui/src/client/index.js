@@ -68,6 +68,10 @@ const ASSISTANT_CSS = `
 .coderef-states__more:hover,.coderef-states__open-page:hover{border-color:rgba(128,128,128,.6)}
 .coderef-states__layer3{display:flex;flex-direction:column;gap:2px;padding:4px 0 0 8px;border-left:2px solid rgba(128,128,128,.22)}
 .coderef-states__entry{font-size:11.5px;line-height:1.5;opacity:.82}
+/* 「还有 M 条」：说明不是清单本身，淡一档，但必须看得见 */
+.coderef-states__entries-more{font-size:11px;line-height:1.45;opacity:.55;padding-left:8px}
+/* 只有计数、没有明细的说明：这是「为什么没按钮」的解释，不能淡到看不见 */
+.coderef-states__note.coderef-states__count-only{opacity:.62}
 .coderef-states__error{font-size:11.5px;padding:4px 6px;border-left:2px solid #c0392b;opacity:.8}
 .coderef-states__foot{font-size:10.5px;opacity:.45;line-height:1.5}
 .coderef-assistant__group{margin-bottom:10px}

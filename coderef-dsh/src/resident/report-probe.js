@@ -16,7 +16,7 @@
 import * as nodeFs from 'node:fs'
 import { join } from 'node:path'
 import { classifyFindings, plainTitle } from '../report/tech-plain.js'
-import { plainReportExists } from '../report/plain-page.js'
+import { describePlainReport } from '../report/plain-page.js'
 
 /** 24 小时，单位毫秒。 */
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -64,6 +64,7 @@ export function createReportProbe({ projectRoot, fs, log } = {}) {
       low: null,
       top: [],
       htmlPath: '',
+      pageState: 'missing',
       fresh: null,
       reason,
       timeText: '',
@@ -177,6 +178,15 @@ export function createReportProbe({ projectRoot, fs, log } = {}) {
     const parsedTs = parseTimestamp(scanTs)
     const fresh = parsedTs === null ? null : Date.now() - parsedTs <= DAY_MS
 
+    // 只在文件真的存在时才把路径给出去。
+    // 原来是无条件 join——文件不在也照样给，侧栏就成了「指向空白页的链接」。
+    // 用户点开是 404 或旧页，比没有链接更糟：他会以为结论就在里面。
+    //
+    // 顺便判过期：文件在 ≠ 文件新。页面 mtime 早于本轮审计产物的 mtime（容差 1 秒，
+    // 见 describePlainReport 注释）说明这页不是用这批数据生成的，得标「可能已过期」，
+    // 否则用户点开看到的是上一版结论，而侧栏数字是本轮的。
+    const page = describePlainReport(root(), { dataMtimeMs: candidates[0]?.mtime, fs: io })
+    const pageState = page.exists ? (page.stale ? 'stale' : 'fresh') : 'missing'
     return {
       available: true,
       path,
@@ -186,12 +196,8 @@ export function createReportProbe({ projectRoot, fs, log } = {}) {
       medium,
       low,
       top,
-      // 只在文件真的存在时才把路径给出去。
-      // 原来是无条件 join——文件不在也照样给，侧栏就成了「指向空白页的链接」。
-      // 用户点开是 404 或旧页，比没有链接更糟：他会以为结论就在里面。
-      htmlPath: plainReportExists(root())
-        ? join(root(), '.coderef', 'report', 'plain', 'index.html')
-        : '',
+      htmlPath: page.exists ? page.path : '',
+      pageState,
       fresh,
       reason: '',
       timeText: parsedTs === null ? '' : formatClock(parsedTs),
@@ -239,12 +245,19 @@ export function createReportProbe({ projectRoot, fs, log } = {}) {
     }
 
     const line = `报告：审计 ${c.totalFiles} 文件，高危 ${c.high} / 中危 ${c.medium}`
+    // 报告页的两句话必须出现在摘要里：侧栏只在这条线上有位置，
+    // 而「链接给不给」和「给了要不要提醒已过期」都得让用户读到，
+    // 只存在 status() 里等于没说（注入里没有它的位置）。
+    // 写法上放在「数据时间」括号外面，不去动「（数据 HH:MM）」这个既有格式。
+    const pageNote = c.pageState === 'missing'
+      ? '，报告页还没生成'
+      : c.pageState === 'stale' ? '，报告页可能已过期' : ''
     if (c.timeText) {
-      return `${line}（数据 ${c.timeText}${c.fresh === false ? '，可能过期' : ''}）`
+      return `${line}（数据 ${c.timeText}${c.fresh === false ? '，可能过期' : ''}）${pageNote}`
     }
     // 有 scan_ts 但解析不出时间：不能声称新鲜。
-    if (c.scanTs) return `${line}（数据可能过期）`
-    return line
+    if (c.scanTs) return `${line}（数据可能过期）${pageNote}`
+    return `${line}${pageNote}`
   }
 
   function status() {
