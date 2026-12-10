@@ -215,7 +215,11 @@ export async function apply(ctx, config = {}) {
     // 只有真的问过两个数据源才敢说「没事」；两个都读不到就不要下这个结论。
     const govKnown = governanceDigest !== null
     const retroKnown = retrofitChain !== null && retrofitChain !== undefined
-    if (govKnown || retroKnown) return '[现在] 没有非要你拿主意的事，下面都是背景。'
+    if (govKnown || retroKnown) {
+      return askHuman
+        ? '[现在] 没有非要你拿主意的事，下面都是背景。'
+        : '[现在] 没有等你决定的事，下面都是背景。'
+    }
     return ''
   }
 
@@ -863,9 +867,20 @@ export async function apply(ctx, config = {}) {
   // 挂在这里而不是靠前，是因为 probeChain 在这才创建好；
   // 且在 observer 之后注册，保证「写成功」才喂事件（失败的不算一步）。
   if (typeof ctx.on === 'function') {
-    // 哪些工具跑完算「探查做过了」。只收「真去查了」的两个：
-    // scan_list 只是列可选维度，没有产生结论，喂它等于虚报一步。
-    const SCAN_TOOLS = new Set(['coderef_audit', 'coderef_audit_advisor', 'coderef_scan'])
+    // 工具 → 它能证明「哪一步做过了」。
+    //
+    // 关键约束（读 probe.js:478-486 得到的）：onChange 的 step 事件**只认当前阶段**，
+    // 传一个超前或落后的 stage 会被判「不可跳级」直接拒绝。所以这里不能按工具名
+    // 硬指某个阶段，只能问链「你现在停在哪」——工具能证明那一步，就推那一步；
+    // 证明不了就只把证据记下、不推进。按顺序前进是阶段机的事，不是这里的事。
+    const TOOL_EVIDENCE = new Map([
+      // 这几个工具各自能证明「我干的活属于哪一类」，用于判断证据是否对口。
+      ['coderef_audit_advisor', new Set(['probe-route', 'probe-scan'])],
+      ['coderef_scan', new Set(['probe-scan', 'probe-route'])],
+      ['coderef_verify_findings', new Set(['probe-verify'])],
+      ['coderef_audit', new Set(['probe-route', 'probe-scan', 'probe-verify'])],
+      ['coderef_whitelist', new Set(['probe-denoise'])],
+    ])
     ctx.on('tools/execute', async (exec, next) => {
       const result = await next()
       // 记账失败绝不影响调用本身：这条链只是观察者，不能成为新的故障点。
@@ -873,24 +888,34 @@ export async function apply(ctx, config = {}) {
         if (result?.isError === true) return result
         const toolName = String(exec?.name ?? '')
         // 两条推进通路，证据形状不同：
-        //   ① 真落盘的写操作 → 有 paths，是「变更触发」
-        //   ② 跑完审计/扫描 → 有结论，是「增量探查」这一步真的做了
-        // 以前只喂 ①，于是「只查不改」的场景永远停在第一步——
+        //   ① 工具跑完 → 推进到它对应的那一步（按 step 事件，不按「变更触发」）
+        //   ② 真落盘的写操作 → 只要链还没开始，就记「变更触发」并起步
+        // 以前只有 ②，于是「只查不改」的场景永远停在第一步——
         // 而那恰恰是最常见的情形：先看看有什么问题，还没动手改。
-        const isScanTool = SCAN_TOOLS.has(toolName)
-        if (isScanTool) {
-          await probeChain.onChange({
-            type: 'scan-done',
-            session: sessionKey(exec),
-            tool: toolName,
-            // 用真实返回摘要当证据：没有 findings 文本时 summary 也能说明「查过了」。
-            summary: String(
-              result?.content?.[0]?.text
-              ?? result?.summary
-              ?? result?.text
-              ?? '已跑完一次探查',
-            ).slice(0, 400),
-          })
+        const targetStages = TOOL_EVIDENCE.get(toolName)
+        if (targetStages !== undefined) {
+          // 问链现在停在哪一步，只在「这个工具能证明当前这一步」时才推进。
+          const current = String(probeChain.status(sessionKey(exec))?.stage ?? '')
+          if (targetStages.has(current)) {
+            await probeChain.onChange({
+              type: 'step',
+              stage: current,
+              status: 'ok',
+              session: sessionKey(exec),
+              tool: toolName,
+              // 用真实返回摘要当证据：onChange 会判「静默空」，空证据会被拒。
+              summary: String(
+                result?.content?.[0]?.text
+                ?? result?.summary
+                ?? result?.text
+                ?? `已跑完 ${toolName}`,
+              ).slice(0, 400),
+            })
+            return result
+          }
+          // 能被证明、但当前步骤还没走到那一步：只记下工具跑过，不推进。
+          // 这里刻意不「预支」后面的步骤——那正是 12-08 版本不肯硬造的东西。
+          log.debug?.(`coderef-dsh: ${toolName} 跑完，但链停在「${current}」，不推进`)
           return result
         }
         const paths = touchedPaths(exec?.name, exec?.arguments)
@@ -974,9 +999,56 @@ export async function apply(ctx, config = {}) {
   const reportProbe = createReportProbe({ projectRoot: () => projectRoot, log })
   // 报告页的生成器：assemble 写好了但一直没人调，页面停在 12-04。
   // 数据指纹变了才重写；拿不到审计数据就不生成（不产一份空报告冒充结论）。
-  const plainReportWriter = createPlainReportWriter({
+  // 架构汇报取数的缓存。5 分钟：数据来自审计产物，本来就不会比这更新。
+  /** @type {{ at: number, health: any, dimensions: any }} */
+  const archCache = { at: 0, health: null, dimensions: null }
+  /**
+   * 保证架构汇报的取数已完成（缓存有效就直接返回）。
+   *
+   * 为什么单独成函数而不塞进 archData：archData 是同步回调，
+   * 而这里要 await 内核。把「取数」与「读缓存」分开，顺序才可控。
+   *
+   * 失败不抛：报告页降级为「没拿到健康分」，但不影响其余内容生成。
+   * @returns {Promise<void>}
+   */
+  async function ensureArchHealth() {
+    if (backend === null) return
+    if (archCache.at !== 0 && Date.now() - archCache.at < 300_000) return
+    try {
+      const health = await backend.call('coderef_interpret', {
+        action: 'health',
+        project_path: projectRoot(),
+        // 必须显式 false：coderef_interpret 属于重型工具，不指定 background 时
+        // 内核默认后台化，返回的是 task_id 而不是健康分——那样拿到的 health
+        // 里根本没有 score，报告页就只能写「没拿到」。这一点踩过：
+        // 日志里出现过「后台: xxx coderef_interpret」，就是它在后台跑。
+        background: false,
+      })
+      if (health?.ok === true) {
+        archCache.health = health
+        // dimensions 刻意不填：内核 health 不返回「五方面分项」，
+        // 把 tally（高危/中危/低危）摊成五个方面是错的——那是审计分级，不是架构维度。
+        // 宁可让那节照实说没拿到，也不编。
+        archCache.at = Date.now()
+      } else {
+        log.debug?.(`coderef-dsh: 健康分没拿到：${String(health?.error ?? '内核未返回 ok')}`)
+      }
+    } catch (error) {
+      log.debug?.(`coderef-dsh: 健康分取数失败：${String(error?.message ?? error)}`)
+    }
+  }
+  let plainReportWriter = null
+  plainReportWriter = createPlainReportWriter({
     projectRoot: () => projectRoot,
     probe: reportProbe,
+    // 架构汇报的两份数据（健康分）来自内核 coderef_interpret。
+    //
+    // 为什么取数不放在这里：这是**同步**回调（regenerate 是同步的），而取数要 await。
+    // 早先版本在这里起一个后台取数、取到了再重生成，结果页面先写盘写了「没拿到」，
+    // 而重生成那一步因为指纹相同被跳过（内容确实没变），分数永远进不了页面。
+    // 现在改成：取数由 ensureArchHealth() 在 regenerate **之前** await 完成，
+    // 这里只读缓存——职责单一，也不会再有先后顺序的问题。
+    archData: () => ({ health: archCache.health, dimensions: archCache.dimensions, askHuman }),
     chains: () => ({
       probe: probeChain.status(''),
       asset: assetChain.status(''),
@@ -1179,8 +1251,16 @@ export async function apply(ctx, config = {}) {
         // 四态投影：只喂真实存在的常驻数据；没有数据源的态如实标 unknown，
         // 不编造"健康"结论。report/innovation 目前无常驻数据源。
         // report 读本地产物，便宜；每轮刷新以跟上审计落盘。
-        await safe('report-refresh', () => {
+        await safe('report-refresh', async () => {
           reportProbe.refresh()
+          // 先取健康分，再生成报告页——顺序很关键。
+          //
+          // 之前是「先 regenerate、后台再取健康分」，而 regenerate 里 archData
+          // 返回的是还没到手的缓存（空），于是页面永远写「没有拿到可用的健康分」，
+          // 等数据回来时这一轮已经结束了。改成先 await 取数再生成，一次写好。
+          //
+          // 取数只在缓存过期时才做（5 分钟），平常这一句是同步返回，不拖慢。
+          await ensureArchHealth()
           // 刷新完顺手确认报告页是新的。
           // 之前 assemble.js 全库 0 引用，页面停在 12-04——侧栏指着旧货，
           // 用户按三天前的结论做判断。这里接上，数据变了才重写（不每轮写盘）。
@@ -1218,7 +1298,7 @@ export async function apply(ctx, config = {}) {
               ? {
                   status: reportState.available ? 'attention' : 'unknown',
                   // 优先用统一口径（和报告标题段同源）；拿不到才退回旧结论函数。
-                  summary: auditOneLine(reportState.tally) || auditConclusion(reportState),
+                  summary: auditOneLine(reportState.tally, askHuman) || auditConclusion(reportState, askHuman),
                   fresh: reportState.fresh !== false,
                 }
               : {

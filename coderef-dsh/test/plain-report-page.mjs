@@ -267,4 +267,66 @@ check('0 字节的报告页等同于没有（写了但没写成）', () => {
   assert.equal(p.status().htmlPath, '')
 })
 
+// ── 架构汇报的数据注入（健康分） ──
+//
+// 这一组的存在理由：assemble 的 health 默认 {}、dimensions 默认 []，
+// 调用方原来两个都没传，于是页面永远写「这次没有拿到可用的健康分」。
+// 那是「没人给它数据」，不是「数据缺失」——这两件事在页面上长得一模一样，
+// 所以必须用测试把「给了数据就该出现」钉住。
+
+check('给了健康分，页面就要写出来（不能还是「没拿到」）', () => {
+  const root = mkdtempSync(join(tmpdir(), 'plain-health-'))
+  const w = createPlainReportWriter({
+    projectRoot: () => root,
+    probe: { status: () => STATUS, allFindings: () => FINDINGS.map(f => ({ ...f })) },
+    chains: () => ({}),
+    archData: () => ({ health: { ok: true, audit_ran: true, score: 64, score_label: '有偏高风险' } }),
+    log: quiet,
+  })
+  const made = w.regenerate()
+  assert.equal(made.ok, true, made.reason ?? '')
+  const html = readFileSync(join(root, ...INDEX), 'utf8')
+  assert.ok(html.includes('64'), '页面里应出现实际分数 64')
+  assert.equal(html.includes('没有拿到可用的健康分'), false, '给了分数却仍说「没拿到」')
+})
+
+check('没给健康分时仍如实说「没拿到」——不编分数', () => {
+  const root = mkdtempSync(join(tmpdir(), 'plain-noh-'))
+  const w = createPlainReportWriter({
+    projectRoot: () => root,
+    probe: { status: () => STATUS, allFindings: () => FINDINGS.map(f => ({ ...f })) },
+    chains: () => ({}),
+    log: quiet,
+  })
+  const made = w.regenerate()
+  assert.equal(made.ok, true, made.reason ?? '')
+  const html = readFileSync(join(root, ...INDEX), 'utf8')
+  assert.ok(
+    html.includes('没有拿到可用的健康分') || html.includes('没拿到'),
+    '没有数据时必须如实说没拿到，不能装作有结论',
+  )
+})
+
+check('health 变了要重写页面（不能因为「内容没变」永远停在旧页）', () => {
+  const root = mkdtempSync(join(tmpdir(), 'plain-hchange-'))
+  let score = 64
+  const w = createPlainReportWriter({
+    projectRoot: () => root,
+    probe: { status: () => STATUS, allFindings: () => FINDINGS.map(f => ({ ...f })) },
+    chains: () => ({}),
+    archData: () => ({ health: { ok: true, audit_ran: true, score, score_label: 'x' } }),
+    log: quiet,
+  })
+  const first = w.regenerate()
+  assert.equal(first.ok, true)
+  const htmlBefore = readFileSync(join(root, ...INDEX), 'utf8')
+
+  score = 80
+  const second = w.regenerate()
+  assert.equal(second.ok, true)
+  assert.notEqual(second.skipped, true, '分数变了却跳过了重写')
+  const htmlAfter = readFileSync(join(root, ...INDEX), 'utf8')
+  assert.notEqual(htmlBefore, htmlAfter, '页面内容应随分数变化')
+})
+
 console.log(`\n  ${passed} checks passed`)

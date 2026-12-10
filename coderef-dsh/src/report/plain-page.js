@@ -44,11 +44,12 @@ const STALE_TOLERANCE_MS = 1000
  * @param {() => string} options.projectRoot
  * @param {{ allFindings?: () => any[], status?: () => any }} options.probe report-probe 实例
  * @param {() => Record<string, unknown>} [options.chains] 各流程 status 快照
+ * @param {() => { health?: any, dimensions?: any, askHuman?: boolean }} [options.archData] 架构汇报的数据来源
  * @param {{ warn?: Function, info?: Function }} [options.log]
  * @param {any} [options.fs] 可注入（测试用假 fs 验「失败不留半截」），默认 node:fs
  * @returns {{ regenerate: () => { ok: boolean, path?: string, key?: string, reason?: string, bytes?: number, skipped?: boolean } }}
  */
-export function createPlainReportWriter({ projectRoot, probe, chains, log, fs } = {}) {
+export function createPlainReportWriter({ projectRoot, probe, chains, archData, log, fs } = {}) {
   const io = fs && typeof fs === 'object' ? fs : nodeFs
   /** 上次生成时的指纹：纯内存优化，数据没变就不必再读一次盘。 */
   let lastKey = ''
@@ -79,10 +80,29 @@ export function createPlainReportWriter({ projectRoot, probe, chains, log, fs } 
     }
 
     const findings = typeof probe?.allFindings === 'function' ? probe.allFindings() : []
+    // 架构汇报那两段（健康分、五个方面）原来一直是空的：
+    // assemble 的 health 默认 {}、dimensions 默认 []，而调用方两个都没传，
+    // 于是页面永远写「这次没有拿到可用的健康分」。这不是数据缺失，是没人给它数据。
+    // 现在由调用方注入取数函数；拿不到就保持空，页面照旧如实说「没拿到」。
+    let arch = {}
+    try {
+      arch = typeof archData === 'function' ? (archData() ?? {}) : {}
+
+    } catch (error) {
+      log?.warn?.(`coderef-dsh: 架构汇报取数失败：${String(error?.message ?? error)}`)
+      arch = {}
+    }
     let assembled
     try {
       assembled = assemblePlainReports({
         findings,
+        // confirm 策略：auto 下报告不写「需要你拍板」，改说「我按判定处理」。
+        // 这一句必须传进去，否则报告页会一边说「不用你管」一边说「等你拍板」。
+        askHuman: arch.askHuman !== false,
+        // 只在真有内容时传：空对象会让「五个方面」渲染成五行「证据不足」，
+        // 那比不传更像结论，反而误导。
+        ...(arch.health && Object.keys(arch.health).length > 0 ? { health: arch.health } : {}),
+        ...(Array.isArray(arch.dimensions) && arch.dimensions.length > 0 ? { dimensions: arch.dimensions } : {}),
         chains: typeof chains === 'function' ? chains() : {},
         meta: {
           project: base,

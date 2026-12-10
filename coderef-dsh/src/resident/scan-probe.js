@@ -4,11 +4,14 @@
  * 设计要点：
  *   - 默认 5 分钟一次；窗口内的 refresh 复用上一轮，不碰内核（force 除外）。
  *   - 同一 `file:line:rule` 只报第一次，Set 记住已经注入过的条目。
+ *   - 已知误报（`KNOWN_FALSE_POSITIVES`，与人话报告同一张表）不计入「要紧」，
+ *     也不进注入列表：同一条 AGENT-SEC-36 不能一边被报告判为误报、一边被巡检报成高危。
  *   - 每一条注入都带驱动数据量（"本次检查 N 个文件 / M 条发现"）。
  *     0 条发现的真实结论也要写清楚样本量，不能只说"无问题"。
  *   - 走 gates.js 的空值闸门：`status` 不对、计数对不上、文件数为 0 都不放行。
  *   - 失败不抛给调用方；失败时 summary() 返回空串，宁可这一轮不注入。
  */
+import { KNOWN_FALSE_POSITIVES } from '../report/tech-plain.js'
 import { assertResidentAllowed } from './allowlist.js'
 import { createEmptyGate } from './gates.js'
 
@@ -170,7 +173,9 @@ export function createScanProbe({ backend, projectRoot, log, options = {} } = {}
       const findings = settled.findings
       const files = toCount(settled.summary.total_files)
       const total = findings.length
-      const high = findings.filter(isHigh)
+      // 已知误报只计数、不要求人处理；「要紧」必须扣掉它们。
+      const knownFalse = findings.filter(isKnownFalsePositive)
+      const high = findings.filter(finding => isHigh(finding) && !isKnownFalsePositive(finding))
       const fresh = []
       for (const finding of high) {
         const key = findingKey(finding)
@@ -183,6 +188,7 @@ export function createScanProbe({ backend, projectRoot, log, options = {} } = {}
         files,
         total,
         high: high.length,
+        ignored: knownFalse.length,
         fresh,
         maxFindings,
         dimension: typeof settled.dimension === 'string' && settled.dimension.length > 0
@@ -218,20 +224,24 @@ export function createScanProbe({ backend, projectRoot, log, options = {} } = {}
 
 /**
  * 注入文本。样本量始终在第一行，0 条发现也照写。
- * @param {{ files: number, total: number, high: number, fresh: any[], maxFindings: number, dimension: string }} facts
+ * @param {{ files: number, total: number, high: number, ignored: number, fresh: any[], maxFindings: number, dimension: string }} facts
  */
-function render({ files, total, high, fresh, maxFindings, dimension }) {
+function render({ files, total, high, ignored = 0, fresh, maxFindings, dimension }) {
   // 原来写「本次检查 118 个文件 / 3 条发现（agent 维度，高危 3 条）」——
   // 「agent 维度」和「3 条 / 3 条」这种重复计数，用户读完不知道要不要动手。
   // 改成：先说后果（会不会被人利用），再点名是哪几处。
   const dimPlain = DIMENSION_PLAIN[dimension] ?? ''
   const scope = dimPlain ? `（只看${dimPlain}）` : ''
-  const head = `[巡检] 看了 ${files} 个文件${scope}：${total > 0 ? `${total} 处可能出问题` : '没发现问题'}`
-  if (fresh.length === 0) return `${head}，这轮没有新冒出来的`
-  if (high > 0) {
-    return [`${head}，其中 ${high} 处比较要紧（可能被人钻空子）`, ...freshLines(fresh, maxFindings)].join('\n')
-  }
-  return [`${head}，这轮新冒出来 ${fresh.length} 处`, ...freshLines(fresh, maxFindings)].join('\n')
+  const base = `[巡检] 看了 ${files} 个文件${scope}`
+  if (total === 0) return `${base}：没发现问题`
+  const actionable = Math.max(0, total - ignored)
+  // 全是已知误报时要说清楚「查过了、没问题」，不能让人以为漏查了。
+  if (actionable === 0) return `${base}：${total} 处发现都是已知误报，不用管`
+  const fpNote = ignored > 0 ? `（已剔除 ${ignored} 处已知误报）` : ''
+  const head = `${base}：${actionable} 处可能出问题${fpNote}`
+  if (high === 0) return `${head}，没有要紧的`
+  if (fresh.length === 0) return `${head}，其中 ${high} 处比较要紧，这轮没有新冒出来的`
+  return [`${head}，其中 ${high} 处比较要紧（可能被人钻空子）`, ...freshLines(fresh, maxFindings)].join('\n')
 }
 
 /** 新发现的逐条说明：人话标题 + 在哪，不再带 [high] 这种等级前缀。 */
@@ -262,6 +272,24 @@ function findingKey(finding) {
 /** @param {any} finding */
 function ruleOf(finding) {
   return String(finding?.rule ?? finding?.id ?? finding?.code ?? finding?.title ?? '?')
+}
+
+/**
+ * 规则 ID：优先显式字段（`rule` / `code`），否则从标题的 `[RULE-ID]` 前缀取。
+ * 只认全大写的规则号，避免把 `id` 里的 uuid 当成规则 ID。
+ * @param {any} finding
+ */
+function ruleIdOf(finding) {
+  const explicit = String(finding?.rule ?? finding?.code ?? '').trim().toUpperCase()
+  if (/^[A-Z][A-Z0-9-]*$/.test(explicit)) return explicit
+  const match = titleOf(finding).match(/^\s*\[([A-Za-z0-9][A-Za-z0-9-]*)\]/)
+  return match ? match[1].toUpperCase() : ''
+}
+
+/** 该条是否已登记为误报——与 tech-plain 的人话报告共用同一张表。 */
+function isKnownFalsePositive(finding) {
+  const id = ruleIdOf(finding)
+  return id !== '' && Object.prototype.hasOwnProperty.call(KNOWN_FALSE_POSITIVES, id)
 }
 
 /** @param {any} finding */

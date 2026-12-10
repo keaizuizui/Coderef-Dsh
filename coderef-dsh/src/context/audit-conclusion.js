@@ -93,15 +93,27 @@ function labelOfTop(item) {
  *
  * 对「听不懂的人」说话的要点：先说他该做什么，再指最要紧的那一个。
  * 不写「N 条要你拍板」——「拍板」是内部行话，「件」才是人话。
+ *
+ * @param {string[]} top 最要紧的几条（带标题）
+ * @param {boolean} [askHuman] confirm 策略：false（auto）时不问人
  */
-function decideLine(top) {
+function decideLine(top, askHuman = true) {
   const count = top.length
   const labels = [...new Set(top.map(labelOfTop).filter((label) => label !== ''))].slice(0, 2)
+  const where = labels.length > 0 ? `，主要在${labels.join('、')}` : ''
+  if (!askHuman) {
+    // auto：这些是「我按判定处理的东西」，不是「等你决定的单子」。
+    // 原来这里照样说「等你拿主意…想看吗？」——注入和报告都在等一个人来点，
+    // 而人根本没打算点，AI 于是被推着去问。这是「什么都不知道就问问问」的一半成因。
+    if (count === 1) {
+      return labels.length > 0 ? `我按判定处理 1 件：${labels[0]}` : '我按判定处理 1 件，明细在报告里'
+    }
+    return `我按判定处理 ${count >= 3 ? '至少 3' : count} 件${where}`
+  }
   if (count === 1) {
     return labels.length > 0 ? `有 1 件等你拿主意：${labels[0]}。要我细说吗？` : '有 1 件等你拿主意，展开能看到在哪'
   }
   const head = count >= 3 ? '至少 3 件' : `${count} 件`
-  const where = labels.length > 0 ? `，主要在${labels.join('、')}` : ''
   return `${head}等你拿主意${where}。想看吗？`
 }
 
@@ -111,16 +123,22 @@ function decideLine(top) {
  * 这里最容易犯两个错：一是把「高危 4 / 中危 15 / 低危 1」三档数字堆在一起，
  * 二是不说「所以跟你有什么关系」。改法：一句话给出结论（要不要动手），再给一个选择。
  */
-function quietLine(status, high, medium, low) {
+function quietLine(status, high, medium, low, askHuman) {
   if (high !== null && high > 0) {
     // 有「高危」但都核实为误报：用户真正关心的是「我还用不用管」
     if (medium !== null && medium > 0) {
-      return `${high} 件查下来是误报，另 ${medium} 件不急。想看那 ${medium} 件吗？`
+      // auto 下不能问「想看那 N 件吗？」——那是在向人索要一个决定，
+      // 而 auto 的全部意思就是「不用人决定」。想看的入口在报告页，不必在这里问。
+      return askHuman
+        ? `${high} 件查下来是误报，另 ${medium} 件不急。想看那 ${medium} 件吗？`
+        : `${high} 件查下来是误报，另 ${medium} 件不急（明细在报告里）`
     }
     return `${high} 件查下来都是误报，不用管`
   }
   if (medium !== null && medium > 0) {
-    return `${medium} 个地方能改进，都不急。想看最值得动的几个吗？`
+    return askHuman
+      ? `${medium} 个地方能改进，都不急。想看最值得动的几个吗？`
+      : `${medium} 个地方能改进，都不急（明细在报告里）`
   }
   if (low !== null && low > 0) {
     return `${low} 个都是小建议，不用管`
@@ -156,9 +174,10 @@ function fit(body, suffix) {
  *   fresh?: boolean | null,
  *   reason?: string,
  * } | null | undefined} status report-probe.status() 的形状（允许更少字段）
+ * @param {boolean} [askHuman] confirm 策略：false（auto）时措辞改成「我按判定处理」
  * @returns {string} 不超过 60 字的中文结论
  */
-export function auditConclusion(status) {
+export function auditConclusion(status, askHuman = true) {
   const obj = isObject(status) ? status : {}
 
   if (obj.available !== true) {
@@ -170,6 +189,6 @@ export function auditConclusion(status) {
   const low = countOf(obj.low)
   const top = Array.isArray(obj.top) ? obj.top.filter(isObject) : []
 
-  const body = top.length > 0 ? decideLine(top) : quietLine(obj, high, medium, low)
+  const body = top.length > 0 ? decideLine(top, askHuman) : quietLine(obj, high, medium, low, askHuman)
   return fit(body, staleSuffix(obj))
 }

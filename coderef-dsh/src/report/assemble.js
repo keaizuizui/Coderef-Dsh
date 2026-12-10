@@ -95,9 +95,10 @@ function markdownToHtml(markdown) {
  * @param {Array<Record<string, unknown>>|Record<string, Record<string, unknown>>} [input.dimensions] 评分卡分项
  * @param {Record<string, unknown>} [input.chains] 各流程 status（probe/retrofit/asset/governance/resident）
  * @param {Record<string, unknown>} [input.meta] `{ project, scannedFiles, scanTs }`
+ * @param {boolean} [input.askHuman] confirm 策略：false（auto）时报告不写「需要你拍板」
  * @returns {{ markdown: string, html: string, noise: {total:number, ignoreCount:number, realHigh:number} }}
  */
-export function assemblePlainReports({ health = {}, findings = [], dimensions = [], chains = {}, meta = {} } = {}) {
+export function assemblePlainReports({ health = {}, findings = [], dimensions = [], chains = {}, meta = {}, askHuman = true } = {}) {
   const safeMeta = meta && typeof meta === 'object' ? meta : {}
 
   // 降噪结论只算一次，喂给架构报告——这是三份报告不矛盾的关键。
@@ -107,10 +108,10 @@ export function assemblePlainReports({ health = {}, findings = [], dimensions = 
     return sev === 'critical' || sev === 'blocker' || sev === 'high'
   }).length
 
-  const tech = renderTechReport(findings, safeMeta)
+  const tech = renderTechReport(findings, safeMeta, askHuman)
   const arch = renderArchReport(health, dimensions, {
     ...safeMeta,
-    noise: { verifiedHigh: realHigh, filtered: stats.ignoreCount },
+    noise: { verifiedHigh: realHigh, filtered: stats.ignoreCount, askHuman },
   })
   const flow = renderFlowReport(chains, safeMeta)
 

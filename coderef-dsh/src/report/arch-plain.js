@@ -384,13 +384,23 @@ export function renderArchReport(health, dimensions = [], meta = {}) {
   const verifiedHigh = noiseParam !== null && Number.isFinite(noiseParam.verifiedHigh)
     ? Math.trunc(noiseParam.verifiedHigh)
     : null
-  lines.push(verifiedHigh === null ? '## 需要你拍板的' : `## 需要你拍板的（${verifiedHigh} 条）`, '')
+  // auto 下不能写「需要你拍板」——报告本身没有确认按钮，这句话只会让人以为
+  // 有一批决定在等他，进而让 AI 觉得「应该去问」。改说「我按判定要处理的」。
+  const askHuman = noiseParam === null || noiseParam.askHuman !== false
+  const heading = askHuman ? '需要你拍板的' : '我按判定要处理的'
+  lines.push(verifiedHigh === null ? `## ${heading}` : `## ${heading}（${verifiedHigh} 条）`, '')
   if (verifiedHigh === null) {
-    lines.push('这次没有拿到逐条核实的结论，有几件要你拍板以下方「技术汇报」的说法为准。')
+    lines.push(askHuman
+      ? '这次没有拿到逐条核实的结论，有几件要你拍板以下方「技术汇报」的说法为准。'
+      : '这次没有拿到逐条核实的结论，下面「技术汇报」会说明哪几件我按判定处理。')
   } else if (verifiedHigh === 0) {
-    lines.push('这次没有需要你拍板的事——逐条核实后没有剩下的真问题。')
+    lines.push(askHuman
+      ? '这次没有需要你拍板的事——逐条核实后没有剩下的真问题。'
+      : '这次没有需要你决定的事——逐条核实后没有剩下的真问题。')
   } else {
-    lines.push(`有 ${verifiedHigh} 件要你拿主意，逐条写在下面的「技术汇报」里，那儿写清了每件该怎么办。`)
+    lines.push(askHuman
+      ? `有 ${verifiedHigh} 件要你拿主意，逐条写在下面的「技术汇报」里，那儿写清了每件该怎么办。`
+      : `有 ${verifiedHigh} 件我按判定要处理，逐条写在下面的「技术汇报」里，那儿写清了每件该怎么办。`)
   }
   lines.push('')
 

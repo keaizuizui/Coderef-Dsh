@@ -302,7 +302,7 @@ function isCount(value) {
  * @param {{ total?: unknown, ignore?: unknown, attention?: unknown, falsePositive?: unknown }} tally
  * @returns {string} 不超过 60 字；拿不到可信计数时为空串
  */
-export function auditOneLine(tally) {
+export function auditOneLine(tally, askHuman = true) {
   if (tally === null || typeof tally !== 'object') return ''
   const { total, ignore, attention, falsePositive } = tally
   if (!isCount(total) || !isCount(ignore) || !isCount(attention)) return ''
@@ -311,6 +311,12 @@ export function auditOneLine(tally) {
 
   if (total === 0) return '这次没发现问题'
   if (attention === 0) return `${total} 条查完了：${ignore} 条是误报或建议，没有要你动手的`
+  // auto：不问人。原来这里写「N 条要你拿主意。想看那 N 条吗？」——
+  // 侧栏和注入都带着这句话进模型上下文，模型读到的信号是「有人在等我决定」，
+  // 于是它去调 ask_user_question 问「先办哪件」。而人根本没打算决定。
+  if (!askHuman) {
+    return `${total} 条里 ${ignore} 条不用管，${attention} 条我按判定处理（明细在报告里）`
+  }
   if (ignore === 0) return `${total} 条都要你拿主意，去报告里看是哪几件`
   const fp = falsePositive > 0 ? `（其中误报 ${falsePositive} 条）` : ''
   return `${total} 条里 ${ignore} 条不用你管${fp}，${attention} 条要你拿主意。想看那 ${attention} 条吗？`
@@ -415,16 +421,19 @@ function renderIgnoreSection(ignore) {
 }
 
 /** 渲染需要用户行动的两段。 */
-function renderActionSections(mustDecide, discuss) {
+function renderActionSections(mustDecide, discuss, askHuman = true) {
   const blocks = []
   let index = 0
 
   // 这里的条数就是架构汇报「需要你拍板」用的那个数：两边都来自
   // classifyFindings 的 mustDecide，谁要改判据只能改那一处，不能各写一套。
-  blocks.push(`## 需要你拍板的（${mustDecide.length} 条）`)
+  // auto 下不能写「需要你拍板」：报告没有确认按钮，这句话只会在 AI 的上下文里
+  // 变成「有人欠我一批决定」，于是它去问人。改说「我按判定要处理的」。
+  const heading = askHuman ? '需要你拍板的' : '我按判定要处理的'
+  blocks.push(`## ${heading}（${mustDecide.length} 条）`)
   blocks.push('')
   if (mustDecide.length === 0) {
-    blocks.push('这次没有需要你拍板的事。')
+    blocks.push(askHuman ? '这次没有需要你拍板的事。' : '这次没有需要你决定的事。')
     blocks.push('')
   } else {
     for (const finding of mustDecide) {
@@ -474,7 +483,7 @@ function renderOneThing(mustDecide, discuss) {
  * @param {{ scannedFiles?: number, totalFiles?: number, scanTime?: string }} [meta]
  * @returns {string} Markdown 字符串
  */
-export function renderTechReport(findings, meta = {}) {
+export function renderTechReport(findings, meta = {}, askHuman = true) {
   const { mustDecide, discuss, ignore } = classifyFindings(findings)
   // 标题段的每个数字都从同一份计数取：不用管 + 要关注 = 发现总数，
   // 并且把「不用管」拆成误报 / 建议，读者自己相加也能对上。
@@ -492,12 +501,15 @@ export function renderTechReport(findings, meta = {}) {
     ? `这次检查完成，发现 ${tally.total} 条。`
     : `这次检查了 ${scanned} 个文件，发现 ${tally.total} 条。`
   head.push(`> ${scope}**其中 ${tally.ignore} 条不用你管**${ignoreBreakdown(tally)}，`)
-  head.push(`> 真正需要你关注的是 ${tally.attention} 条。`)
+  head.push(askHuman
+    ? `> 真正需要你关注的是 ${tally.attention} 条。`
+    // auto：不向人要决定。说「我按判定处理」，并说明依据留在哪。
+    : `> 其中 ${tally.attention} 条我按判定处理（依据逐条写在下面）。`)
 
   const parts = [
     head.join('\n'),
     renderIgnoreSection(ignore),
-    renderActionSections(mustDecide, discuss),
+    renderActionSections(mustDecide, discuss, askHuman),
     renderOneThing(mustDecide, discuss),
   ]
 

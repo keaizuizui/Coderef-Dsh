@@ -72,7 +72,11 @@ export function createGovernanceProbe({ backend, projectRoot, log, digest, inter
    */
   function headline() {
     if (kind === 'not_started') return '还没查过代码里的老问题。要我查一遍吗？'
-    if (kind === 'clear') return '老问题查过了，没有需要你拿主意的'
+    if (kind === 'clear') {
+      return askHuman
+        ? '老问题查过了，没有需要你拿主意的'
+        : '老问题查过了，没有遗留的'
+    }
     if (kind === 'pending') {
       const open = facts.open
       // confirm=auto：这些不是「等你的决定」，只是「手上还有没处理的老问题」。
@@ -115,7 +119,11 @@ export function createGovernanceProbe({ backend, projectRoot, log, digest, inter
       return `${LABEL}这项目还没查过代码里的老问题。${OFFER_SCAN}`
     }
     if (kind === 'clear') {
-      return `${LABEL}老问题查过了，没有需要你拿主意的（累计查过 ${facts.total} 项）`
+      // auto 下连「没有需要你拿主意的」也不该说——那句仍然暗示「本来可能有」，
+      // 而 auto 的意思是这件事根本不归人管。说「没有遗留老问题」就够。
+      return askHuman
+        ? `${LABEL}老问题查过了，没有需要你拿主意的（累计查过 ${facts.total} 项）`
+        : `${LABEL}老问题查过了，没有遗留的（累计查过 ${facts.total} 项）`
     }
     if (kind === 'pending') {
       const head = !askHuman
