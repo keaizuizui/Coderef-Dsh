@@ -35,7 +35,7 @@
 | 梦是一个工具（要人 `run`） | 梦是常驻观察者，写文件就叫醒它 | `src/resident/dream.js` + `src/skill/dream-protocol.js` |
 | 结论是给人看的 HTML 文档 | 结论是**四态注入 + 侧栏卡片 + 人话报告** | `src/context/` + `src/report/` |
 | 意图靠模型的记性 | 意图写成**可编译规则**，能编译的进 guard | `src/intent/compile.js` + `src/guards/` |
-| 工具面 59 个，模型自己挑 | 工具面 54 条，收回到调用方手里 | `src/tools/registry.js` |
+| 工具面 59 个，模型自己挑 | 工具面 55 条，收回到调用方手里 | `src/tools/registry.js` |
 
 > 5.X 已验证的审计口径、图谱模型与治理语义作为 6.X 的设计输入**原样保留**；
 > MCP 接口层不再作为交付形态。
@@ -52,7 +52,7 @@
 │                   侧栏「项目助理」：四态卡片 / 流程 / 环境标记  │
 ├───────────────────────────────────────────────────────────────┤
 │  coderef-dsh      Host 侧插件（coderef-dsh）                   │
-│   工具面   54 条声明（src/tools/declarations/，58 个文件）      │
+│   工具面   55 条声明（src/tools/declarations/，59 个文件）      │
 │   守卫     8 处（src/guards/：change / deny / deniable /        │
 │                  gov-confirm / imports / patch / shell / index）│
 │   常驻     两条线（scan-probe 保底 / report-probe 人话报告）    │
@@ -74,9 +74,9 @@ CodeRef 反过来——**审计、图谱、架构诊断、流程验证、变更�
 
 ---
 
-## 三条主线：54 个工具不是散件，是一条链
+## 三条主线：55 个工具不是散件，是一条链
 
-54 条声明虽多，但它们在**三条互不重叠的主线**上，每条线有自己的触发条件与出口。
+55 条声明虽多，但它们在**三条互不重叠的主线**上，每条线有自己的触发条件与出口。
 编排不靠模型自觉，靠 `src/resident/gates.js` 的门强制转场。
 
 ```
@@ -114,8 +114,8 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 
 | 主张 | 实测 | 怎么自己验 |
 |---|---|---|
-| **工具面已收敛** | **54 条声明**（5.X 的 59 − 移出 8 + 新增 3），全部经真 Host 的 `ctx.tools.definitions()` 注册成功 | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
-| **测试不是摆设** | **105 个测试文件**、**1638 项断言**；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
+| **工具面已收敛** | **55 条声明**（5.X 的 59 − 移出 8 + 新增 4），全部经真 Host 的 `ctx.tools.definitions()` 注册成功 | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
+| **测试不是摆设** | **108 个测试文件**、**1662 项断言**；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
@@ -444,9 +444,9 @@ fs.watch 监听文件变化
 
 ---
 
-## 54 条工具是怎么来的
+## 55 条工具是怎么来的
 
-算式：**5.X 的 59 − 移出工具面的 8 + 6.X 新增的 3 = 54**。
+算式：**5.X 的 59 − 移出工具面的 8 + 6.X 新增的 4 = 55**。
 
 「收敛」不等于「删功能」。判断标准只有一条：**能被模型随意调用的工具，必须有能力对自己的答案负责**；
 负不起的，收回到调用方手里。
@@ -546,9 +546,9 @@ fs.watch 监听文件变化
 │   │   ├── resident/    常驻链（10 个文件，含 gates / allowlist）
 │   │   ├── roles/       角色与权限（4 个文件）
 │   │   ├── skill/       阶段 / 资产 / 梦协议 / 任务队列（10 个文件）
-│   │   └── tools/       54 条声明 + registry（58 个文件）
+│   │   └── tools/       55 条声明 + registry（59 个文件）
 │   ├── intent/          意图规则 JSON（L0/L1/L2 分层，人写的）
-│   └── test/            105 个测试文件（含诚实门）
+│   └── test/            108 个测试文件（含诚实门）
 ├── coderef-ui/          Client 侧插件（侧栏）
 ├── patches/             内核补丁
 ├── route/               测试环境分层路由（开发空间 / 测试空间分流）
@@ -575,7 +575,7 @@ fs.watch 监听文件变化
 | **运行时行为层** | 真内核 stdio 实调：合法/非法参数、降级路径、落盘契约 | `test/kernel-bridge.mjs`、`*-real.mjs` |
 | **端到端闭环层** | 真实项目上跑审计 + 图谱 + 报告，断言产物形状 | `test/resident.mjs`、`graph-keeper.mjs` |
 
-**全量基线**：`node test/run-all.mjs` → **105 个测试文件、1638 项断言**（末行给出实时统计）。
+**全量基线**：`node test/run-all.mjs` → **108 个测试文件、1662 项断言**（末行给出实时统计）。
 判定层自成一套测试：`python -m pytest -q`，LLM 全打桩，不联网。
 
 **诚实门**（这条是设计出来的，不是碰巧）：

@@ -64,6 +64,9 @@ import { createDreamProtocol } from './skill/dream-protocol.js'
 import { createStageMachine, createPersistentStageMachine } from './skill/stages.js'
 import { createTaskQueue } from './skill/task-queue.js'
 import { createProbeChain, PROBE_STAGES, probeNote } from './skill/probe.js'
+// 工具声明里的 probe 默认自建一条链；宿主必须把真链绑上去，
+// 否则模型调 coderef_probe 看到的是另一条链的进度——和注入里说的对不上。
+import { bindProbeChain } from './tools/declarations/probe.js'
 import { createAssetChain, ASSET_STAGES, assetNote } from './skill/asset.js'
 // 别名：guards/index.js 已有同名 createIntentGuard（写入拒绝守卫），
 // 这里是 resident 侧的意图盘查，两者职责不同，不能覆盖。
@@ -939,6 +942,8 @@ export async function apply(ctx, config = {}) {
     projectRoot: () => projectRoot,
     log,
   })
+  // 绑定到真链：模型用 coderef_probe 查进度/推进时，看到的就是注入里那条链。
+  bindProbeChain(probeChain)
   const assetChain = createAssetChain({
     stages: createStageMachine({ stages: ASSET_STAGES }),
     backend,
@@ -1250,11 +1255,29 @@ export async function apply(ctx, config = {}) {
         bans: bansState,
       }),
       readDream: options.dream === false ? undefined : () => readDream(projectRoot),
-      // Architecture identity is inject-only (never a guard) and opt-in: no
-      // configured reader means no architecture line, never a fabricated verdict.
+      // 架构身份是「读」不是「守卫」；YAML 配置里传不了函数，所以必须给默认 reader。
+      // 用户显式传函数时优先用用户的（向后兼容）；默认只读内核落盘的 identity 列表。
+      // 文件不存在/坏了都返回空数组：渲染层会如实说「无架构身份数据」，绝不编造 verdict。
       readArchitecture: typeof options.readArchitecture === 'function'
         ? options.readArchitecture
-        : undefined,
+        : () => {
+            // projectRoot 在 apply() 开头已是 resolve() 出来的字符串，不是函数。
+            const file = join(projectRoot, '.coderef', 'arch', 'identity.json')
+            try {
+              if (!existsSync(file)) return []
+              const parsed = JSON.parse(readFileSync(file, 'utf8'))
+              // 只认渲染层消费的 identity 数组；内核字段名也允许包一层。
+              // 形状不对就当没有，不能把别的字段当结论注入。
+              if (Array.isArray(parsed)) return parsed
+              if (Array.isArray(parsed?.identity)) return parsed.identity
+              log.warn?.(`coderef-dsh: 架构身份文件形状不对（${file}），按无数据处理`)
+              return []
+            } catch (error) {
+              // 坏 JSON / 权限问题只记日志并降级，不能让 pre-step 挂掉。
+              log.warn?.(`coderef-dsh: 架构身份读取失败（${file}）：${String(error?.message ?? error)}`)
+              return []
+            }
+          },
       // Reading is also the scheduling point: a turn is starting, so whatever the
       // previous turn left dirty gets consolidated in the background, and this
       // turn reports the result from the run before it.

@@ -277,21 +277,21 @@ node test/kernel-bridge.mjs      # 真跑 Python 内核（握手 / 版本 / 真�
 ```
 
 每份测试的项数会随批次变化，**不要在文档里写死**——`run-all` 每跑一次就报一次真数。
-最近一次全量实测：**105 个测试文件、1638 项断言**。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **54 条工具声明**（`KERNEL_TOOL_SPECS` 实测），全部经真 Host 的 `ctx.tools.definitions()` 验证注册成功。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。
+最近一次全量实测：**108 个测试文件、1662 项断言**。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **55 条工具声明**（`KERNEL_TOOL_SPECS` 实测），全部经真 Host 的 `ctx.tools.definitions()` 验证注册成功。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。
 
-### 为什么是 54 条：与 5.x 的 59 个相比收敛了什么
+### 为什么是 55 条：与 5.x 的 59 个相比收敛了什么
 
-算式：**5.x 的 59 个 − 移出工具面的 8 个 + 6.x 新增的 3 个 = 54**。
+算式：**5.x 的 59 个 − 移出工具面的 8 个 + 6.x 新增的 4 个 = 55**。
 
 先说清「收敛」不等于「删功能」。那 8 个里，多数能力还在，只是**换了交付形态**——原来是模型随时能调的工具，现在是插件自己在内部调用的实现细节，或者干脆变成了一道护栏。理由是同一个：**能被模型随意调用的工具，必须有能力对自己的答案负责**；负不起的，就该收回到调用方手里。
 
 逐个去向（`coderef_architecture` / `change_guard` / `query` / `memory` / `dream` / `version` /
-`gov_board` / `gov_pipeline` 分别换成了什么）与新增的 3 个（`intent_bind` / `intent_card` / `task_list`），
-见根 README 的「54 条工具是怎么来的」一节，那里有两张对照表。
+`gov_board` / `gov_pipeline` 分别换成了什么）与新增的 4 个（`intent_bind` / `intent_card` / `task_list` / `probe`），
+见根 README 的「55 条工具是怎么来的」一节，那里有两张对照表。
 
 #### 口径提醒（别混读）
 
-- **54** = 模型面可见的声明条数（`KERNEL_TOOL_SPECS` 实测）。
+- **55** = 模型面可见的声明条数（`KERNEL_TOOL_SPECS` 实测）。
 - **59** = 5.x 内核声明的工具数（`coderef-ai/core/tools_manifest.py` 实测）。
 - 插件还会注册**宿主侧工具**（`coderef_retrofit_sign` / `coderef_gov_confirm` / `coderef_asset_chain`），它们**不进** `KERNEL_TOOL_SPECS`——因为签字是人做的动作，不该混进「模型能调」的内核工具表。所以「模型能看见几个」与「总共注册了几个」是两回事，混读会得出错误结论。
 

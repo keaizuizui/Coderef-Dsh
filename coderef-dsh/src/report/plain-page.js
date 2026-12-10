@@ -38,6 +38,95 @@ const PAGE_VERSION = 2
 const KEY_RE = /<!--\s*coderef-plain-report:([0-9a-f]{1,64})\s*-->/
 /** 页面比数据「老」多久算过期。1 秒容差吸收文件系统时间戳精度（见 describePlainReport）。 */
 const STALE_TOLERANCE_MS = 1000
+/**
+ * 渲染层认识的五个维度 id（含 `findings→audit`、`documentation→docs` 别名）。
+ * 只放行这些 id：未知 id 本来也会被渲染层丢掉，传下去只会变成噪音。
+ */
+const SCORECARD_DIM_IDS = new Set([
+  'structure', 'alignment', 'audit', 'findings', 'governance', 'docs', 'documentation',
+])
+
+/**
+ * 从内核落盘的记分卡读取「五个方面」分项。
+ *
+ * 为什么不用审计 findings 归并：findings 的 `category` 是**规则分类**
+ * （cicd / config / deps / security / tool_misuse …），不是架构维度；
+ * 它没有 `dimension` 字段，也没有任何可靠的 category→五方面映射。
+ * 硬按类别凑分数，就是把审计规则当成架构结论——编出来的，宁可不写。
+ * 为什么不用 health.tally：高危/中危/低危是审计分级，更不是五个方面。
+ *
+ * `.coderef/scorecard.json` 则是内核确定性聚合的旁路产物：每个维度自带
+ * score / status / reason，正是渲染层要的现成数据源。这里只读、不生成，
+ * 读不到就返回空数组，让页面照旧如实说「没拿到」。
+ *
+ * @param {any} io 文件读写口（测试可注入）
+ * @param {string} base 项目根
+ * @param {any} status report-probe 的状态（用于判断记分卡是否比本轮检查旧）
+ * @returns {Array<Record<string, unknown>>}
+ */
+function scorecardDimensions(io, base, status) {
+  if (typeof io.readFileSync !== 'function') return []
+  let card
+  try {
+    card = JSON.parse(io.readFileSync(join(base, '.coderef', 'scorecard.json'), 'utf8'))
+  } catch {
+    // 文件不存在或坏 JSON：按「没拿到」处理，绝不拿别的数硬凑五个方面。
+    return []
+  }
+  if (!card || typeof card !== 'object' || !Array.isArray(card.dimensions)) return []
+
+  const generatedAt = String(card.generated_at ?? '')
+  const scanTs = typeof status?.scanTs === 'string' ? status.scanTs : ''
+  const stale = isOlderThan(generatedAt, scanTs)
+
+  const dims = []
+  for (const item of card.dimensions) {
+    if (!item || typeof item !== 'object') continue
+    const id = typeof item.id === 'string' ? item.id.trim() : ''
+    if (!SCORECARD_DIM_IDS.has(id)) continue
+    const score = typeof item.score === 'number' && Number.isFinite(item.score) ? item.score : null
+    const reason = typeof item.reason === 'string' && item.reason.trim() ? item.reason.trim() : ''
+    if (stale) {
+      // 旧分数不能冒充本轮结论：保留 id，让渲染层说清「无法判断」的原因，
+      // 而不是回退成「这次没检查」——那也不符合事实。
+      dims.push({
+        id,
+        score: null,
+        status: 'unknown',
+        reason: `记分卡生成于 ${generatedAt || '未知时间'}，比本轮检查 ${scanTs} 旧，请重新生成记分卡`,
+      })
+      continue
+    }
+    if (score === null || ['unknown', 'error', 'not_applicable'].includes(item.status)) {
+      // 内核对证据不足的维度给 score=null + status=unknown，原样传下去；
+      // 渲染层会写「证据不足」并带上原因，不会自作主张给 0 分。
+      dims.push({ id, score: null, status: 'unknown', reason })
+    } else {
+      dims.push({ id, score, status: 'ok' })
+    }
+  }
+  return dims
+}
+
+/** 分项可以是数组，也可以是按 id 索引的对象（渲染层两种都收）；空的不算数据。 */
+function hasDimensions(value) {
+  return Array.isArray(value) ? value.length > 0
+    : (value !== null && typeof value === 'object' && Object.keys(value).length > 0)
+}
+
+/** 只在两边时间都能解析时才判旧；解析不了就不擅自降权（宁可少判断，不可误判）。 */
+function isOlderThan(generatedAt, scanTs) {
+  const a = Date.parse(generatedAt)
+  // 记分卡时间带 +08:00 这类时区，审计 scanTs 却是无时区的本地时间。
+  // 两边都在同一台机器上生成，所以给 scanTs 补上同一个时区再比，
+  // 否则在 UTC 机器上会把「同一轮」误判成差 8 小时。
+  const zone = /(?:Z|[+-]\d{2}:\d{2})$/.exec(generatedAt)?.[0] ?? ''
+  let scanText = String(scanTs ?? '').replace(' ', 'T')
+  if (zone && !/(?:Z|[+-]\d{2}:\d{2})$/.test(scanText)) scanText += zone
+  const b = Date.parse(scanText)
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return false
+  return a + STALE_TOLERANCE_MS < b
+}
 
 /**
  * @param {object} options
@@ -92,6 +181,11 @@ export function createPlainReportWriter({ projectRoot, probe, chains, archData, 
       log?.warn?.(`coderef-dsh: 架构汇报取数失败：${String(error?.message ?? error)}`)
       arch = {}
     }
+    // 分项数据源优先级：调用方显式给的 > 内核记分卡快照 > 没有（页面照实说证据不足）。
+    // 读盘失败已被 scorecardDimensions 吞掉并降级，不能让报告页因为一个可选产物挂掉。
+    const dimensions = hasDimensions(arch.dimensions)
+      ? arch.dimensions
+      : scorecardDimensions(io, base, status)
     let assembled
     try {
       assembled = assemblePlainReports({
@@ -102,11 +196,10 @@ export function createPlainReportWriter({ projectRoot, probe, chains, archData, 
         // 只在真有内容时传：空对象会让「五个方面」渲染成五行「证据不足」，
         // 那比不传更像结论，反而误导。
         ...(arch.health && Object.keys(arch.health).length > 0 ? { health: arch.health } : {}),
-        // dimensions 目前恒不传：内核 health 不返回「五方面分项」，
-        // 硬把审计分级（高危/中危/低危）摊成五个架构维度是假的。
-        // 这个扩展点刻意留着：将来内核真给了分项，调用方填 archData().dimensions 即可，
-        // 不用再改这里。现状（恒为 undefined）会在报告里如实写「这次没检查」。
-        ...(Array.isArray(arch.dimensions) && arch.dimensions.length > 0 ? { dimensions: arch.dimensions } : {}),
+        // dimensions：优先用调用方直接给的分项（扩展点保持开放）；
+        // 调用方没给时读内核落盘的记分卡。绝不用 tally 或 findings.category 编五方面——
+        // 前者是审计分级，后者是规则分类，都不是架构维度（详见 scorecardDimensions 注释）。
+        ...(hasDimensions(dimensions) ? { dimensions } : {}),
         chains: typeof chains === 'function' ? chains() : {},
         meta: {
           project: base,

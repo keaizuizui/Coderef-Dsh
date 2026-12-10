@@ -44,6 +44,8 @@ import { taskCancelToolSpec, taskStatusToolSpec } from './declarations/task-cont
 import { govScheduleToolSpec } from './declarations/gov-schedule.js'
 import { scopeToolSpec } from './declarations/scope.js'
 import { whitelistToolSpec } from './declarations/whitelist.js'
+// 七步探查链的模型入口：宿主侧链对象，不转发内核（内核没有 coderef_probe）。
+import { probeToolSpec } from './declarations/probe.js'
 import { verifyFindingsToolSpec } from './declarations/verify-findings.js'
 import { createKernelTools } from './factory.js'
 import { innovationToolSpec } from './declarations/innovation.js'
@@ -169,6 +171,7 @@ export const KERNEL_TOOL_SPECS = [
   govReportToolSpec,
   scopeToolSpec,
   whitelistToolSpec,
+  probeToolSpec,
   archAuditToolSpec,
   archGapToolSpec,
   archVerifyToolSpec,

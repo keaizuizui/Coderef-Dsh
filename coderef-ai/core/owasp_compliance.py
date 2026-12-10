@@ -183,6 +183,8 @@ class OWASPCompliance:
         self.sca_findings = []   # SCA 供应链 findings
         self.custom_findings = []  # LLM09/LLM10 自定义 findings
         self.errors = []
+        self._project_path = ""  # 误报白名单按项目取，检查入口赋值
+        self._audit_whitelist = None  # 一次检查只读一次审计侧白名单，避免逐条读盘
 
     # ─────────────────────────────────────────────────────────────
     # 主入口
@@ -204,6 +206,18 @@ class OWASPCompliance:
         self.errors = []
         if not project_path or not os.path.isdir(project_path):
             raise ValueError(f"project_path 不存在或不是目录: {project_path}")
+
+        # 误报白名单是评估标尺，只读：加载磁盘最新状态供本次过滤使用；
+        # 本模块不提供任何写入口（修改白名单必须由人工执行）。
+        self._project_path = project_path
+        self._audit_whitelist = None
+        try:
+            from core.shared_filter import SharedFilter
+            from core.pr_whitelist import whitelist_list
+            SharedFilter.load_cache(project_path)
+            self._audit_whitelist = whitelist_list(project_path)
+        except Exception as e:
+            self.errors.append(f"owasp_whitelist_load: {e}")
 
         # 1) 复用底座：Agent 安全审计
         try:
@@ -364,6 +378,13 @@ class OWASPCompliance:
             #  降噪：识别静态启发式误报上下文（mock/错误码/内部路径/临时清理/标准库导入/台账写入）
             if self._is_false_positive(r.file_path, r.line_number, r.risk_name):
                 continue
+            # 误报白名单只读过滤：人工登记过的同一条发现不再重报。
+            # "security" 是审计侧同类安全发现的 category（governance_checks.py），
+            # 作为别名一起比对，避免跨工具叫法不同让白名单失效。
+            if self._is_whitelisted(
+                    [code, getattr(r, "category", ""), "security"],
+                    r.file_path, f"[{r.risk_id}] {r.risk_name}"):
+                continue
             buckets[code].append({
                 "file": r.file_path,
                 "line": r.line_number,
@@ -373,13 +394,18 @@ class OWASPCompliance:
                 "severity": r.severity,
             })
 
-        # SCA 供应链 → LLM05（真实依赖漏洞，不做上下文降噪）
-        buckets["LLM05"].extend(self.sca_findings)
+        # SCA 供应链 → LLM05（真实依赖漏洞，不做上下文降噪，但认误报白名单）
+        for f in self.sca_findings:
+            if self._is_whitelisted(["LLM05"], f.get("file", ""), f.get("title", "")):
+                continue
+            buckets["LLM05"].append(f)
 
         # 新增维度 → LLM09 / LLM10
         for f in self.custom_findings:
             #  降噪：自定义维度同样做误报上下文过滤
             if self._is_false_positive(f.get("file", ""), f.get("line", 0), f.get("title", "")):
+                continue
+            if self._is_whitelisted([f["code"]], f.get("file", ""), f.get("title", "")):
                 continue
             buckets[f["code"]].append(f)
 
@@ -414,6 +440,46 @@ class OWASPCompliance:
                     "note": self._uncovered_note(code),  # 说明为何未覆盖（避免过度承诺）
                 }
         return categories
+
+    # ─────────────────────────────────────────────────────────────
+    #  降噪：误报白名单（只读）
+    # ─────────────────────────────────────────────────────────────
+    def _is_whitelisted(self, categories, file_path: str, title: str) -> bool:
+        """判断一条发现是否已由人工登记为误报；只读取，绝不写白名单。
+
+        两套真实存储都要认，才能保证「同一误报不重复报」：
+          1. analysis_whitelist.json —— cache_manager.py:326 按 entry["category"]
+             分组，cache_manager.py:475 用 category + 文件名匹配，
+             shared_filter.py:305 是它的包装。category 是自由字符串
+             （cache_manager.py:68 的 AnalysisWhitelistEntry），而 OWASP 与审计
+             对同一风险的叫法不同，所以调用方传入 OWASP 码、底层风险类别等别名。
+          2. wl_<hash>.json —— 审计侧误报白名单，pr_whitelist.py:434 读取，
+             pr_whitelist.py:22 按 file/rule/category 子串 AND 匹配；
+             与 coderef_audit 用同一套语义，避免只在审计侧被放过。
+        """
+        from core.shared_filter import SharedFilter
+        from core.pr_whitelist import whitelist_list, _match_whitelist
+        from core.pr_models import Finding
+
+        cats = [c for c in categories if c]
+        for cat in cats:
+            try:
+                if SharedFilter.is_analysis_whitelisted(cat, file_path):
+                    return True
+            except Exception as e:
+                self.errors.append(f"owasp_analysis_whitelist: {e}")
+
+        wl = self._audit_whitelist
+        if wl is None:
+            wl = whitelist_list(self._project_path)
+            self._audit_whitelist = wl
+        for cat in cats or [""]:
+            # 用真实 Finding 承载字段，复用审计链路的 _match_whitelist，不另造匹配口径。
+            probe = Finding(id="", tool="coderef_owasp", category=cat,
+                            file_path=file_path or "", title=title or "")
+            if _match_whitelist(probe, wl):
+                return True
+        return False
 
     # ─────────────────────────────────────────────────────────────
     #  降噪：静态启发式误报上下文识别
