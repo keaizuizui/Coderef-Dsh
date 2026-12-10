@@ -115,7 +115,7 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 | 主张 | 实测 | 怎么自己验 |
 |---|---|---|
 | **工具面已收敛** | **54 条声明**（5.X 的 59 − 移出 8 + 新增 3），全部经真 Host 的 `ctx.tools.definitions()` 注册成功 | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
-| **测试不是摆设** | **104 个测试文件**、**1622 项断言**；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
+| **测试不是摆设** | **105 个测试文件**、**1638 项断言**；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
@@ -308,15 +308,16 @@ cd coderef-ai  && python -m pytest -q          # 判定层（LLM 打桩）
 
 ---
 
-## 配置：要不要你看一眼
-
-只有一个开关需要你决定，其余都有合理默认。
+## 配置：两个开关，都由你决定
 
 ```yaml
 # ~/.dsh/profiles/<profile>/cordis.patch.yml 里 coderef-dsh 那一段
 coderef-dsh:
-  confirm: auto      # 默认
+  confirm: auto       # 要不要人点头
+  auditAuto: auto     # 后台要不要自己扫（auto / manual）
 ```
+
+### 一、`confirm`：治理结论要不要你点头
 
 | 值 | 含义 | 谁适合 |
 |---|---|---|
@@ -325,6 +326,31 @@ coderef-dsh:
 | `strict` | 同上，且**不许 AI 代你签**。没配角色映射时会明确拒绝并告诉你怎么配 | 台账要对外、责任要落到具体人 |
 
 也接受 `true`（= review）/ `false`（= auto）——写布尔值的人不该被判成配错。
+
+### 二、`auditAuto`：后台要不要自己扫
+
+| 值 | 含义 | 资源代价 |
+|---|---|---|
+| **`auto`**（默认） | 检测到代码变化就自动扫一遍**增量**。不动就不跑 | 只扫改动附近（实测 6 秒级）；不消耗 LLM 额度 |
+| `manual` | 只在你自己触发 `coderef_audit` 时扫 | 零后台开销，但数据会一直停在旧时间 |
+
+也接受 `true`/`false`、`on`/`off`、`always`/`never`。
+
+**为什么把选择权交出来**：自动扫描虽然不吃 LLM，但要真的读文件、跑 11 个检测器。
+有些人不希望一个后台的东西替他把磁盘读一遍——这个决定该由他做，不该替他默认打开。
+
+**为什么默认是 auto**：因为不自动的话，侧栏会一直写着「数据已过期」而没有东西去更新它。
+一个常驻助理连自己的数据都不维护，那是它最说不通的地方。
+
+自动扫描有三条约束（缺一条都会失控）：
+
+1. **必须有真实改动**才跑 —— 不靠定时器空转，没人动代码就一次都不跑
+2. **防抖 15 秒** —— 连续存 10 个文件只算一批，扫一次而不是十次
+3. **限频 5 分钟** —— 两次自动扫描至少隔这么久，来回改文件也不会把 CPU 占满
+
+真实链路（实机验证过）：改一个文件 → 15 秒后调 `coderef_audit`（后台）→ 落盘 → 四态与报告页读到新数据。
+
+---
 
 ### 为什么默认是「不用你看」
 
@@ -522,7 +548,7 @@ fs.watch 监听文件变化
 │   │   ├── skill/       阶段 / 资产 / 梦协议 / 任务队列（10 个文件）
 │   │   └── tools/       54 条声明 + registry（58 个文件）
 │   ├── intent/          意图规则 JSON（L0/L1/L2 分层，人写的）
-│   └── test/            104 个测试文件（含诚实门）
+│   └── test/            105 个测试文件（含诚实门）
 ├── coderef-ui/          Client 侧插件（侧栏）
 ├── patches/             内核补丁
 ├── route/               测试环境分层路由（开发空间 / 测试空间分流）
@@ -549,7 +575,7 @@ fs.watch 监听文件变化
 | **运行时行为层** | 真内核 stdio 实调：合法/非法参数、降级路径、落盘契约 | `test/kernel-bridge.mjs`、`*-real.mjs` |
 | **端到端闭环层** | 真实项目上跑审计 + 图谱 + 报告，断言产物形状 | `test/resident.mjs`、`graph-keeper.mjs` |
 
-**全量基线**：`node test/run-all.mjs` → **104 个测试文件、1622 项断言**（末行给出实时统计）。
+**全量基线**：`node test/run-all.mjs` → **105 个测试文件、1638 项断言**（末行给出实时统计）。
 判定层自成一套测试：`python -m pytest -q`，LLM 全打桩，不联网。
 
 **诚实门**（这条是设计出来的，不是碰巧）：

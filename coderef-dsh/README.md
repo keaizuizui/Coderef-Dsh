@@ -277,7 +277,7 @@ node test/kernel-bridge.mjs      # 真跑 Python 内核（握手 / 版本 / 真�
 ```
 
 每份测试的项数会随批次变化，**不要在文档里写死**——`run-all` 每跑一次就报一次真数。
-最近一次全量实测：**104 个测试文件、1622 项断言**。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **54 条工具声明**（`KERNEL_TOOL_SPECS` 实测），全部经真 Host 的 `ctx.tools.definitions()` 验证注册成功。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。
+最近一次全量实测：**105 个测试文件、1638 项断言**。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **54 条工具声明**（`KERNEL_TOOL_SPECS` 实测），全部经真 Host 的 `ctx.tools.definitions()` 验证注册成功。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。
 
 ### 为什么是 54 条：与 5.x 的 59 个相比收敛了什么
 

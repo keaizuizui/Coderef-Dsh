@@ -78,7 +78,7 @@ import { createPlainReportWriter } from './report/plain-page.js'
 import { createRetrofitChain, RETROFIT_STAGES, renderRetrofit, renderRetrofitPending } from './skill/retrofit.js'
 import { createRetrofitJournal } from './skill/retrofit-journal.js'
 import { createReportProbe } from './resident/report-probe.js'
-import { normalizeConfig, needsHumanConfirm, forbidsSelfSign, describePolicy, DEFAULTS } from './config.js'
+import { normalizeConfig, needsHumanConfirm, forbidsSelfSign, describePolicy, shouldAutoAudit, describeAuditPolicy, DEFAULTS } from './config.js'
 
 export const name = 'coderef-dsh'
 
@@ -163,6 +163,9 @@ export async function apply(ctx, config = {}) {
   /** 「要不要人看一眼」的策略：auto（默认，不等人）/ review / strict */
   const confirmMode = cfg.confirm
   const askHuman = needsHumanConfirm(confirmMode)
+  /** 审计怎么跑：auto = 代码变了自动增量扫，manual = 只等人调工具。 */
+  const auditAutoMode = cfg.auditAuto
+  const autoAuditOn = shouldAutoAudit(auditAutoMode)
 
   /** @type {ReturnType<typeof createTaskQueue> | null} 默认不启用，opt-in 才创建 */
   let taskQueue = null
@@ -264,6 +267,7 @@ export async function apply(ctx, config = {}) {
   // 否则开关是否生效只能靠猜行为，而行为又常常要等很久才出现。
   for (const warning of cfg.warnings) log.warn?.(`coderef-dsh 配置：${warning}`)
   log.info?.(`coderef-dsh: confirm=${confirmMode}（${describePolicy(confirmMode)}）`)
+  log.info?.(`coderef-dsh: auditAuto=${auditAutoMode}（${describeAuditPolicy(auditAutoMode)}）`)
   // The two switches are read once from the real options. Every status line and
   // every degradation below is derived from these, so an off switch cannot be
   // reported as on.
@@ -636,8 +640,92 @@ export async function apply(ctx, config = {}) {
       // 不是「有人说话」。只让对话置位的话，用户埋头写代码时梦永远不醒
       // （DREAM.md 十天没更新的成因就是这个）。
       dreamRunner?.markExternal?.('write')
+      // 审计也看到了：代码变了，那份审计结论开始过期。
+      scheduleAutoAudit()
     },
   }))
+
+  /**
+   * 自动审计的调度器（auditAuto=auto 才生效）。
+   *
+   * 为什么需要它：原来只有「标注过期」的能力，没有「让它不过期」的。
+   * 侧栏天天写着「数据 12-06 已过期」，而没有任何东西会去更新它——
+   * 一个常驻助理连自己的数据都不维护，那是它最说不通的地方。
+   *
+   * 三条约束（缺一条都会失控）：
+   * 1. **必须有真实改动**才跑。不靠定时器空转——没人动代码就一次都不跑。
+   * 2. **防抖**：同一批改动（连续保存 10 个文件）只扫一次，而不是 10 次。
+   * 3. **限频**：两次自动扫描至少间隔 minIntervalMs，避免来回改文件把 CPU 占满。
+   *
+   * 为什么用「增量」而不是「全量」：实测全量 27 分钟（7804 文件），
+   * 增量 6 秒。全量只在基线没建立时跑一次，由 ensureBaseline 负责。
+   */
+  let autoAuditTimer = null
+  let autoAuditLastAt = 0
+  let autoAuditRunning = false
+  /** 连续改动攒到这么多秒就认为「这一批改完了」，可以扫了。 */
+  const AUTO_AUDIT_DEBOUNCE_MS = 15_000
+  /** 两次自动扫描之间的最小间隔。改得太勤也不该每 15 秒扫一次。 */
+  const AUTO_AUDIT_MIN_INTERVAL_MS = 5 * 60_000
+
+  /**
+   * 记一笔「代码变了」。防抖 + 限频，到点才真扫。
+   * @returns {void}
+   */
+  function scheduleAutoAudit() {
+    if (!autoAuditOn) return
+    if (backend === null) return
+    if (autoAuditRunning) return
+    // 限频：距上次不足最小间隔就不排队。不是「推迟」，是这次直接不排——
+    // 反正下一批改动会再触发一次。
+    if (autoAuditLastAt !== 0 && Date.now() - autoAuditLastAt < AUTO_AUDIT_MIN_INTERVAL_MS) return
+    if (autoAuditTimer !== null) clearTimeout(autoAuditTimer)
+    autoAuditTimer = setTimeout(() => {
+      autoAuditTimer = null
+      void runAutoAudit()
+    }, AUTO_AUDIT_DEBOUNCE_MS)
+    // 不能让这个计时器把进程粘着不退出（它只是「稍后再说」，不是「等任务完成」）。
+    autoAuditTimer.unref?.()
+  }
+
+  /**
+   * 真扫一次。
+   *
+   * 用 coderef_audit 而不是 coderef_scan：audit 会一次跑完 11 个检测器并落盘
+   * 审计产物（四态和报告页读的就是它）。scan 只回答「这一批文件有什么」，
+   * 不产出 sidecar 文件，落不了盘。
+   *
+   * @returns {Promise<void>}
+   */
+  async function runAutoAudit() {
+    if (autoAuditRunning) return
+    autoAuditRunning = true
+    autoAuditLastAt = Date.now()
+    try {
+      // 先让 reportProbe 认一下当前产物，避免拿旧结论当新结果。
+      reportProbe.refresh()
+      const started = await backend.call('coderef_audit', {
+        project_path: projectRoot,
+        // 后台跑：审计是重活，不该卡住用户当前这一轮对话。
+        background: true,
+      })
+      // 后台任务只回 task_id。这里**不等它**——记一笔就开始，等下一轮
+      // reportProbe.refresh() 自然会读到新产物。等它会让调度器占着线程 27 分钟。
+      const taskId = started?.task_id
+      if (typeof taskId === 'string') {
+        log.debug?.(`coderef-dsh: 自动审计已在后台跑（${taskId}），完成后再读产物`)
+      } else if (started?.ok === true) {
+        log.debug?.('coderef-dsh: 自动审计同步完成，产物已更新')
+        reportProbe.refresh()
+      } else {
+        log.debug?.(`coderef-dsh: 自动审计没跑成：${String(started?.error ?? started?.status ?? '未知')}`)
+      }
+    } catch (error) {
+      log.debug?.(`coderef-dsh: 自动审计失败：${String(error?.message ?? error)}`)
+    } finally {
+      autoAuditRunning = false
+    }
+  }
 
   /** Anything that should have been available and is not. Surfaced to the model. */
   const degradations = []

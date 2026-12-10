@@ -17,6 +17,8 @@ import {
   needsHumanConfirm,
   forbidsSelfSign,
   describePolicy,
+  shouldAutoAudit,
+  describeAuditPolicy,
 } from '../src/config.js'
 
 let pass = 0
@@ -136,6 +138,50 @@ check('三种策略都有可读说明', () => {
     seen.add(text)
   }
   assert.equal(seen.size, CONFIRM_MODES.length, '三种策略的说明不能重复，否则用户分不出差别')
+})
+
+console.log('\n# V8 auditAuto：自动审计的选择权在用户手里')
+
+check('默认是自动（但只扫增量，不动就不跑）', () => {
+  assert.equal(DEFAULTS.auditAuto, 'auto')
+  assert.equal(normalizeConfig({}).auditAuto, 'auto')
+})
+
+check('manual 真的关掉自动审计', () => {
+  assert.equal(normalizeConfig({ auditAuto: 'manual' }).auditAuto, 'manual')
+  assert.equal(shouldAutoAudit('manual'), false)
+})
+
+check('auto 才允许自动跑', () => {
+  assert.equal(shouldAutoAudit('auto'), true)
+})
+
+check('布尔与 on/off 别名被接受', () => {
+  assert.equal(normalizeConfig({ auditAuto: true }).auditAuto, 'auto')
+  assert.equal(normalizeConfig({ auditAuto: false }).auditAuto, 'manual')
+  assert.equal(normalizeConfig({ auditAuto: 'on' }).auditAuto, 'auto')
+  assert.equal(normalizeConfig({ auditAuto: 'off' }).auditAuto, 'manual')
+  assert.equal(normalizeConfig({ auditAuto: 'never' }).auditAuto, 'manual')
+})
+
+check('配错退回默认并说明', () => {
+  const got = normalizeConfig({ auditAuto: '偶尔' })
+  assert.equal(got.auditAuto, 'auto')
+  assert.equal(got.warnings.length, 1)
+  assert.match(got.warnings[0], /auditAuto/)
+})
+
+check('两个开关互不影响', () => {
+  // confirm 与 auditAuto 是两件事：一个管「要不要人点头」，一个管「后台要不要自己扫」。
+  const a = normalizeConfig({ confirm: 'review', auditAuto: 'manual' })
+  assert.equal(a.confirm, 'review')
+  assert.equal(a.auditAuto, 'manual')
+})
+
+check('两种策略说明必须不同（用户要能读出差别）', () => {
+  assert.notEqual(describeAuditPolicy('auto'), describeAuditPolicy('manual'))
+  assert.match(describeAuditPolicy('manual'), /自己触发|不占后台/)
+  assert.match(describeAuditPolicy('auto'), /自动/)
 })
 
 if (failures.length > 0) {

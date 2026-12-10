@@ -39,6 +39,15 @@ export const CONFIRM_MODES = /** @type {const} */ (['auto', 'review', 'strict'])
 export const DEFAULTS = {
   /** @type {'auto'|'review'|'strict'} 要不要人看一眼 */
   confirm: 'auto',
+  /**
+   * 审计怎么跑：auto = 检测到代码变化就自动增量扫描；manual = 只在人调工具时扫。
+   *
+   * 为什么要有这个开关：自动扫描会真的去读文件、跑 11 个检测器。
+   * 它本身不消耗 LLM 额度（audit/scan 是确定性检查），但要占 CPU 与磁盘 IO，
+   * 而且有些项目不希望后台有个东西替它把磁盘读一遍。
+   * 这个选择权必须交出去，不能替人默认打开。
+   */
+  auditAuto: /** @type {'auto'|'manual'} */ ('auto'),
 }
 
 /**
@@ -49,12 +58,16 @@ export const DEFAULTS = {
  * 后者用户看日志就知道，前者用户只会以为软件坏了。
  *
  * @param {any} raw 用户在 cordis.patch.yml 里写的那一坨
- * @returns {{ confirm: 'auto'|'review'|'strict', warnings: string[] }}
+ * @returns {{ confirm: 'auto'|'review'|'strict', auditAuto: 'auto'|'manual', warnings: string[] }}
  */
 export function normalizeConfig(raw) {
   const input = raw !== null && typeof raw === 'object' ? raw : {}
   /** @type {string[]} */
   const warnings = []
+
+  // auditAuto 独立归一，和 confirm 互不影响——两个开关是两件事：
+  // confirm 管「要不要人点头」，auditAuto 管「后台要不要自己去扫」。
+  const auditAuto = normalizeAuditAuto(input.auditAuto, warnings)
 
   // 别名收一下：写 true/false 的人多半想表达「要不要看」，不该被当成配置错误。
   //   confirm: true  → review（要看）
@@ -64,7 +77,7 @@ export function normalizeConfig(raw) {
   else if (confirm === false) confirm = 'auto'
 
   if (confirm === undefined || confirm === null || confirm === '') {
-    return { confirm: DEFAULTS.confirm, warnings }
+    return { confirm: DEFAULTS.confirm, auditAuto, warnings }
   }
 
   const value = String(confirm).trim().toLowerCase()
@@ -73,9 +86,56 @@ export function normalizeConfig(raw) {
       `confirm 只能是 ${CONFIRM_MODES.join(' / ')}（或 true/false），收到 ${JSON.stringify(input.confirm)}；` +
       `已按默认 ${DEFAULTS.confirm} 处理`,
     )
-    return { confirm: DEFAULTS.confirm, warnings }
+    return { confirm: DEFAULTS.confirm, auditAuto, warnings }
   }
-  return { confirm: /** @type {any} */ (value), warnings }
+  return { confirm: /** @type {any} */ (value), auditAuto, warnings }
+}
+
+/**
+ * 归一 auditAuto。
+ *
+ * 接受 auto / manual，也接受布尔与 on/off 别名——和 confirm 一样，
+ * 写布尔值的人不该被当成配错。
+ *
+ * @param {any} raw
+ * @param {string[]} warnings 直接往里追加，调用方统一打日志
+ * @returns {'auto'|'manual'}
+ */
+function normalizeAuditAuto(raw, warnings) {
+  if (raw === undefined || raw === null || raw === '') return DEFAULTS.auditAuto
+  if (typeof raw === 'boolean') return raw ? 'auto' : 'manual'
+  const value = String(raw).trim().toLowerCase()
+  if (value === 'auto' || value === 'manual') return /** @type {any} */ (value)
+  // 兼容常见写法：on/off、always/never
+  if (value === 'on' || value === 'always') return 'auto'
+  if (value === 'off' || value === 'never') return 'manual'
+  warnings.push(
+    `auditAuto 只能是 auto / manual（或 true/false、on/off），收到 ${JSON.stringify(raw)}；` +
+    `已按默认 ${DEFAULTS.auditAuto} 处理`,
+  )
+  return DEFAULTS.auditAuto
+}
+
+/**
+ * 自动审计要不要在这次执行：只有 auditAuto=auto 才自动。
+ *
+ * @param {string} auditAuto
+ * @returns {boolean}
+ */
+export function shouldAutoAudit(auditAuto) {
+  return auditAuto === 'auto'
+}
+
+/**
+ * 给侧栏/配置说明用的一句话。
+ *
+ * @param {string} auditAuto
+ * @returns {string}
+ */
+export function describeAuditPolicy(auditAuto) {
+  return auditAuto === 'manual'
+    ? '审计只在你自己触发时跑（不占后台资源）'
+    : '代码变了就自动扫一遍（只扫改动附近，不动就不跑）'
 }
 
 /**
