@@ -102,6 +102,10 @@ export function createPlainReportWriter({ projectRoot, probe, chains, archData, 
         // 只在真有内容时传：空对象会让「五个方面」渲染成五行「证据不足」，
         // 那比不传更像结论，反而误导。
         ...(arch.health && Object.keys(arch.health).length > 0 ? { health: arch.health } : {}),
+        // dimensions 目前恒不传：内核 health 不返回「五方面分项」，
+        // 硬把审计分级（高危/中危/低危）摊成五个架构维度是假的。
+        // 这个扩展点刻意留着：将来内核真给了分项，调用方填 archData().dimensions 即可，
+        // 不用再改这里。现状（恒为 undefined）会在报告里如实写「这次没检查」。
         ...(Array.isArray(arch.dimensions) && arch.dimensions.length > 0 ? { dimensions: arch.dimensions } : {}),
         chains: typeof chains === 'function' ? chains() : {},
         meta: {

@@ -1003,8 +1003,10 @@ export async function apply(ctx, config = {}) {
   // 报告页的生成器：assemble 写好了但一直没人调，页面停在 12-04。
   // 数据指纹变了才重写；拿不到审计数据就不生成（不产一份空报告冒充结论）。
   // 架构汇报取数的缓存。5 分钟：数据来自审计产物，本来就不会比这更新。
-  /** @type {{ at: number, health: any, dimensions: any }} */
-  const archCache = { at: 0, health: null, dimensions: null }
+  /** @type {{ at: number, health: any, pending: boolean }} */
+  const archCache = { at: 0, health: null, pending: false }
+  /** 报告页刷新是否在进行中（防止每轮重入）。 */
+  let regenInFlight = false
   /**
    * 保证架构汇报的取数已完成（缓存有效就直接返回）。
    *
@@ -1068,7 +1070,11 @@ export async function apply(ctx, config = {}) {
   async function awaitKernelTask(taskId, deadlineMs = 60_000) {
     const until = Date.now() + deadlineMs
     while (Date.now() < until) {
-      await new Promise(resolve => { setTimeout(resolve, 1500).unref?.() })
+      // 这里**不能** unref：unref 的语义是「这个计时器不阻止进程退出」，
+      // 而我们在等一个真实任务完成。unref 之后若宿主恰好没有别的活动
+      // （例如只是挂着页面），进程可能在等待期间被回收，轮询无声中断。
+      // 常驻服务场景下未必触发，但这是不必要的风险，且语义正好相反。
+      await new Promise(resolve => { setTimeout(resolve, 1500) })
       let status
       try {
         status = await backend.call('coderef_task_status', { task_id: taskId }, { timeoutMs: 20_000 })
@@ -1092,7 +1098,9 @@ export async function apply(ctx, config = {}) {
     // 而重生成那一步因为指纹相同被跳过（内容确实没变），分数永远进不了页面。
     // 现在改成：取数由 ensureArchHealth() 在 regenerate **之前** await 完成，
     // 这里只读缓存——职责单一，也不会再有先后顺序的问题。
-    archData: () => ({ health: archCache.health, dimensions: archCache.dimensions, askHuman }),
+    // dimensions 不传：archCache 里从来没有这个字段（内核 health 不返回分项），
+    // 保留一个恒为 null 的字段只会让读代码的人以为某处会填它。
+    archData: () => ({ health: archCache.health, askHuman }),
     chains: () => ({
       probe: probeChain.status(''),
       asset: assetChain.status(''),
@@ -1176,17 +1184,27 @@ export async function apply(ctx, config = {}) {
         //
         // 顺序仍然是「先取数、再生成」，所以生成时手里已经有健康分。
         // 失败各自隔离：取不到分不该让 resident 那几行也消失。
-        void (async () => {
-          try {
-            await ensureArchHealth()
-            const made = plainReportWriter?.regenerate?.()
-            if (made && made.ok !== true) {
-              log.debug?.(`coderef-dsh: 报告页没更新：${made.reason ?? '未知原因'}`)
+        //
+        // regenInFlight：这一轮已经有刷新在跑时就不再起第二个。
+        // 没有它会怎样：每轮都起一个异步任务，多个任务 await 完会同时调
+        // regenerate。它内部有 lastKey 和原子写，最坏只是重复写同样内容，
+        // 不损坏文件——但没必要，白占 IO。挡在这里成本为零。
+        if (regenInFlight !== true) {
+          regenInFlight = true
+          void (async () => {
+            try {
+              await ensureArchHealth()
+              const made = plainReportWriter?.regenerate?.()
+              if (made && made.ok !== true) {
+                log.debug?.(`coderef-dsh: 报告页没更新：${made.reason ?? '未知原因'}`)
+              }
+            } catch (error) {
+              log.debug?.(`coderef-dsh: 报告页刷新失败：${String(error?.message ?? error)}`)
+            } finally {
+              regenInFlight = false
             }
-          } catch (error) {
-            log.debug?.(`coderef-dsh: 报告页刷新失败：${String(error?.message ?? error)}`)
-          }
-        })()
+          })()
+        }
         // Queue the next rounds without waiting for them: a slow kernel must not
         // delay the turn that is about to start.
         resident?.schedule?.('pre-step')
