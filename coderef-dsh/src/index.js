@@ -827,7 +827,10 @@ export async function apply(ctx, config = {}) {
       if (backend === null) return
       await backend.call('coderef_dream', {
         action: 'seed',
-        project_path: projectRoot(),
+        // 同上：projectRoot 在这里是字符串，不是函数。原来写 projectRoot()
+        // 会抛 "projectRoot is not a function"，被读 skill 那段的 try 吞掉，
+        // 于是「梦 seed 一直失败」却看不到任何报错。
+        project_path: projectRoot,
         text: note.text,
         kind: note.kind,
       })
@@ -1014,28 +1017,69 @@ export async function apply(ctx, config = {}) {
   async function ensureArchHealth() {
     if (backend === null) return
     if (archCache.at !== 0 && Date.now() - archCache.at < 300_000) return
+    if (archCache.pending === true) return
+    archCache.pending = true
     try {
-      const health = await backend.call('coderef_interpret', {
+      let answer = await backend.call('coderef_interpret', {
         action: 'health',
-        project_path: projectRoot(),
-        // 必须显式 false：coderef_interpret 属于重型工具，不指定 background 时
-        // 内核默认后台化，返回的是 task_id 而不是健康分——那样拿到的 health
-        // 里根本没有 score，报告页就只能写「没拿到」。这一点踩过：
-        // 日志里出现过「后台: xxx coderef_interpret」，就是它在后台跑。
+        // 注意：这个作用域里的 projectRoot 是**字符串**（apply 开头 resolve 出来的），
+        // 不是函数。早先写成 projectRoot() 直接抛 "projectRoot is not a function"，
+        // 异常被 catch 吞掉，所以 interpret 一次都没被调用——查了很久才定位到。
+        project_path: projectRoot,
+        // 显式 false：不指定时内核按「重型工具」默认后台化，返回 task_id 而不是分数。
         background: false,
       })
-      if (health?.ok === true) {
-        archCache.health = health
+      // 即使显式 false 也可能被转后台（重型工具的既有策略），此时 answer 是
+      // { task_id, status:'running' }。必须轮询到出结果，否则这一轮等于白问一次——
+      // 之前就是这样：以为拿不到分，其实是「问了但没等答案」。
+      if (answer !== null && typeof answer === 'object' && typeof answer.task_id === 'string') {
+        answer = await awaitKernelTask(answer.task_id)
+      }
+      // 分数可能是 0：0 分是有效结论（这项目很差），不能因为假值就丢掉。
+      const score = answer?.score
+      if (answer?.ok === true && (typeof score === 'number' || typeof score === 'string') && score !== '') {
+        archCache.health = answer
         // dimensions 刻意不填：内核 health 不返回「五方面分项」，
         // 把 tally（高危/中危/低危）摊成五个方面是错的——那是审计分级，不是架构维度。
         // 宁可让那节照实说没拿到，也不编。
         archCache.at = Date.now()
+        log.debug?.(`coderef-dsh: 健康分 ${String(score)}/100 已取到`)
       } else {
-        log.debug?.(`coderef-dsh: 健康分没拿到：${String(health?.error ?? '内核未返回 ok')}`)
+        log.debug?.(`coderef-dsh: 健康分没拿到：${String(answer?.error ?? answer?.status ?? '内核未返回分数')}`)
       }
     } catch (error) {
       log.debug?.(`coderef-dsh: 健康分取数失败：${String(error?.message ?? error)}`)
+    } finally {
+      archCache.pending = false
     }
+  }
+
+  /**
+   * 等一个内核后台任务出结果（`coderef_task_status` 轮询）。
+   *
+   * 为什么不复用 resident/index.js 的 awaitTask：那个绑定在 resident 的
+   * closed 语义和它自己的 deadline 上。这里是独立一次取数，不该因为
+   * resident 被关掉而连健康分也拿不到。
+   *
+   * @param {string} taskId
+   * @param {number} [deadlineMs]
+   * @returns {Promise<any>}
+   */
+  async function awaitKernelTask(taskId, deadlineMs = 60_000) {
+    const until = Date.now() + deadlineMs
+    while (Date.now() < until) {
+      await new Promise(resolve => { setTimeout(resolve, 1500).unref?.() })
+      let status
+      try {
+        status = await backend.call('coderef_task_status', { task_id: taskId }, { timeoutMs: 20_000 })
+      } catch (error) {
+        throw new Error(`查任务状态失败：${String(error?.message ?? error)}`)
+      }
+      if (status?.status === 'completed' || status?.status === 'error' || status?.status === 'unknown') {
+        return status
+      }
+    }
+    throw new Error(`内核任务 ${taskId} 超过 ${deadlineMs}ms 仍未结束`)
   }
   let plainReportWriter = null
   plainReportWriter = createPlainReportWriter({
@@ -1124,6 +1168,25 @@ export async function apply(ctx, config = {}) {
           graph?.summary?.(),
           dreamRunner?.summary?.(),
         ].filter(line => typeof line === 'string' && line.length > 0)
+        // 报告页的取数与生成挪到这里。
+        //
+        // 为什么不在 readSkill 里做：那条链路依赖会话走到「读 skill」那一步，
+        // 实测不可靠（探针零命中，页面停在旧时间）。readResident 是每轮
+        // pre-step 都会走的段，拿它做「给下一轮备好数据」名正言顺。
+        //
+        // 顺序仍然是「先取数、再生成」，所以生成时手里已经有健康分。
+        // 失败各自隔离：取不到分不该让 resident 那几行也消失。
+        void (async () => {
+          try {
+            await ensureArchHealth()
+            const made = plainReportWriter?.regenerate?.()
+            if (made && made.ok !== true) {
+              log.debug?.(`coderef-dsh: 报告页没更新：${made.reason ?? '未知原因'}`)
+            }
+          } catch (error) {
+            log.debug?.(`coderef-dsh: 报告页刷新失败：${String(error?.message ?? error)}`)
+          }
+        })()
         // Queue the next rounds without waiting for them: a slow kernel must not
         // delay the turn that is about to start.
         resident?.schedule?.('pre-step')
@@ -1251,23 +1314,11 @@ export async function apply(ctx, config = {}) {
         // 四态投影：只喂真实存在的常驻数据；没有数据源的态如实标 unknown，
         // 不编造"健康"结论。report/innovation 目前无常驻数据源。
         // report 读本地产物，便宜；每轮刷新以跟上审计落盘。
-        await safe('report-refresh', async () => {
+        //
+        // 这里只做「刷新四态用的那份数据」。报告页的取数与生成已挪到
+        // readResident（那条段每轮必走，可靠）——两件事分开，各自不受对方成败影响。
+        await safe('report-refresh', () => {
           reportProbe.refresh()
-          // 先取健康分，再生成报告页——顺序很关键。
-          //
-          // 之前是「先 regenerate、后台再取健康分」，而 regenerate 里 archData
-          // 返回的是还没到手的缓存（空），于是页面永远写「没有拿到可用的健康分」，
-          // 等数据回来时这一轮已经结束了。改成先 await 取数再生成，一次写好。
-          //
-          // 取数只在缓存过期时才做（5 分钟），平常这一句是同步返回，不拖慢。
-          await ensureArchHealth()
-          // 刷新完顺手确认报告页是新的。
-          // 之前 assemble.js 全库 0 引用，页面停在 12-04——侧栏指着旧货，
-          // 用户按三天前的结论做判断。这里接上，数据变了才重写（不每轮写盘）。
-          const made = plainReportWriter.regenerate()
-          if (made.ok !== true) {
-            log.debug?.(`coderef-dsh: 报告页没更新：${made.reason ?? '未知原因'}`)
-          }
           return ''
         })
         await safe('four-states', () => {
