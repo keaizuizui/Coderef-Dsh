@@ -106,6 +106,136 @@ export function governanceDegradation({ roleGuards, governance }) {
   return `治理的两道防线默认没开（${off.join('、')}）：这是配置决定，不是出错，本轮的结论没因此改变。想开的话说一声`
 }
 
+/** 与报告页 plain-page.js 同口径：1 秒容差，避免同一次审计的秒级时间差被判旧。 */
+const SCORECARD_STALE_TOLERANCE_MS = 1000
+
+/**
+ * 记分卡是否需要刷新。
+ *
+ * 为什么不用「文件 mtime」：报告页比的是记分卡里的 generated_at 与审计产物里的
+ * scan_ts，两边都是内容自述的时间；拿 mtime 会在复制/恢复产物时得出相反结论。
+ * 这里必须和渲染层同口径，否则「刷新成功」但页面仍判旧，问题会被掩盖成页面 bug。
+ *
+ * @param {any} card 记分卡 JSON（读不到传 null）
+ * @param {string} auditTs 本轮审计的 scan_ts
+ * @returns {boolean}
+ */
+export function scorecardNeedsRefresh(card, auditTs) {
+  const scanTs = String(auditTs ?? '')
+  if (scanTs.length === 0) return false
+  const generatedAt = String(card?.generated_at ?? '')
+  // 文件缺失/坏 JSON 也算需要补一次：一次便宜的确定性聚合就能从「证据不足」
+  // 变成真实分项，且只在缺文件时发生，不会每轮都跑。
+  if (generatedAt.length === 0) return true
+  const a = Date.parse(generatedAt)
+  // scan_ts 是无时区本地时间，generated_at 带 +08:00；补上同一个时区再比。
+  const zone = /(?:Z|[+-]\d{2}:\d{2})$/.exec(generatedAt)?.[0] ?? ''
+  let scanText = scanTs.replace(' ', 'T')
+  if (zone && !/(?:Z|[+-]\d{2}:\d{2})$/.test(scanText)) scanText += zone
+  const b = Date.parse(scanText)
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return false
+  return a + SCORECARD_STALE_TOLERANCE_MS < b
+}
+
+/**
+ * 记分卡刷新器（只在 auditAuto=auto 下生效）。
+ *
+ * 为什么挂在「审计更新后」而不是定时器/每轮对话：记分卡是审计产物的确定性
+ * 聚合，审计没变时重算一百次也得到同样的数据（除了 generated_at），纯烧 IO。
+ * 实测内核 compute() 约 0.19s，很便宜；便宜不等于可以每轮跑。
+ *
+ * 为什么由插件判断新旧、由内核生成：插件没有计算能力，硬拼分数就是编造；
+ * 但插件知道「什么时候该问」，且能在报告页生成前把这一问做完。
+ *
+ * @param {{
+ *   projectRoot: string | (() => string),
+ *   backend: any,
+ *   autoAudit: boolean,
+ *   scanTs: string | (() => string),
+ *   io?: any,
+ *   log?: any,
+ *   timeoutMs?: number,
+ * }} config
+ */
+export function createScorecardRefresher({ projectRoot, backend, autoAudit, scanTs, io = { readFileSync }, log, timeoutMs = 60_000 }) {
+  const base = typeof projectRoot === 'function' ? projectRoot() : projectRoot
+  const cardPath = join(String(base ?? ''), '.coderef', 'scorecard.json')
+  let inFlight = false
+  /** 上次失败时间：失败后先歇一会儿，别让每轮 pre-step 都去撞一个坏内核。 */
+  let lastFailedAt = 0
+  const SCORECARD_RETRY_MS = 5 * 60_000
+
+  function readCard() {
+    try {
+      if (typeof io?.readFileSync !== 'function') return null
+      return JSON.parse(io.readFileSync(cardPath, 'utf8'))
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * 需要时刷新一次，返回结构化结果（不抛异常，失败只降级日志）。
+   * @returns {Promise<{status: string, reason?: string, generatedAt?: string}>}
+   */
+  async function refresh() {
+    // manual 模式下用户明确不要后台自动动项目文件，连这 0.2 秒也不该替他花。
+    if (autoAudit !== true) return { status: 'skipped', reason: 'auditAuto=manual' }
+    if (backend === null || typeof backend?.call !== 'function') {
+      return { status: 'skipped', reason: '内核不可用' }
+    }
+    // 并发保护：pre-step 与自动审计可能同时想刷新，只允许一个在飞。
+    if (inFlight) return { status: 'skipped', reason: '正在刷新' }
+    // 失败退避：和审计限频同一个理由——坏掉的内核不该被每轮对话反复敲。
+    if (lastFailedAt !== 0 && Date.now() - lastFailedAt < SCORECARD_RETRY_MS) {
+      return { status: 'skipped', reason: '刷新刚失败过，暂不重试' }
+    }
+    let auditTs = ''
+    try {
+      auditTs = typeof scanTs === 'function' ? scanTs() : scanTs
+    } catch { /* 拿不到审计时间就不猜 */ }
+    if (typeof auditTs !== 'string' || auditTs.length === 0) {
+      return { status: 'skipped', reason: '没有审计时间' }
+    }
+    if (!scorecardNeedsRefresh(readCard(), auditTs)) {
+      return { status: 'skipped', reason: '记分卡不比审计旧' }
+    }
+    inFlight = true
+    try {
+      // action=scorecard 只走确定性聚合+原子落盘，不跑 health 的图谱/合规解读。
+      // background=false 必须显式给：该工具默认后台化，否则拿到的是 task_id。
+      const answer = await backend.call('coderef_interpret', {
+        project_path: base,
+        action: 'scorecard',
+        background: false,
+      }, { timeoutMs })
+      let parsed = answer
+      if (typeof parsed === 'string') {
+        try { parsed = JSON.parse(parsed) } catch { /* 下面按失败处理 */ }
+      }
+      if (parsed?.ok !== true) {
+        throw new Error(String(parsed?.error ?? parsed?.status ?? '内核未返回成功'))
+      }
+      // 验在生成端：内核说成功还不够，必须真的读到一份不比审计旧的快照。
+      const after = readCard()
+      if (!after || scorecardNeedsRefresh(after, auditTs)) {
+        throw new Error('记分卡已落盘但时间仍比审计旧')
+      }
+      return { status: 'refreshed', generatedAt: String(after.generated_at) }
+    } catch (error) {
+      // 失败不写任何文件：落盘是内核 _atomic_write_json 的事，失败它自己清临时文件。
+      // 插件这边只记日志，绝不拿旧数据伪造一份新记分卡。
+      log?.debug?.(`coderef-dsh: 记分卡刷新失败：${String(error?.message ?? error)}`)
+      lastFailedAt = Date.now()
+      return { status: 'failed', reason: String(error?.message ?? error) }
+    } finally {
+      inFlight = false
+    }
+  }
+
+  return { refresh }
+}
+
 /** @typedef {object} Config */
 
 /**
@@ -538,6 +668,11 @@ export async function apply(ctx, config = {}) {
       timeoutMs: Number(options.kernelTimeoutMs ?? 120_000),
       onStderr: options.kernelStderr === 'log' ? line => log.debug?.(`coderef: ${line}`) : undefined,
     })
+  /**
+   * 审计后的记分卡刷新器。实例化放在 reportProbe 之后（要读它的 scan_ts），
+   * 这里先留空位，让早于那段定义的自动审计也能拿到它（运行时才调用）。
+   */
+  let scorecardRefresher = null
 
   // Resident: consolidates after a turn instead of waiting to be called.
   const resident = backend === null || options.resident === false
@@ -720,6 +855,9 @@ export async function apply(ctx, config = {}) {
       } else if (started?.ok === true) {
         log.debug?.('coderef-dsh: 自动审计同步完成，产物已更新')
         reportProbe.refresh()
+        // 审计刚落盘，记分卡还是上一轮的：同步链路里顺手补一次（内部仍有新旧判断）。
+        // 后台任务不在这里等：下一轮 pre-step 读到新 scan_ts 时会补刷。
+        void scorecardRefresher?.refresh?.()
       } else {
         log.debug?.(`coderef-dsh: 自动审计没跑成：${String(started?.error ?? started?.status ?? '未知')}`)
       }
@@ -1093,6 +1231,18 @@ export async function apply(ctx, config = {}) {
   // innovation 不在 resident allowlist —— 不让它自动跑，只在实例创建时备好，
   // 由显式入口触发 refresh；pre-step 只读上次结果，绝不拖慢每轮。
   const reportProbe = createReportProbe({ projectRoot: () => projectRoot, log })
+  // 记分卡刷新器：审计产物更新后、报告页生成前补一次记分卡。
+  // projectRoot 这里是字符串（apply 开头 resolve 过），不是函数；别写 projectRoot()。
+  scorecardRefresher = createScorecardRefresher({
+    projectRoot,
+    backend,
+    autoAudit: autoAuditOn,
+    scanTs: () => {
+      const st = reportProbe.status()
+      return st?.available === true ? String(st.scanTs ?? '') : ''
+    },
+    log,
+  })
   // 报告页的生成器：assemble 写好了但一直没人调，页面停在 12-04。
   // 数据指纹变了才重写；拿不到审计数据就不生成（不产一份空报告冒充结论）。
   // 架构汇报取数的缓存。5 分钟：数据来自审计产物，本来就不会比这更新。
@@ -1305,6 +1455,9 @@ export async function apply(ctx, config = {}) {
           void (async () => {
             try {
               await ensureArchHealth()
+              // 报告页读的是 scorecard.json 快照。若它比本轮审计旧，先让内核
+              // 确定性重算一次，再生成页面；否则页面只能照实说「比本轮检查旧」。
+              await scorecardRefresher?.refresh?.()
               const made = plainReportWriter?.regenerate?.()
               if (made && made.ok !== true) {
                 log.debug?.(`coderef-dsh: 报告页没更新：${made.reason ?? '未知原因'}`)
@@ -1521,6 +1674,8 @@ export async function apply(ctx, config = {}) {
             report: reportState,
             governance: governanceState,
             innovation: innovationState,
+            // 前端要用它判断要不要画签字按钮：auto 下不画。
+            confirmMode,
           })
           return detail === null ? fourLines : `${fourLines}\n四态明细：${detail}`
         })

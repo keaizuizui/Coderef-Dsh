@@ -69,7 +69,7 @@ function tallyOf(report) {
  * @param {any} input.innovation 创新 probe 的 status()
  * @returns {string | null} 单行 JSON；一个字都拿不到时返回 null（就不注入这一行）
  */
-export function buildStateDetail({ resident, report, governance, innovation } = {}) {
+export function buildStateDetail({ resident, report, governance, innovation, confirmMode } = {}) {
   /** @type {Record<string, object>} */
   const out = {}
 
@@ -144,6 +144,18 @@ export function buildStateDetail({ resident, report, governance, innovation } = 
         .map(item => text(item?.title))
         .filter(Boolean)
         .slice(0, MAX_ITEMS)
+    }
+    // 签字所需的 id + 当前策略：前端据此决定要不要画确认按钮。
+    // auto 下明确下发 'auto'，前端就不会画——auto 的语义是自己往下走，不向人要决定。
+    // 没有可签条目时不下发这个字段，前端不会画一个签不了的按钮。
+    if (Array.isArray(governance.signable) && governance.signable.length > 0) {
+      entry.signable = governance.signable
+        .filter(item => text(item?.id) !== '')
+        .slice(0, MAX_ITEMS)
+        .map(item => ({ id: text(item.id), title: text(item.title) }))
+    }
+    if (confirmMode === 'review' || confirmMode === 'strict' || confirmMode === 'auto') {
+      entry.confirmMode = confirmMode
     }
     if (Object.keys(entry).length > 0) out.governance = entry
   }

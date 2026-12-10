@@ -177,6 +177,51 @@ _SCHEMAS = {
     for t in BUILTIN_TOOLS if isinstance(t, dict) and t.get("name")
 }
 
+# 架构身份工具只在此处注册，不改 tools_manifest.py 源文件：在导入时把它并进
+# BUILTIN_TOOLS，让 tools/list 暴露面与既有「清单数 == 暴露数」契约保持一致；
+# 同时补进 _SCHEMAS，让协议入口的 required/enum 校验覆盖它。
+_ARCH_IDENTITY_TOOL = {
+    "name": "coderef_arch_identity",
+    "description": (
+        "生成架构身份文件 <project>/.coderef/arch/identity.json（渲染层只读此文件）。\n"
+        "复用知识图谱的同名类分组与 CALLS 证据；有生产引用标活跃真身，"
+        "仅测试引用如实标注，零调用者写未知，绝不把裸入度包装成入口结论。\n"
+        "纯确定性、可重复运行；图谱缺失时只写 unknown 状态，不自动全量构建。"
+    ),
+    "inputSchema": {"type": "object", "properties": {
+        "project_path": {"type": "string", "description": "目标项目路径"},
+        "db_path": {"type": "string", "description": "可选：显式知识图谱 db 路径；缺省按项目默认位置查找"},
+        "max_items": {"type": "integer", "description": "最多输出多少组身份，默认 20"},
+    }, "required": ["project_path"]},
+}
+_SCHEMAS[_ARCH_IDENTITY_TOOL["name"]] = _ARCH_IDENTITY_TOOL["inputSchema"]
+if _ARCH_IDENTITY_TOOL not in BUILTIN_TOOLS:
+    BUILTIN_TOOLS.append(_ARCH_IDENTITY_TOOL)
+
+# 记分卡刷新挂到既有 coderef_interpret 的 action 上，而不是新开一个工具：
+# 生成逻辑本来就在解读平台里，多一个工具名就多一处 tools/list 契约要维护。
+# 这里在运行时补 enum（不改 tools_manifest.py 源文件），让 tools/list 与协议
+# 入口的 _SCHEMAS 同时认得 scorecard，避免「能调用但清单里查不到」。
+for _tool in BUILTIN_TOOLS:
+    if not isinstance(_tool, dict) or _tool.get("name") != "coderef_interpret":
+        continue
+    _desc = str(_tool.get("description") or "")
+    if "action=scorecard" not in _desc:
+        _tool["description"] = _desc + (
+            "\naction=scorecard → 只重算并原子落盘 .coderef/scorecard.json"
+            "（确定性聚合，不跑 health 的完整解读；审计更新后由插件联动触发）。"
+        )
+    _schema = _tool.get("inputSchema") or {}
+    _props = _schema.get("properties") or {}
+    _act = _props.get("action") if isinstance(_props, dict) else None
+    if isinstance(_act, dict) and isinstance(_act.get("enum"), list):
+        if "scorecard" not in _act["enum"]:
+            _act["enum"].append("scorecard")
+        # _SCHEMAS 与 inputSchema 同源（同一 dict）；万一被别处替换成副本，也补一份。
+        if _SCHEMAS.get("coderef_interpret") is not _schema:
+            _SCHEMAS["coderef_interpret"] = _schema
+    break
+
 
 def _schema_error(n, a):
     """按 inputSchema 校验必填与 enum；返回结构化错误或 None。"""
@@ -485,6 +530,8 @@ class Server:
 
     def __init__(self):
         self._tools = list(BUILTIN_TOOLS)
+        # 架构身份文件是显式产物：只在人/AI 主动调用 coderef_arch_identity 时生成，
+        # 不进每轮对话的注入链路，避免每次对话都扫图谱烧资源。
         # ── 单维度审计工具（coderef_scan）：11 个维度合并为 1 个工具
         #    实时安全带 + 客观第二意见：AI 写完一个模块即可按需调用单维度自查，
         #    无需跑全量 coderef_audit。用 tool 参数选维度，避免 11 个同构工具
@@ -531,6 +578,7 @@ class Server:
             "coderef_scan_list": lambda a: self._scan_list(),
             "coderef_flow_verify": self._flow_verify,
             "coderef_arch_audit": self._arch_audit,
+            "coderef_arch_identity": self._arch_identity,
             "coderef_target_arch_set": self._target_arch_set,
             "coderef_target_arch_get": self._target_arch_get,
             "coderef_target_adopt": self._target_adopt,
@@ -864,6 +912,15 @@ class Server:
 
     def _arch_audit(self, a: dict):
         return _arch_audit(a)
+
+    def _arch_identity(self, a: dict):
+        # 延迟 import：图谱/身份模块不该在 MCP 服务启动时加载，显式调用才付成本。
+        from core.arch_identity import generate_arch_identity
+        r = generate_arch_identity(
+            a["project_path"], db_path=a.get("db_path"),
+            max_items=a.get("max_items", 20))
+        r["tool"] = "coderef_arch_identity"
+        return json.dumps(r, ensure_ascii=False)
 
     def _target_arch_set(self, a: dict):
         return _target_arch_set(a)

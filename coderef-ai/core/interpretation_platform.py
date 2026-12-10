@@ -33,7 +33,10 @@ from core.path_key import project_key
 # ═══════════════════════════════════════════════════════════════
 
 # 平台支持的 action 集合（4.6 收敛：verify/verify_html 已移除，论断核验统一走 coderef_verify_findings）
-INTERPRET_ACTIONS = ("health", "dashboard", "wiki", "prompt", "assets")
+# scorecard 是轻量旁路：只重算并落盘记分卡，不跑 health 的图谱/合规等完整解读。
+# 为什么要单独一个 action：审计产物更新后报告页需要一份「不比本轮旧」的记分卡，
+# 但它不是给人看的一段人话，走 health 会顺带做一遍全是背景信息的解读，白花钱。
+INTERPRET_ACTIONS = ("health", "dashboard", "wiki", "prompt", "assets", "scorecard")
 
 # 健康分段的"人话"护栏（宁可保守，不夸大）
 _SCORE_BANDS = (
@@ -307,8 +310,9 @@ class InterpretationPlatform:
 
         Args:
             project_path: 项目路径
-            action: health | dashboard | wiki | prompt | assets
-              （4.6 收敛：论断核验请直接用 coderef_verify_findings，不再经本平台转发）
+            action: health | dashboard | wiki | prompt | assets | scorecard
+              （4.6 收敛：论断核验请直接用 coderef_verify_findings，不再经本平台转发；
+                scorecard 只重算确定性记分卡并落盘，不做完整解读）
             out_format: json | text | html
 
         Returns:
@@ -347,7 +351,49 @@ class InterpretationPlatform:
             return self._action_prompt(project_path)
         if action == "assets":
             return self._action_assets(project_path)
+        if action == "scorecard":
+            return self._action_scorecard(project_path)
         return {"ok": False, "action": action, "error": "内部错误"}
+
+    # ─── scorecard：只刷新机器可读记分卡 ────────────────────────
+
+    def _action_scorecard(self, project_path: str) -> Dict[str, Any]:
+        """重算并原子落盘 <project>/.coderef/scorecard.json。
+
+        为什么复用 core.scorecard 而不是在这里拼分数：记分卡的口径（证据不足标
+        unknown、不给 0 分、权重来自配置）只在那一处定义；这里再算一遍就会造出
+        第二套「看起来像分数」的数，正是本项目要避免的编造。
+        write_card 内部用同目录临时文件 + os.replace，失败时临时文件会被删掉，
+        不会留下半截 json 给渲染层读到。
+        """
+        pp = os.path.abspath(project_path)
+        try:
+            from core.scorecard import compute, write_card
+            card = compute(pp)
+            path = write_card(pp, card)
+        except Exception as e:  # noqa: BLE001 —— 失败如实回包，不写半截文件
+            return {
+                "ok": False,
+                "action": "scorecard",
+                "tool": "coderef_interpret",
+                "project_path": pp,
+                "error": str(e),
+                "summary": "记分卡刷新失败，原有快照保持不变。",
+            }
+        return {
+            "ok": True,
+            "action": "scorecard",
+            "tool": "coderef_interpret",
+            "project_path": pp,
+            "generated_at": card.get("generated_at", ""),
+            "path": path,
+            "overall": card.get("overall"),
+            "dimensions": [
+                {"id": d.get("id", ""), "status": d.get("status", ""), "score": d.get("score")}
+                for d in (card.get("dimensions") or [])
+            ],
+            "summary": f"记分卡已重算并落盘（生成于 {card.get('generated_at', '未知时间')}）。",
+        }
 
     # ─── health：健康总览（确定性人话） ────────────────────────
 

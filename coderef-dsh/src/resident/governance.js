@@ -215,6 +215,18 @@ export function createGovernanceProbe({ backend, projectRoot, log, digest, inter
       lastAt,
       lastError,
       pending: running,
+      // 可签字条目：只给 id + title，且只给 Detected（等人确认）的。
+      // 前端靠这个才画确认按钮——没有 id 就不画，不能让人点一个签不了的按钮。
+      // Confirmed/Fixing 已在途，Archived/Rejected 是终态，都不该再等人签。
+      signable: Array.isArray(lastResult?.issues)
+        ? lastResult.issues
+          .filter(issue => issue?.status === 'Detected' && String(issue?.id ?? '').trim() !== '')
+          .map(issue => ({
+            id: String(issue.id).trim(),
+            title: String(issue.title ?? '').trim(),
+          }))
+          .filter(item => item.title !== '')
+        : [],
     }),
   }
 }

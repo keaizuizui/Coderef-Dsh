@@ -9,7 +9,7 @@
  * 数据来自 ./store.js（卡片渲染时写入），不新建 Remote 桥。
  * 纪律：没有数据就说「还没跑过」，不编、不补默认值、不把观察写成事实。
  */
-import { h, FourStatesCard, buildFourStateItems, formatWhen } from './cards.js'
+import { h, FourStatesCard, buildFourStateItems, formatWhen, invokeGovConfirm } from './cards.js'
 import { setStateHidden } from './store.js'
 import { SIDEBAR, useState } from '../harness-api.js'
 import { buildEnvLine, buildEnvNote } from './testenv-bridge.js'
@@ -42,7 +42,7 @@ const COPIES = {
   'assistant.dreamStandingBy': '梦在后台自己醒着，每 6 小时整理一次。它攒到值得说的事，就会出现在这里。',
   'assistant.fetchMemoryPrompt': '请调用 coderef_operation_memory 取回这个项目的记忆，然后用人话说你注意到什么。不要读文件、不要跑命令。',
   'assistant.fetchMemoryBusy': '正在取…',
-  'assistant.goConfirm': '去看看要签的 {n} 条',
+  'assistant.confirmPrompt': '请调用 coderef_gov_confirm（mode=preview），把治理项 {id}（{title}）的原文列出来；签字前必须拿到本人给出的 confirmedBy，不能代填；拿到后再调用 coderef_gov_confirm（mode=sign，issue_id={id}）签这一条。',
   'assistant.confirmFailed': '没能发出这条请求，可能是会话没连上。刷新试试。',
   'assistant.noStates': '还没收到系统的四态注入。对话一开始跑，每轮都会带上，这里就会出现四个状态。',
   'assistant.statesBroken': '四态卡片没能画出来：{reason}（其它内容照常，下面不受影响）',
@@ -60,6 +60,9 @@ const COPIES = {
   'states.countOnlyPage': '这一行只有计数，明细在报告里——点「打开完整人话报告」看全文。',
   'states.countOnlyNone': '这一行只有计数，这次注入没有附明细，也没有对应的报告页。',
   'states.openPage': '打开完整人话报告',
+  'states.confirmItem': '本条可签字确认（{id}）',
+  'states.confirmNoId': '这一行只有计数和标题，没有条目 id；签字工具要具体 id，所以这里不画签字入口。',
+  'states.confirmNoTool': '当前会话没有签字通路，这里不画签字入口。',
 }
 
 /**
@@ -218,7 +221,6 @@ export function AssistantBody(props) {
       stateSection = section(t('assistant.states'), emptyHint(t('assistant.noStates')))
     } else {
       const { items, detailError } = buildFourStateItems(states)
-      const pendingGov = Number(states?.governance?.pending)
       stateSection = section(t('assistant.states'), FourStatesCard({
         t,
         items,
@@ -236,26 +238,16 @@ export function AssistantBody(props) {
             setNotice(`打开失败：${result.error ?? '未知原因'}`)
           }
         },
-      },),
-        // 「等你点头」要真的点得到。
-        //
-        // 原来侧栏只说「有 2 件事等你拿主意」，用户照做不了——他甚至不知道
-        // 可以开口问。这个按钮只做一件事：把待确认的清单摊开给他看。
-        // 刻意**不**直接签：一按就签等于「没看就认了」，那正是要防的。
-        Number.isFinite(pendingGov) && pendingGov > 0
-          ? h('button', {
-              type: 'button',
-              className: 'coderef-assistant__confirm',
-              onClick: async () => {
-                const result = await props.askAssistant?.(
-                  '请用 coderef_gov_confirm 的 preview 模式，把现在待确认的治理项列出来给我看，先不要签。',
-                )
-                if (result !== undefined && result.ok === false) {
-                  setNotice(result.error ?? t('assistant.confirmFailed'))
-                }
-              },
-            }, t('assistant.goConfirm', { n: pendingGov }))
-          : null)
+        // 签字入口只由卡片按「模式 + 具体 id」闸门画出；这里只接住点击并翻译成
+        // 一次明确的会话请求。原来那个独立按钮读的是 states.governance.pending，
+        // 但 governance 是字符串、pending 恒 undefined，等于从来没有按钮。
+        onConfirm: async (target) => {
+          const result = await invokeGovConfirm(props.askAssistant, target, t)
+          if (result !== undefined && result.ok === false) {
+            setNotice(result.error ?? t('assistant.confirmFailed'))
+          }
+        },
+      }))
     }
   } catch (error) {
     // 不静默失败：卡片画不出来就画一条看得见的错误，其它 section 照常。

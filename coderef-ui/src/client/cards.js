@@ -66,7 +66,15 @@ const FALLBACK = {
   'mem.decisions': '这个项目定过的做法',
   'mem.conventions': '大家约好的规矩',
   'mem.pitfalls': '踩过的坑',
-  'mem.notes': '我记下的观察'
+  'mem.notes': '我记下的观察',
+
+  // 签字入口：只在 review/strict 且明细真给了条目 id 时出现。措辞是陈述句，
+  // 不写「等你拍板」——那类措辞曾让 auto 模式下也去问人（见 dsh/test/confirm-wording.mjs）。
+  'states.confirmItem': '本条可签字确认（{id}）',
+  'states.confirmNoId': '这一行只有计数和标题，没有条目 id；签字工具要具体 id，所以这里不画签字入口。',
+  'states.confirmNoTool': '当前会话没有签字通路，这里不画签字入口。',
+  'assistant.confirmPrompt': '请调用 coderef_gov_confirm（mode=preview），把治理项 {id}（{title}）的原文列出来；签字前必须拿到本人给出的 confirmedBy，不能代填；拿到后再调用 coderef_gov_confirm（mode=sign，issue_id={id}）签这一条。',
+  'assistant.confirmFailed': '没能发出这条请求，可能是会话没连上。刷新试试。'
 }
 
 /** 回退文案里形如 {count} 的占位符，用调用方给的值替换。 */
@@ -452,6 +460,50 @@ function asEntries(value) {
 }
 
 /**
+ * 明细里可签字的条目：只认带 id 的对象（或纯 id 字符串）。
+ * 为什么坚持要 id：coderef_gov_confirm 的 mode=sign 必须给 issue_id，
+ * 没有 id 的「标题」签不到具体条目；拿不到就宁可不画按钮。
+ */
+function asSignable(value) {
+  if (!Array.isArray(value)) return []
+  /** @type {{ id: string, title: string }[]} */
+  const out = []
+  for (const item of value) {
+    let id = ''
+    let title = ''
+    if (typeof item === 'string') {
+      id = asField(item)
+    } else if (item !== null && typeof item === 'object') {
+      id = asField(item.id ?? item.issue_id)
+      title = asField(item.title ?? item.name)
+    }
+    if (id.length === 0) continue
+    if (out.some(entry => entry.id === id)) continue // 新老注入并存时同一条不说两遍
+    out.push({ id, title })
+  }
+  return out
+}
+
+/**
+ * confirm 模式判定。
+ * Host 目前没有单独注入 confirm 配置：auto 的治理行带 `confirm=auto`，
+ * review/strict 共用「等你拿主意」措辞。没有显式字段时只能从这两类文本读信号；
+ * 读不到就返回 unknown，按「不画按钮」处理——宁可少画，不可在 auto 下诱导签字。
+ */
+function modeFromLine(line) {
+  if (/confirm=auto/.test(line)) return 'auto'
+  if (/等你拿主意|非要你拿主意/.test(line)) return 'review'
+  return 'unknown'
+}
+
+/** @param {unknown} explicit @param {string} line */
+function asConfirmMode(explicit, line) {
+  const raw = asField(explicit)
+  if (raw === 'auto' || raw === 'review' || raw === 'strict') return raw
+  return modeFromLine(line)
+}
+
+/**
  * 四态 → 卡片数据。只读真实存在的东西，任何一层算不出来就留空。
  *
  * @param {any} states store 里的 states（parseInjection 的结果 + at）
@@ -469,9 +521,16 @@ export function buildFourStateItems(states) {
     const raw = source[row.key]
     const injected = typeof raw === 'string' && raw.trim().length > 0
     const line = splitStateLine(injected ? raw : '')
+    const rawLine = injected && typeof raw === 'string' ? raw : ''
     const extra = payload[row.key] !== null && typeof payload[row.key] === 'object' && !Array.isArray(payload[row.key])
       ? payload[row.key]
       : {}
+    // 签字闸门的数据：模式 + 具体 id。当前 Host 的 stateDetail 只带 pending/scope，
+    // 没有 signable；所以这段现在读出来恒为空，按钮也就恒不出现，不是画个假入口。
+    const confirmMode = asConfirmMode(extra.confirmMode ?? extra.mode, rawLine)
+    const signable = row.key === 'governance'
+      ? asSignable(extra.signable ?? extra.confirmTargets)
+      : []
 
     // 第二层：来源。只写真的拿到了的字段。
     const facts = []
@@ -517,6 +576,8 @@ export function buildFourStateItems(states) {
         : '',
       entries: uniqueEntries,
       page,
+      confirmMode,
+      signable,
     }
   })
 
@@ -526,7 +587,7 @@ export function buildFourStateItems(states) {
 /**
  * 一行四态。纯展示：展开/开关都由调用方给状态与回调（sidebar 用 useState 持有）。
  * @param {any} item buildFourStateItems 的一项
- * @param {any} ctx 渲染上下文 { hidden: string[], open: string[], deep: string[], onToggleOpen, onToggleHidden, onToggleDeep, onOpenPage, t }
+ * @param {any} ctx 渲染上下文 { hidden: string[], open: string[], deep: string[], onToggleOpen, onToggleHidden, onToggleDeep, onOpenPage, onConfirm, t }
  */
 function fourStateRow(item, ctx) {
   const { t } = ctx
@@ -539,6 +600,11 @@ function fourStateRow(item, ctx) {
   // 报告页是独立入口，可用性与条目无关：只有条目、没有页的行也能开条目。
   const hasPage = item.page.length > 0
   const canExpand = item.injected
+  // 签字入口的闸门：只在治理行、人闸模式、且明细真给了 id、且会话能发消息时为真。
+  // 为什么查 onConfirm：Client 不能直接调 Host 工具，通路不在就没按钮，不画装饰品。
+  const needsHuman = item.confirmMode === 'review' || item.confirmMode === 'strict'
+  const canConfirm = item.key === 'governance' && needsHuman
+    && item.signable.length > 0 && typeof ctx.onConfirm === 'function'
 
   // 就地只列前 N 条；超出部分由调用方在下面如实说「还有几条」。
   const visibleEntries = isDeep ? item.entries.slice(0, FOUR_STATE_ENTRY_LIMIT) : []
@@ -607,6 +673,20 @@ function fourStateRow(item, ctx) {
               },
             }, isDeep ? t('states.collapseItems') : t('states.expandItems'))
           : null,
+        // 签字入口与上面两个入口并列在第二层，形状一致，不给治理行另做一套 UI。
+        // 只画第一条：签字工具一次只签一条；多条由工具的 preview 列出来逐条签。
+        canConfirm
+          ? h('button', {
+              type: 'button',
+              className: 'coderef-states__confirm',
+              title: t('states.confirmItem', { id: item.signable[0].id }),
+              onClick: (event) => {
+                if (typeof event.stopPropagation === 'function') event.stopPropagation()
+                // 返回 promise 只为测试可等待；React 不消费返回值。
+                return ctx.onConfirm(item.signable[0])
+              },
+            }, t('states.confirmItem', { id: item.signable[0].id }))
+          : null,
         visibleEntries.length > 0
           ? h('div', { className: 'coderef-states__layer3' },
               ...visibleEntries.map(text => h('div', { className: 'coderef-states__entry' }, text)))
@@ -621,7 +701,14 @@ function fourStateRow(item, ctx) {
         hasEntries
           ? null
           : h('div', { className: 'coderef-states__note coderef-states__count-only' },
-              t(hasPage ? 'states.countOnlyPage' : 'states.countOnlyNone')))
+              t(hasPage ? 'states.countOnlyPage' : 'states.countOnlyNone')),
+        // 人闸模式下没画按钮要说明原因；auto/unknown 不写这段，避免暗示「本来该签」。
+        item.key === 'governance' && needsHuman && !canConfirm
+          ? h('div', { className: 'coderef-states__note coderef-states__confirm-none' },
+              item.signable.length === 0
+                ? t('states.confirmNoId')
+                : t('states.confirmNoTool'))
+          : null)
     : null
 
   return h('div', {
@@ -640,7 +727,7 @@ function fourStateRow(item, ctx) {
  * 哪一态、也能一下点回来。整行隐藏会让人以为这一态本来就不存在或没数据，
  * 也找不到恢复入口——那才是「关掉等于数据消失」的错觉。
  *
- * @param {any} props { t, items, detailError, hidden, open, deep, onToggleOpen, onToggleHidden, onToggleDeep, onOpenPage }
+ * @param {any} props { t, items, detailError, hidden, open, deep, onToggleOpen, onToggleHidden, onToggleDeep, onOpenPage, onConfirm }
  */
 export function FourStatesCard(props) {
   const { t, items, detailError } = props
@@ -653,6 +740,7 @@ export function FourStatesCard(props) {
     onToggleHidden: props.onToggleHidden,
     onToggleDeep: props.onToggleDeep,
     onOpenPage: props.onOpenPage,
+    onConfirm: props.onConfirm,
   }
   const rows = Array.isArray(items) ? items.map(item => fourStateRow(item, ctx)) : []
   return h('div', { className: 'coderef-states' },
@@ -663,4 +751,22 @@ export function FourStatesCard(props) {
       : null,
     ...rows,
     h('div', { className: 'coderef-states__foot' }, t('states.foot')))
+}
+
+/**
+ * 把签字按钮的点击翻译成会话消息。
+ * 为什么不是直接调工具：Client 侧没有 Host 工具调用桥（见 client/index.js 的
+ * askAssistant 注释），只能发一条明确的 prompt 让模型去调。工具名与 id 写进提示，
+ * 不给模型「自由发挥成问问用户想怎么办」的空间；签字人必须本人给，不能代填。
+ * @param {(text: string) => Promise<any>} askAssistant 会话发送函数
+ * @param {{ id: string, title?: string }} target 具体条目
+ * @param {(key: string, values?: any) => string} t 文案函数
+ */
+export async function invokeGovConfirm(askAssistant, target, t) {
+  if (typeof askAssistant !== 'function') return { ok: false, error: t('assistant.confirmFailed') }
+  const prompt = t('assistant.confirmPrompt', {
+    id: String(target?.id ?? ''),
+    title: String(target?.title ?? ''),
+  })
+  return await askAssistant(prompt)
 }

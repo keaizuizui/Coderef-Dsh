@@ -64,8 +64,8 @@ const ASSISTANT_CSS = `
 .coderef-states__fact-label{flex:none;width:56px;opacity:.55}
 .coderef-states__fact-value{opacity:.8;word-break:break-all}
 .coderef-states__note{font-size:11px;opacity:.5;line-height:1.45}
-.coderef-states__more,.coderef-states__open-page{align-self:flex-start;margin-top:2px;padding:2px 8px;font-size:11px;border:1px solid rgba(128,128,128,.35);border-radius:5px;background:transparent;color:inherit;cursor:pointer}
-.coderef-states__more:hover,.coderef-states__open-page:hover{border-color:rgba(128,128,128,.6)}
+.coderef-states__more,.coderef-states__open-page,.coderef-states__confirm{align-self:flex-start;margin-top:2px;padding:2px 8px;font-size:11px;border:1px solid rgba(128,128,128,.35);border-radius:5px;background:transparent;color:inherit;cursor:pointer}
+.coderef-states__more:hover,.coderef-states__open-page:hover,.coderef-states__confirm:hover{border-color:rgba(128,128,128,.6)}
 .coderef-states__layer3{display:flex;flex-direction:column;gap:2px;padding:4px 0 0 8px;border-left:2px solid rgba(128,128,128,.22)}
 .coderef-states__entry{font-size:11.5px;line-height:1.5;opacity:.82}
 /* 「还有 M 条」：说明不是清单本身，淡一档，但必须看得见 */

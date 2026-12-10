@@ -47,6 +47,11 @@
     "states.entriesMore": "{count} more entries; the full list is in the report",
     "states.countOnlyPage": "This row only has a count; the entries are in the report — open the full plain-language report to read them.",
     "states.countOnlyNone": "This row only has a count; this injection carried no entries and there is no report page for it.",
-    "states.openPage": "Open the full plain-language report"
+    "states.openPage": "Open the full plain-language report",
+    "states.confirmItem": "This item can be signed off ({id})",
+    "states.confirmNoId": "This row has a count and titles but no item id; sign-off needs a concrete id, so no signing entry is shown.",
+    "states.confirmNoTool": "This session has no signing channel, so no signing entry is shown.",
+    "assistant.confirmPrompt": "Call coderef_gov_confirm with mode=preview to list the original text of governance item {id} ({title}); before signing, obtain confirmedBy from the person themselves, never fill it in for them; then call coderef_gov_confirm with mode=sign and issue_id={id} to sign this one item.",
+    "assistant.confirmFailed": "That request could not be sent; the session may be disconnected. Refresh and try again."
   }
 }
