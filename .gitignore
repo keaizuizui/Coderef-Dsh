@@ -27,3 +27,10 @@ Thumbs.db
 # 编辑器
 .vscode/
 .idea/
+
+# 本机开发工作区残留：含本机绝对路径 / 端点，不属于公开仓交付内容；本地保留不跟踪
+/coderef-ai/core/mcp_server.py.orig
+/live-test2.patch.yml
+/restart-web.mjs
+/sync-profile.mjs
+/route/

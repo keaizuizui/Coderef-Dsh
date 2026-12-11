@@ -183,10 +183,12 @@ config:
 
 ## 内核补丁
 
-内核按 6.0.1 **原样使用**，例外只有 `patches/` 这三处：
+内核按 6.0.1 **原样使用**，例外是 5 个内核补丁（`coderef-dsh/patches/` 4 个 + `mods/patches/` 1 个）：
 
 | 补丁 | 内容 | 为什么必须改 |
 |---|---|---|
+| `0005-interpret-path.patch` | `coderef_interpret` 的坏路径落盘：路径校验前置到 `Server._run()` 开头、任何写盘动作之前，沿用既有例外语义；`_run_inner` 里的原校验保留为第二道闸 | 坏路径原会先被 `preconditions.evaluate` / `memory_digest.inject_once` / `mark_fact` / `audit.record` 建出 `.coderef/`、`cache/kg/`，随后 `_validate_project_path` 的 `isdir` 检查反而通过，返回 `ok:true/unknown` 掩盖问题 |
+| `0004-dispatch-lineage.patch` | dispatch 产物携带血缘 ID（`intent_id` / `work_item_id`）：task record / status / report 带上调用方传入的血缘，使 dispatch 产物能指回任务范围声明 | 补 G §5 的 dispatch 血缘断裂；只透传，不校验、不推断；没有传就是空串 |
 | `0003-project-path-contract.patch` | `scan_list` 的 `project_path` 改为可选但**给了就必须有效** | 它在路径校验的例外名单里，会用坏路径调 `audit_log`——而 `audit_log` 的读路径**先把 `.coderef/audit_log/` 建出来**，坏路径被物化成合法目录，之后其他工具再校验就通过了。**「6 个工具建目录」的元凶其实只有这 1 个** |
 | `0002-ast-graph-symbols.patch` | JS/TS 的 tree-sitter 后端、解析器兼容层、图谱符号节点补建、import 作用域路径修复、`query_impact` 路径归一化 | 标准库 `ast` 只认 Python，图谱对 JS/TS **恒为零条边**；且 Windows 上 `query_impact` 因反斜杠路径恒返回 0。两处都不报错 |
 | `0001-seed-evidence-and-lineage.patch` | `seed` 接受并持久化 `evidence`；note 继承 seed 的证据；意图引用封顶 hypothesis；note 记 `derived_from` | `_seed_impl` 原本只有 `(pp, text, kind, source)`，**传进去的 evidence 被静默丢弃**。seed 是梦料唯一的显式入口，入口不带证据，后面所有 note 只能引用 `seed:id` 自己引用自己 |
@@ -277,7 +279,7 @@ node test/kernel-bridge.mjs      # 真跑 Python 内核（握手 / 版本 / 真�
 ```
 
 每份测试的项数会随批次变化，**不要在文档里写死**——`run-all` 每跑一次就报一次真数。
-最近一次全量实测：**108 个测试文件、1662 项断言**。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **55 条工具声明**（`KERNEL_TOOL_SPECS` 实测），全部经真 Host 的 `ctx.tools.definitions()` 验证注册成功。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。
+最近一次全量实测：**110 个测试文件，PASS 109 / SKIP 1 / FAIL 0 / NOCHECK 0，通过断言 1801 项**。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **55 条工具声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 59 个声明文件），全部经真 Host 的 `ctx.tools.definitions()` 验证注册成功。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
 
 ### 为什么是 55 条：与 5.x 的 59 个相比收敛了什么
 
@@ -297,13 +299,13 @@ node test/kernel-bridge.mjs      # 真跑 Python 内核（握手 / 版本 / 真�
 
 #### 这个数怎么自己验（别信文档，信命令）
 
-数字写死在文档里一定会漂移。三行就能重新算一遍：
+数字写死在文档里一定会漂移。三行就能重新算一遍——注释只说"这条命令测的是什么"，**不预判结果**；数字看命令输出，不看注释：
 
 ```bash
-# 1. 6.x 实际声明条数（应有 54）
+# 1. 6.x 模型面实际声明条数（输出即当前真值，勿在注释里写死预期数）
 node -e "import('./src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"
 
-# 2. 5.x 内核工具数（应有 59）
+# 2. 5.x 内核工具数（输出即当前真值）
 grep -c '"name": "coderef_' ../coderef-ai/core/tools_manifest.py
 
 # 3. 差集：哪个 5.x 工具 6.x 没暴露

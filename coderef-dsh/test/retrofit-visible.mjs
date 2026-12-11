@@ -7,12 +7,12 @@
  *   B. 清单把 6 条原样摊开（每条说的是什么、为什么、去哪看），不转述、不补写；
  *   C. 清单里那份内容确实能被签——签了推进、不签仍挂着、空 confirmedBy 一律被拒。
  *
- * 断言对象是项目状态目录里的真实 journal，不是手搓的夹具；只有「能签」那条用
- * 带明标确认人的内存副本，因为它不该改动真实记录。
+ * 断言对象优先读工作区 journal；新鲜 clone 没有这个未入库产物时，用
+ * test/helpers/retrofit-fixture.mjs 从入库文件现算出的最小状态注入（2/4 + 6 条待确认），
+ * 断言本身一条不降。只有「能签」那条用带明标确认人的内存副本，因为它不该改动真实记录。
  */
 
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -24,6 +24,7 @@ import {
   renderRetrofitPending,
   signingDraft,
 } from '../src/skill/retrofit.js'
+import { buildFixtureState, loadJournalOrFixture } from './helpers/retrofit-fixture.mjs'
 
 let passed = 0
 const check = (label, fn) => {
@@ -44,14 +45,8 @@ const JOURNAL = join(ROOT, '.coderef', 'retrofit', 'journal.json')
 /** 用户不该看到的内部字段名：出现即等于没说人话。 */
 const INTERNAL_WORDS = /should-not|\bpartial\b|\bderive\b|\bconclude\b|reverse-requirement|what-built|\bverdict\b|\bfindings\b/
 
-/** 从磁盘读真实 journal；读不到直接抛，不拿记忆里的六条充数。 */
-function readJournal() {
-  assert.equal(existsSync(JOURNAL), true, `找不到项目 journal：${JOURNAL}`)
-  return JSON.parse(readFileSync(JOURNAL, 'utf8'))
-}
-
 /**
- * 用真实 journal 内容造一条链（journal 只读，不回写）。
+ * 用 journal 内容造一条链（只读，不回写）。
  * contentContract 与 index.js 的接线保持一致，这样「能签」的结论对真实接线同样成立。
  * @param {any} state
  */
@@ -66,10 +61,26 @@ function chainOn(state) {
 
 console.log('\n# retrofit-visible · 发现能被看见、能被签字')
 
-const journal = readJournal()
+// 磁盘上有就读磁盘；没有就用入库文件现算的夹具，绝不 ENOENT。
+// 文件存在但 JSON 坏掉仍照常抛——不能被当成「没跑过」静默降级。
+const loaded = loadJournalOrFixture(JOURNAL, () => buildFixtureState(ROOT).state)
+const journal = loaded.state
+console.log(`  journal 来源：${loaded.source}`)
 const state = chainOn(journal).status('project')
 const pendingItem = state.pending[0]
 const findings = Array.isArray(pendingItem?.evidence?.findings) ? pendingItem.evidence.findings : []
+
+check('0. 新鲜 clone 自洽：缺 journal 路径时返回夹具状态，不再 ENOENT', () => {
+  const missing = join(ROOT, '.coderef', 'retrofit', '__selftest_missing__.json')
+  let missingLoaded
+  assert.doesNotThrow(() => {
+    missingLoaded = loadJournalOrFixture(missing, () => buildFixtureState(ROOT).state)
+  })
+  assert.equal(missingLoaded.source, 'fixture')
+  assert.equal(missingLoaded.state.pending.length, 1)
+  assert.equal(missingLoaded.state.pending[0].evidence.findings.length, 6)
+  assert.equal(missingLoaded.state.items.length, 2)
+})
 
 check('1. 待确认内容里是 6 条真实发现，3 条不该这样 / 2 条做了一半 / 1 条这样是对的', () => {
   assert.equal(state.pending.length, 1, 'journal 里应只有一份待确认内容')

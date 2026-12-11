@@ -5,8 +5,8 @@
 视为已阅读并同意本协议全部条款。
 
 **适用范围**：本仓库（`Coderef-Dsh`）根下的全部内容，包括 `coderef-dsh`（Host 侧插件）、
-`coderef-ui`（Client 侧插件）、`coderef-ai`（6.x 判定层）、`design/`、`patches/`、`route/`
-以及根目录其余文件。
+`coderef-ui`（Client 侧插件）、`coderef-ai`（6.x 判定层）、`design/`、`patches/`
+以及根目录其余仍在版本控制中的文件。
 
 **本协议是本仓库唯一的授权条款。** 子目录不再各自附带协议——一份文件管全仓，
 避免「指过去再看另一份」的歧义。
