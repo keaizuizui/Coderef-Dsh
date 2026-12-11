@@ -131,7 +131,7 @@ export function buildGovConfirmTool({ backend, projectRoot, timeoutMs = 120_000 
           summary: [
             `有 ${pending.length} 条等你确认：`,
             ...rows.map(row => `  ${row}`),
-            '确认哪条就把 id 和你的名字给我（比如「签 GOV-0001，张三」）。',
+            '告诉我你要确认哪一条，再加上你的称呼；我不会替你填确认人。',
           ].join('\n'),
         }
       }
@@ -145,7 +145,7 @@ export function buildGovConfirmTool({ backend, projectRoot, timeoutMs = 120_000 
       if (confirmedBy.length === 0) {
         return {
           ok: false,
-          reason: '必须填 confirmedBy（你自己的人名）。这一步的意义就是「人看过、认可」，没有名字就不成立。',
+          reason: '缺少确认人：这一步要由人确认，请写出你的称呼；AI 不能替你签。',
           issue_id: issueId,
         }
       }

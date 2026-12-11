@@ -77,14 +77,14 @@ await check('不填 confirmedBy 一律拒（AI 不能代签）', async () => {
   const chain = fakeChain(pendingState)
   const tool = buildRetrofitSignTool({ retrofitChain: chain })
   const r = await tool.execute({ mode: 'sign' })
-  assert.match(r.report, /必须填 confirmedBy/)
+  assert.match(r.report, /缺少确认人/)
   assert.equal(chain.recorded.length, 0, '被拒时不能留下任何记录')
 })
 
 await check('名字全是空格也算没填', async () => {
   const tool = buildRetrofitSignTool({ retrofitChain: fakeChain(pendingState) })
   const r = await tool.execute({ mode: 'sign', confirmedBy: '   ' })
-  assert.match(r.report, /必须填 confirmedBy/)
+  assert.match(r.report, /缺少确认人/)
 })
 
 await check('填了名字才真的签下去，并说明签完到哪一步', async () => {

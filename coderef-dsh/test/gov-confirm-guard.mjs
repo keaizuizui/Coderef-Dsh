@@ -29,7 +29,7 @@ check('AI 不能自己把问题标成「已确认」', () => {
   const guard = createGovConfirmGuard({ mappedRoleFor: asAgent, hasRoleSystem: withRoles })
   const reason = guard(call({ action: 'transition', to_state: 'Confirmed', issue_id: 'i1' }))
   assert.ok(reason.length > 0, '必须拒绝')
-  assert.match(reason, /必须由人来拍板/)
+  assert.match(reason, /这一步必须由你（人）决定/)
   assert.match(reason, /已确认/)
 })
 

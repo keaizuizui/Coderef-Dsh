@@ -48,12 +48,12 @@
     "states.countOnlyPage": "This row only has a count; the entries are in the report — open the full plain-language report to read them.",
     "states.countOnlyNone": "This row only has a count; this injection carried no entries and there is no report page for it.",
     "states.openPage": "Open the full plain-language report",
-    "states.confirmItem": "This item can be signed off ({id})",
-    "states.confirmNoId": "This row has a count and titles but no item id; sign-off needs a concrete id, so no signing entry is shown.",
+    "states.confirmItem": "Confirm this item: {title}",
+    "states.confirmNoId": "This row only has a count, no specific item; no sign-off button is shown because there is nothing concrete to sign.",
     "states.confirmNoTool": "This session has no signing channel, so no signing entry is shown.",
-    "assistant.confirmPrompt": "Call coderef_gov_confirm with mode=preview to list the original text of governance item {id} ({title}); before signing, obtain confirmedBy from the person themselves, never fill it in for them; then call coderef_gov_confirm with mode=sign and issue_id={id} to sign this one item.",
-    "assistant.retrofitConfirm": "This step can be signed off ({title})",
-    "assistant.retrofitConfirmPrompt": "Call coderef_retrofit_sign with mode=preview to list the original text of the current retrofit step \"{title}\" (stage {id}); before signing, obtain confirmedBy from the person themselves, never fill it in for them; then call coderef_retrofit_sign with mode=sign and confirmedBy=the person's own name to sign this step.",
+    "assistant.confirmPrompt": "Show me the original text of \"{title}\" first. After I read it, I will tell you my name; write that name as the person who confirmed it, and do not fill it in for me.",
+    "assistant.retrofitConfirm": "Confirm this step: {title}",
+    "assistant.retrofitConfirmPrompt": "Show me the original text of this step \"{title}\" first. After I read it, I will tell you my name; write that name as the person who confirmed it, and do not fill it in for me.",
     "assistant.confirmFailed": "That request could not be sent; the session may be disconnected. Refresh and try again.",
     "assistant.retrofitConfirmFailed": "That request could not be sent; the session may be disconnected. Refresh and try again."
   }

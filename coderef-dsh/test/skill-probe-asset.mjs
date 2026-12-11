@@ -328,8 +328,8 @@ await check('17. 停在中途时，注入说清「做什么才会前进」且不
   const note = probeModule.probeNote(chain.status(session))
   assert.match(note, /已经做完 1 步/)
   assert.match(note, /审计策略/, '要说清下一步靠什么，而不是只说「还没走完」')
-  assert.match(note, /通路还没接/, '第 2 步之后确实没有自动记录通路，不能暗示它会自己走')
-  assert.doesNotMatch(note, /probe-|未闭环|探查|定时/, '注入里不留内部标识，也不暗示它会自己走')
+  assert.match(note, /不会自己往前走|登记进来/, '第 2 步之后确实不会自己走，不能暗示它会自动完成')
+  assert.doesNotMatch(note, /probe-|未闭环|探查|定时|coderef_probe|action=advance/, '注入里不留工具名/字段名，也不暗示它会自己走')
 })
 
 await check('18. assetNote 在「确认」这一步说清是人点头才会前进，并承认入口未接', async () => {

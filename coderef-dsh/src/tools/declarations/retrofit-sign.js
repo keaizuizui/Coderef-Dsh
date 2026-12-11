@@ -99,7 +99,7 @@ export function buildRetrofitSignTool({ retrofitChain, journal } = {}) {
       if (confirmedBy.length === 0) {
         return {
           ok: false,
-          reason: '必须填 confirmedBy（你自己的人名）。这一步的意义就是「人看过、认可」，没有名字就不成立。',
+          reason: '缺少确认人：这一步要由人确认，请写出你的称呼；AI 不能替你签。',
           stage: draft.stage,
           preview,
         }

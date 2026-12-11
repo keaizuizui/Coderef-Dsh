@@ -97,7 +97,7 @@ await check('review 模式：有明确 id 时画按钮，且只有治理行有',
   }))
   const button = byClass(layer2Of(rows, 'governance'), 'coderef-states__confirm')
   assert.ok(button, 'review + id 时必须有签字入口')
-  assert.equal(button.props.children, 'states.confirmItem|GOV-0001')
+  assert.equal(button.props.children, 'states.confirmItem|同构重复（context,resident）')
   for (const key of ['audit', 'report', 'innovation']) {
     assert.equal(byClass(layer2Of(rows, key), 'coderef-states__confirm'), undefined)
   }
@@ -121,8 +121,8 @@ await check('review 与 strict 前端形状一致：多出的自签闸在 Host �
     const button = byClass(layer2Of(rows, 'governance'), 'coderef-states__confirm')
     return { mode: items.find(item => item.key === 'governance').confirmMode, label: button.props.children }
   }
-  assert.deepEqual(render('review'), { mode: 'review', label: 'states.confirmItem|GOV-0001' })
-  assert.deepEqual(render('strict'), { mode: 'strict', label: 'states.confirmItem|GOV-0001' })
+  assert.deepEqual(render('review'), { mode: 'review', label: 'states.confirmItem|同构重复（context,resident）' })
+  assert.deepEqual(render('strict'), { mode: 'strict', label: 'states.confirmItem|同构重复（context,resident）' })
 })
 
 await check('没有条目 id：不画按钮，写明原因', () => {
@@ -147,7 +147,7 @@ await check('会话没有签字通路：有 id 也不画装饰按钮', () => {
   assert.equal(byClass(layer2, 'coderef-states__confirm-none').props.children, 'states.confirmNoTool')
 })
 
-await check('点击按钮真的发出工具调用请求（带工具名与 issue id）', async () => {
+await check('点击按钮发出人话请求：先给原文，再由本人说确认人', async () => {
   const prompts = []
   const askAssistant = async (text) => { prompts.push(text); return { ok: true } }
   const onConfirm = target => invokeGovConfirm(askAssistant, target, localeT)
@@ -159,9 +159,10 @@ await check('点击按钮真的发出工具调用请求（带工具名与 issue 
   await button.props.onClick({ stopPropagation() {} })
 
   assert.equal(prompts.length, 1, '点击必须真的发一条消息，不是只改 DOM')
-  assert.match(prompts[0], /coderef_gov_confirm/)
-  assert.match(prompts[0], /GOV-0001/)
-  assert.match(prompts[0], /confirmedBy/, '签字必须有本人姓名，不能让模型代填')
+  assert.match(prompts[0], /原文/, '人要先看到内容')
+  assert.match(prompts[0], /确认人/, '确认人必须说人话，不暴露字段名')
+  assert.match(prompts[0], /不要替我写/, 'AI 不能代填')
+  assert.doesNotMatch(prompts[0], /confirmedBy|coderef_gov_confirm/, '人话入口不暴露工具名和字段名')
 })
 
 console.log('\n# 专项改造签字入口（与治理签字分开）')
@@ -189,7 +190,7 @@ await check('专项改造签字目标只认真实 pending，和 confirm 配置�
   assert.deepEqual(none.targets, [])
 })
 
-await check('点击专项改造签字发出 coderef_retrofit_sign 请求，不是治理工具', async () => {
+await check('专项改造签字也用人话：先念原文，再由本人说确认人', async () => {
   const prompts = []
   const askAssistant = async (text) => { prompts.push(text); return { ok: true } }
   const { targets } = buildRetrofitSignState(states({
@@ -198,11 +199,11 @@ await check('点击专项改造签字发出 coderef_retrofit_sign 请求，不�
   }))
   await invokeRetrofitSign(askAssistant, targets[0], localeT)
   assert.equal(prompts.length, 1)
-  assert.match(prompts[0], /coderef_retrofit_sign/)
-  assert.match(prompts[0], /derive/)
+  assert.match(prompts[0], /原文/)
   assert.match(prompts[0], /持续推导/)
-  assert.match(prompts[0], /confirmedBy/)
-  assert.doesNotMatch(prompts[0], /coderef_gov_confirm/)
+  assert.match(prompts[0], /确认人/)
+  assert.match(prompts[0], /不要替我写/)
+  assert.doesNotMatch(prompts[0], /confirmedBy|coderef_retrofit_sign|coderef_gov_confirm/)
 })
 
 console.log(`\n${passed} checks passed`)

@@ -45,9 +45,9 @@ const COPIES = {
   'assistant.dreamStandingBy': '梦在后台自己醒着，每 6 小时整理一次。它攒到值得说的事，就会出现在这里。',
   'assistant.fetchMemoryPrompt': '请调用 coderef_operation_memory 取回这个项目的记忆，然后用人话说你注意到什么。不要读文件、不要跑命令。',
   'assistant.fetchMemoryBusy': '正在取…',
-  'assistant.confirmPrompt': '请调用 coderef_gov_confirm（mode=preview），把治理项 {id}（{title}）的原文列出来；签字前必须拿到本人给出的 confirmedBy，不能代填；拿到后再调用 coderef_gov_confirm（mode=sign，issue_id={id}）签这一条。',
-  'assistant.retrofitConfirm': '这一步可签字确认（{title}）',
-  'assistant.retrofitConfirmPrompt': '请调用 coderef_retrofit_sign（mode=preview），把专项改造当前待签的「{title}」（阶段 {id}）原文列出来；签字前必须拿到本人给出的 confirmedBy，不能代填；拿到后再调用 coderef_retrofit_sign（mode=sign，confirmedBy=本人名字）签这一步。',
+  'assistant.confirmPrompt': '先把「{title}」的原文给我看。我看过后再告诉你我的称呼，你把确认人写成我本人，不要替我写。',
+  'assistant.retrofitConfirm': '确认这一步：{title}',
+  'assistant.retrofitConfirmPrompt': '先把这一步「{title}」要我确认的内容原文念给我听。我看过后再告诉你我的称呼，你把确认人写成我本人，不要替我写。',
   'assistant.confirmFailed': '没能发出这条请求，可能是会话没连上。刷新试试。',
   'assistant.retrofitConfirmFailed': '没能发出这条请求，可能是会话没连上。刷新试试。',
   'assistant.noStates': '还没收到系统的四态注入。对话一开始跑，每轮都会带上，这里就会出现四个状态。',
@@ -66,8 +66,8 @@ const COPIES = {
   'states.countOnlyPage': '这一行只有计数，明细在报告里——点「打开完整人话报告」看全文。',
   'states.countOnlyNone': '这一行只有计数，这次注入没有附明细，也没有对应的报告页。',
   'states.openPage': '打开完整人话报告',
-  'states.confirmItem': '本条可签字确认（{id}）',
-  'states.confirmNoId': '这一行只有计数和标题，没有条目 id；签字工具要具体 id，所以这里不画签字入口。',
+  'states.confirmItem': '确认这一条：{title}',
+  'states.confirmNoId': '这一行只有计数，没有具体条目；这里不画签字入口，免得点了也签不到哪一条。',
   'states.confirmNoTool': '当前会话没有签字通路，这里不画签字入口。',
 }
 

@@ -88,13 +88,13 @@ export function createGovConfirmGuard({ mappedRoleFor, humanRoles = ['human'], h
     }
 
     if (isHuman) return undefined
-    return denied(`把问题标成「${toState === 'Confirmed' ? '已确认' : toState}」`)
+    return denied(toState === 'Confirmed' ? '把这条标成已确认' : '把这条判为误报')
   }
 
   /** 拒绝话术：说清为什么、以及该怎么办——不是冷冰冰一句「被拒绝」。 */
   function denied(what) {
     return [
-      `治理确认必须由人来拍板，这一步 AI 不能代替。`,
+      `这一步必须由你（人）决定，AI 不能代替。`,
       `被拦下的动作：${what}。`,
       `原因：这条台账的全部意义是「人看过、认可这个判断」；如果 AI 能自己签，「已确认」就等于「AI 觉得对」，台账就不作数了。`,
       `你可以自己点确认，或者先让我把这条的详情整理出来给你看。`,

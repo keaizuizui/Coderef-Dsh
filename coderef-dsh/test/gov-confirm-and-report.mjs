@@ -91,7 +91,7 @@ await check('没有待确认但库里有历史 → 如实说「没有待确认�
 await check('不填 confirmedBy 一律拒（AI 不能代签）', async () => {
   const b = fakeBackend({ issues: twoIssues })
   const r = await tool(b).execute({ mode: 'sign', issue_id: 'G-001' })
-  assert.match(r.report, /必须填 confirmedBy/)
+  assert.match(r.report, /缺少确认人/)
   assert.equal(b.calls.filter(c => c.name === 'coderef_gov_transition').length, 0)
 })
 

@@ -109,7 +109,7 @@ await check('没有专项改造行时不产出流程节点', () => {
   assert.equal(node, null)
 })
 
-await check('点击按钮发出 coderef_retrofit_sign prompt，带阶段 id/title 与 confirmedBy 要求', async () => {
+await check('点击按钮发出人话请求：先念原文，再由本人说确认人', async () => {
   const prompts = []
   const notices = []
   const askAssistant = async (text) => { prompts.push(text); return { ok: true } }
@@ -125,11 +125,11 @@ await check('点击按钮发出 coderef_retrofit_sign prompt，带阶段 id/titl
 
   assert.ok(stopped, '点击不能冒泡误触整行展开')
   assert.equal(prompts.length, 1, '点击必须真的发一条消息，不是只改 DOM')
-  assert.match(prompts[0], /coderef_retrofit_sign/)
-  assert.match(prompts[0], /derive/)
+  assert.match(prompts[0], /原文/)
   assert.match(prompts[0], /持续推导/)
-  assert.match(prompts[0], /confirmedBy/)
-  assert.doesNotMatch(prompts[0], /coderef_gov_confirm/, '专项改造不能误走治理签字工具')
+  assert.match(prompts[0], /确认人/)
+  assert.match(prompts[0], /不要替我写/)
+  assert.doesNotMatch(prompts[0], /confirmedBy|coderef_retrofit_sign|coderef_gov_confirm/, '人话入口不暴露工具名和字段名')
   assert.deepEqual(notices, [])
 })
 

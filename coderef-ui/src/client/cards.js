@@ -70,12 +70,12 @@ const FALLBACK = {
 
   // 签字入口：只在 review/strict 且明细真给了条目 id 时出现。措辞是陈述句，
   // 不写「等你拍板」——那类措辞曾让 auto 模式下也去问人（见 dsh/test/confirm-wording.mjs）。
-  'states.confirmItem': '本条可签字确认（{id}）',
-  'states.confirmNoId': '这一行只有计数和标题，没有条目 id；签字工具要具体 id，所以这里不画签字入口。',
+  'states.confirmItem': '确认这一条：{title}',
+  'states.confirmNoId': '这一行只有计数，没有具体条目；这里不画签字入口，免得点了也签不到哪一条。',
   'states.confirmNoTool': '当前会话没有签字通路，这里不画签字入口。',
-  'assistant.confirmPrompt': '请调用 coderef_gov_confirm（mode=preview），把治理项 {id}（{title}）的原文列出来；签字前必须拿到本人给出的 confirmedBy，不能代填；拿到后再调用 coderef_gov_confirm（mode=sign，issue_id={id}）签这一条。',
-  'assistant.retrofitConfirm': '这一步可签字确认（{title}）',
-  'assistant.retrofitConfirmPrompt': '请调用 coderef_retrofit_sign（mode=preview），把专项改造当前待签的「{title}」（阶段 {id}）原文列出来；签字前必须拿到本人给出的 confirmedBy，不能代填；拿到后再调用 coderef_retrofit_sign（mode=sign，confirmedBy=本人名字）签这一步。',
+  'assistant.confirmPrompt': '先把「{title}」的原文给我看。我看过后再告诉你我的称呼，你把确认人写成我本人，不要替我写。',
+  'assistant.retrofitConfirm': '确认这一步：{title}',
+  'assistant.retrofitConfirmPrompt': '先把这一步「{title}」要我确认的内容原文念给我听。我看过后再告诉你我的称呼，你把确认人写成我本人，不要替我写。',
   'assistant.confirmFailed': '没能发出这条请求，可能是会话没连上。刷新试试。',
   'assistant.retrofitConfirmFailed': '没能发出这条请求，可能是会话没连上。刷新试试。'
 }
@@ -701,13 +701,13 @@ function fourStateRow(item, ctx) {
           ? h('button', {
               type: 'button',
               className: 'coderef-states__confirm',
-              title: t('states.confirmItem', { id: item.signable[0].id }),
+              title: t('states.confirmItem', { title: item.signable[0].title || item.signable[0].id }),
               onClick: (event) => {
                 if (typeof event.stopPropagation === 'function') event.stopPropagation()
                 // 返回 promise 只为测试可等待；React 不消费返回值。
                 return ctx.onConfirm(item.signable[0])
               },
-            }, t('states.confirmItem', { id: item.signable[0].id }))
+            }, t('states.confirmItem', { title: item.signable[0].title || item.signable[0].id }))
           : null,
         visibleEntries.length > 0
           ? h('div', { className: 'coderef-states__layer3' },
