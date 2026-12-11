@@ -74,7 +74,10 @@ const FALLBACK = {
   'states.confirmNoId': '这一行只有计数和标题，没有条目 id；签字工具要具体 id，所以这里不画签字入口。',
   'states.confirmNoTool': '当前会话没有签字通路，这里不画签字入口。',
   'assistant.confirmPrompt': '请调用 coderef_gov_confirm（mode=preview），把治理项 {id}（{title}）的原文列出来；签字前必须拿到本人给出的 confirmedBy，不能代填；拿到后再调用 coderef_gov_confirm（mode=sign，issue_id={id}）签这一条。',
-  'assistant.confirmFailed': '没能发出这条请求，可能是会话没连上。刷新试试。'
+  'assistant.retrofitConfirm': '这一步可签字确认（{title}）',
+  'assistant.retrofitConfirmPrompt': '请调用 coderef_retrofit_sign（mode=preview），把专项改造当前待签的「{title}」（阶段 {id}）原文列出来；签字前必须拿到本人给出的 confirmedBy，不能代填；拿到后再调用 coderef_retrofit_sign（mode=sign，confirmedBy=本人名字）签这一步。',
+  'assistant.confirmFailed': '没能发出这条请求，可能是会话没连上。刷新试试。',
+  'assistant.retrofitConfirmFailed': '没能发出这条请求，可能是会话没连上。刷新试试。'
 }
 
 /** 回退文案里形如 {count} 的占位符，用调用方给的值替换。 */
@@ -461,8 +464,8 @@ function asEntries(value) {
 
 /**
  * 明细里可签字的条目：只认带 id 的对象（或纯 id 字符串）。
- * 为什么坚持要 id：coderef_gov_confirm 的 mode=sign 必须给 issue_id，
- * 没有 id 的「标题」签不到具体条目；拿不到就宁可不画按钮。
+ * 为什么坚持要 id：治理签字要 issue_id，专项改造签字要阶段 id；
+ * 没有 id 的「标题」签不到具体对象；拿不到就宁可不画按钮。
  */
 function asSignable(value) {
   if (!Array.isArray(value)) return []
@@ -501,6 +504,24 @@ function asConfirmMode(explicit, line) {
   const raw = asField(explicit)
   if (raw === 'auto' || raw === 'review' || raw === 'strict') return raw
   return modeFromLine(line)
+}
+
+/**
+ * 专项改造的签字入口数据。
+ *
+ * 和治理签字分开：治理签的是具体 issue id，专项改造签的是当前阶段（一个 id 对应
+ * 一份待确认草稿）。两条链、两个工具、两种 prompt 都不能混着用。
+ * 只取第一条：签字工具一次只推进一个阶段。
+ */
+export function buildRetrofitSignState(states) {
+  const source = states !== null && typeof states === 'object' ? states : {}
+  const detail = parseStateDetail(source.stateDetail).value ?? {}
+  const rootMode = detail.confirmMode ?? detail.governance?.confirmMode
+  const line = typeof source.retrofit === 'string' ? source.retrofit : ''
+  const confirmMode = asConfirmMode(rootMode, line)
+  const targets = asSignable(detail.retrofitSignable).slice(0, 1)
+    .map(item => ({ ...item, kind: 'retrofit' }))
+  return { confirmMode, targets }
 }
 
 /**
@@ -767,6 +788,20 @@ export async function invokeGovConfirm(askAssistant, target, t) {
   const prompt = t('assistant.confirmPrompt', {
     id: String(target?.id ?? ''),
     title: String(target?.title ?? ''),
+  })
+  return await askAssistant(prompt)
+}
+
+/**
+ * 专项改造签字：和治理签字分开，走 coderef_retrofit_sign。
+ * 工具没有 issue_id 参数，签的是当前待签阶段；确认人仍必须由本人给出。
+ */
+export async function invokeRetrofitSign(askAssistant, target, t) {
+  if (typeof askAssistant !== 'function') return { ok: false, error: t('assistant.retrofitConfirmFailed') }
+  const id = String(target?.id ?? '')
+  const prompt = t('assistant.retrofitConfirmPrompt', {
+    id,
+    title: String(target?.title ?? '') || id,
   })
   return await askAssistant(prompt)
 }

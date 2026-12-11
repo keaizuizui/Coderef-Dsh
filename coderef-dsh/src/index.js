@@ -138,6 +138,20 @@ export function scorecardNeedsRefresh(card, auditTs) {
 }
 
 /**
+ * 后台审计任务状态归类。
+ *
+ * 单独抽出来是为了让「什么算结束、什么算成功」可测：刷新记分卡只能在真完成后做，
+ * error/unknown 也算结束，但只能如实记一笔，不能假装审计成功。
+ * @param {any} status coderef_task_status 的回包
+ * @returns {'running'|'completed'|'error'|'unknown'}
+ */
+export function auditTaskOutcome(status) {
+  const state = String(status?.status ?? '').trim().toLowerCase()
+  if (state === 'completed' || state === 'error' || state === 'unknown') return state
+  return 'running'
+}
+
+/**
  * 记分卡刷新器（只在 auditAuto=auto 下生效）。
  *
  * 为什么挂在「审计更新后」而不是定时器/每轮对话：记分卡是审计产物的确定性
@@ -805,6 +819,12 @@ export async function apply(ctx, config = {}) {
   const AUTO_AUDIT_DEBOUNCE_MS = 15_000
   /** 两次自动扫描之间的最小间隔。改得太勤也不该每 15 秒扫一次。 */
   const AUTO_AUDIT_MIN_INTERVAL_MS = 5 * 60_000
+  /** 后台审计完成后，隔多久看一眼任务状态。审计可能跑很久，这里是轻量轮询。 */
+  const AUTO_AUDIT_WATCH_INTERVAL_MS = 10_000
+  /** 最多跟多久；超时只记日志，不让一个卡死的任务无限占着轮询。 */
+  const AUTO_AUDIT_WATCH_TIMEOUT_MS = 45 * 60_000
+  /** 同一 task_id 只派一个观察者，避免重复刷新记分卡。 */
+  const autoAuditWatchTasks = new Set()
 
   /**
    * 记一笔「代码变了」。防抖 + 限频，到点才真扫。
@@ -847,16 +867,17 @@ export async function apply(ctx, config = {}) {
         // 后台跑：审计是重活，不该卡住用户当前这一轮对话。
         background: true,
       })
-      // 后台任务只回 task_id。这里**不等它**——记一笔就开始，等下一轮
-      // reportProbe.refresh() 自然会读到新产物。等它会让调度器占着线程 27 分钟。
+      // 后台任务只回 task_id。这里**不在调度器里等它**——等它会让调度器占着
+      // 线程 27 分钟。但也不能「等下一轮」：没人说话时下一轮永远不会来，
+      // 记分卡就会一直停在上一轮。改成单独派一个轻量观察者，完成后当轮补刷。
       const taskId = started?.task_id
-      if (typeof taskId === 'string') {
-        log.debug?.(`coderef-dsh: 自动审计已在后台跑（${taskId}），完成后再读产物`)
+      if (typeof taskId === 'string' && taskId.length > 0) {
+        log.debug?.(`coderef-dsh: 自动审计已在后台跑（${taskId}），完成后补刷记分卡`)
+        void watchAutoAuditTask(taskId)
       } else if (started?.ok === true) {
         log.debug?.('coderef-dsh: 自动审计同步完成，产物已更新')
         reportProbe.refresh()
         // 审计刚落盘，记分卡还是上一轮的：同步链路里顺手补一次（内部仍有新旧判断）。
-        // 后台任务不在这里等：下一轮 pre-step 读到新 scan_ts 时会补刷。
         void scorecardRefresher?.refresh?.()
       } else {
         log.debug?.(`coderef-dsh: 自动审计没跑成：${String(started?.error ?? started?.status ?? '未知')}`)
@@ -1330,6 +1351,54 @@ export async function apply(ctx, config = {}) {
     }
     throw new Error(`内核任务 ${taskId} 超过 ${deadlineMs}ms 仍未结束`)
   }
+
+  /**
+   * 后台审计完成后补刷一次记分卡。
+   *
+   * 为什么不放进 runAutoAudit 里 await：后台审计可能跑几十分钟，调度器要立刻释放，
+   * 否则这期间所有后续改动都进不来。观察者是独立的一条轻量轮询，不占自动审计的
+   * 运行位；失败/超时只记日志，绝不去伪造一份新记分卡。
+   *
+   * @param {string} taskId
+   * @returns {Promise<void>}
+   */
+  async function watchAutoAuditTask(taskId) {
+    if (!autoAuditOn || autoAuditWatchTasks.has(taskId)) return
+    autoAuditWatchTasks.add(taskId)
+    const until = Date.now() + AUTO_AUDIT_WATCH_TIMEOUT_MS
+    try {
+      while (Date.now() < until) {
+        // 这里不 unref：我们确实在等一个任务结束，不能让进程悄悄丢掉轮询。
+        await new Promise(resolve => setTimeout(resolve, AUTO_AUDIT_WATCH_INTERVAL_MS))
+        let status
+        try {
+          status = await backend.call('coderef_task_status', { task_id: taskId }, { timeoutMs: 20_000 })
+        } catch (error) {
+          log.debug?.(`coderef-dsh: 查自动审计任务失败：${String(error?.message ?? error)}`)
+          return
+        }
+        const outcome = auditTaskOutcome(status)
+        if (outcome === 'running') continue
+        if (outcome !== 'completed') {
+          log.debug?.(`coderef-dsh: 自动审计任务 ${outcome}（${taskId}），不刷新记分卡`)
+          return
+        }
+        // 任务完成后才认新产物：早读会把上一轮 scan_ts 当成这一轮的。
+        reportProbe.refresh()
+        const result = await scorecardRefresher?.refresh?.()
+        if (result?.status === 'refreshed') {
+          log.info?.(`coderef-dsh: 自动审计完成，记分卡已刷新（${result.generatedAt}）`)
+        } else {
+          log.debug?.(`coderef-dsh: 自动审计完成，记分卡未刷新：${String(result?.reason ?? '未知')}`)
+        }
+        return
+      }
+      log.debug?.(`coderef-dsh: 自动审计任务 ${taskId} 超过观察时限，停止轮询`)
+    } finally {
+      autoAuditWatchTasks.delete(taskId)
+    }
+  }
+
   let plainReportWriter = null
   plainReportWriter = createPlainReportWriter({
     projectRoot: () => projectRoot,
@@ -1669,11 +1738,29 @@ export async function apply(ctx, config = {}) {
           // 同一份事实再给一行结构化明细，供侧栏卡片展开第二三层。
           // 必须与上面四行**同源**：四行说什么，明细就只能说什么，不许另算一套。
           // 缺字段就是「没有那一层」——宁可少一层，不可造一层。
+          let retrofitSignable = []
+          try {
+            const retroState = retrofitChain.status(sessionId)
+            const pending = Array.isArray(retroState?.pending) ? retroState.pending : []
+            retrofitSignable = pending
+              .map(item => {
+                const id = String(item?.stage ?? '').trim()
+                if (id.length === 0) return null
+                const title = RETROFIT_STAGES.find(stage => String(stage?.id ?? '') === id)?.title ?? id
+                return { id, title }
+              })
+              .filter(Boolean)
+              // 签字工具一次只签当前待签的那一步，多给没用。
+              .slice(0, 1)
+          } catch {
+            // 状态读不到就不下发入口；不要因为 UI 明细把整段注入弄坏。
+          }
           const detail = buildStateDetail({
             resident: residentState,
             report: reportState,
             governance: governanceState,
             innovation: innovationState,
+            retrofitSignable,
             // 前端要用它判断要不要画签字按钮：auto 下不画。
             confirmMode,
           })

@@ -108,6 +108,25 @@ check('时间戳能转成可读时间，拿不到就不写 at', () => {
   assert.equal('at' in noAt.audit, false)
 })
 
+check('专项改造待签阶段下发为独立字段，策略下发到根', () => {
+  const detail = parse(buildStateDetail({
+    report: { available: true, totalFiles: 3, high: 0 },
+    confirmMode: 'strict',
+    retrofitSignable: [
+      { id: 'derive', title: '持续推导' },
+      { id: '', title: '没有阶段 id' },
+    ],
+  }))
+  assert.equal(detail.confirmMode, 'strict')
+  assert.deepEqual(detail.retrofitSignable, [{ id: 'derive', title: '持续推导' }])
+  const auto = parse(buildStateDetail({
+    report: { available: true, totalFiles: 3, high: 0 },
+    confirmMode: 'auto',
+  }))
+  assert.equal(auto.confirmMode, 'auto')
+  assert.equal('retrofitSignable' in auto, false)
+})
+
 check('畸形输入不抛', () => {
   assert.doesNotThrow(() => buildStateDetail({ report: 'not-an-object' }))
   assert.doesNotThrow(() => buildStateDetail({ innovation: 42 }))

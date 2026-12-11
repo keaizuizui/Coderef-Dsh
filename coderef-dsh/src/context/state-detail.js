@@ -67,9 +67,10 @@ function tallyOf(report) {
  * @param {any} input.report 人话报告 probe 的 status()
  * @param {any} input.governance 治理台账 status()
  * @param {any} input.innovation 创新 probe 的 status()
+ * @param {Array<{id: string, title: string}>} [input.retrofitSignable] 专项改造待签步骤
  * @returns {string | null} 单行 JSON；一个字都拿不到时返回 null（就不注入这一行）
  */
-export function buildStateDetail({ resident, report, governance, innovation, confirmMode } = {}) {
+export function buildStateDetail({ resident, report, governance, innovation, confirmMode, retrofitSignable } = {}) {
   /** @type {Record<string, object>} */
   const out = {}
 
@@ -174,6 +175,23 @@ export function buildStateDetail({ resident, report, governance, innovation, con
       entry.scope = text(innovation.summary)
     }
     if (Object.keys(entry).length > 0) out.innovation = entry
+  }
+
+  // ── 专项改造签字：id 是阶段 id（不是治理 issue id）──
+  // 这一步只投影真实 pending；没有待签阶段就不下发，前端不画装饰按钮。
+  if (Array.isArray(retrofitSignable) && retrofitSignable.length > 0) {
+    const items = retrofitSignable
+      .filter(item => text(item?.id) !== '')
+      .slice(0, MAX_ITEMS)
+      .map(item => ({ id: text(item.id), title: text(item.title) || text(item.id) }))
+    if (items.length > 0) out.retrofitSignable = items
+  }
+
+  // 策略放在根上：治理行和专项改造行共用同一把尺子。
+  // 只有已经有别的明细时才带它，避免为了一个开关单独注入一行「明细」。
+  if (Object.keys(out).length > 0
+    && (confirmMode === 'review' || confirmMode === 'strict' || confirmMode === 'auto')) {
+    out.confirmMode = confirmMode
   }
 
   if (Object.keys(out).length === 0) return null

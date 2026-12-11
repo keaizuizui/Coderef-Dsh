@@ -17,7 +17,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 
-import { createScorecardRefresher, scorecardNeedsRefresh } from '../src/index.js'
+import { auditTaskOutcome, createScorecardRefresher, scorecardNeedsRefresh } from '../src/index.js'
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const python = process.env.CODEREF_PYTHON ?? join(repoRoot, 'yilai', 'pyenv', 'coderef', 'Scripts', 'python.exe')
@@ -77,6 +77,15 @@ function fakeBackend(root, { fail = false } = {}) {
     },
   }
 }
+
+console.log('\n# 0. 后台审计任务：只有真完成才触发刷新')
+check('completed 才算成功；error/unknown 结束但不刷新', () => {
+  assert.equal(auditTaskOutcome({ status: 'completed' }), 'completed')
+  assert.equal(auditTaskOutcome({ status: 'error' }), 'error')
+  assert.equal(auditTaskOutcome({ status: 'unknown' }), 'unknown')
+  assert.equal(auditTaskOutcome({ status: 'running' }), 'running')
+  assert.equal(auditTaskOutcome(null), 'running')
+})
 
 console.log('\n# 1. 新旧判断与渲染层同口径')
 check('记分卡比 scan_ts 旧时需要刷新', () => {

@@ -9,7 +9,10 @@
  * 数据来自 ./store.js（卡片渲染时写入），不新建 Remote 桥。
  * 纪律：没有数据就说「还没跑过」，不编、不补默认值、不把观察写成事实。
  */
-import { h, FourStatesCard, buildFourStateItems, formatWhen, invokeGovConfirm } from './cards.js'
+import {
+  h, FourStatesCard, buildFourStateItems, buildRetrofitSignState,
+  formatWhen, invokeGovConfirm, invokeRetrofitSign,
+} from './cards.js'
 import { setStateHidden } from './store.js'
 import { SIDEBAR, useState } from '../harness-api.js'
 import { buildEnvLine, buildEnvNote } from './testenv-bridge.js'
@@ -43,7 +46,10 @@ const COPIES = {
   'assistant.fetchMemoryPrompt': '请调用 coderef_operation_memory 取回这个项目的记忆，然后用人话说你注意到什么。不要读文件、不要跑命令。',
   'assistant.fetchMemoryBusy': '正在取…',
   'assistant.confirmPrompt': '请调用 coderef_gov_confirm（mode=preview），把治理项 {id}（{title}）的原文列出来；签字前必须拿到本人给出的 confirmedBy，不能代填；拿到后再调用 coderef_gov_confirm（mode=sign，issue_id={id}）签这一条。',
+  'assistant.retrofitConfirm': '这一步可签字确认（{title}）',
+  'assistant.retrofitConfirmPrompt': '请调用 coderef_retrofit_sign（mode=preview），把专项改造当前待签的「{title}」（阶段 {id}）原文列出来；签字前必须拿到本人给出的 confirmedBy，不能代填；拿到后再调用 coderef_retrofit_sign（mode=sign，confirmedBy=本人名字）签这一步。',
   'assistant.confirmFailed': '没能发出这条请求，可能是会话没连上。刷新试试。',
+  'assistant.retrofitConfirmFailed': '没能发出这条请求，可能是会话没连上。刷新试试。',
   'assistant.noStates': '还没收到系统的四态注入。对话一开始跑，每轮都会带上，这里就会出现四个状态。',
   'assistant.statesBroken': '四态卡片没能画出来：{reason}（其它内容照常，下面不受影响）',
   // 四态卡片内的文案（cards.js 的 FourStatesCard 统一走这里给的 t）
@@ -271,17 +277,37 @@ export function AssistantBody(props) {
   if (states !== null) {
     // 流程与意图：一行一条，避免侧栏被撑长。四态本体已上移到「项目状态」卡片，
     // 这里只留不属于四态的链状态（探查链/资产链/专项改造/意图守卫/测试端）。
+    const retrofitSign = buildRetrofitSignState(states)
+    const needsHuman = retrofitSign.confirmMode === 'review' || retrofitSign.confirmMode === 'strict'
+    const canRetrofitSign = needsHuman
+      && retrofitSign.targets.length > 0 && typeof askAssistant === 'function'
+    const retrofitTarget = retrofitSign.targets[0]
     const flow = [
-      states.probe && `七步检查：${states.probe}`,
-      states.retrofit && `专项改造：${states.retrofit}`,
-      states.asset && `资产沉淀：${states.asset}`,
-      states.intentGuard,
+      states.probe && h('div', { className: 'coderef-assistant__flow' }, `七步检查：${states.probe}`),
+      states.retrofit && h('div', { className: 'coderef-assistant__flow' },
+        h('span', null, `专项改造：${states.retrofit}`),
+        // 和治理签字同一策略：auto 不画；review/strict 且真有待签阶段才画。
+        // 点击只发一条明确 prompt，由模型去调宿主工具，Client 不直连工具。
+        canRetrofitSign
+          ? h('button', {
+              type: 'button',
+              className: 'coderef-states__confirm',
+              title: t('assistant.retrofitConfirm', { title: retrofitTarget.title }),
+              onClick: async (event) => {
+                if (typeof event?.stopPropagation === 'function') event.stopPropagation()
+                const result = await invokeRetrofitSign(askAssistant, retrofitTarget, t)
+                if (result !== undefined && result.ok === false) {
+                  setNotice(result.error ?? t('assistant.retrofitConfirmFailed'))
+                }
+              },
+            }, t('assistant.retrofitConfirm', { title: retrofitTarget.title }))
+          : null),
+      states.asset && h('div', { className: 'coderef-assistant__flow' }, `资产沉淀：${states.asset}`),
+      states.intentGuard && h('div', { className: 'coderef-assistant__flow' }, states.intentGuard),
       // 测试端：标明来源，避免和开发端的数字混读。
-      states.peer && `【测试端】${states.peer}`,
-    ].filter(line => typeof line === 'string' && line.length > 0)
-    for (const line of flow) {
-      overview.push(h('div', { className: 'coderef-assistant__flow' }, line))
-    }
+      states.peer && h('div', { className: 'coderef-assistant__flow' }, `【测试端】${states.peer}`),
+    ].filter(Boolean)
+    for (const node of flow) overview.push(node)
   }
   if (metrics !== null && metrics.text) {
     const rows = parseMetricRows(metrics.text)

@@ -12,7 +12,10 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
-import { buildFourStateItems, FourStatesCard, invokeGovConfirm } from '../src/client/cards.js'
+import {
+  buildFourStateItems, buildRetrofitSignState, FourStatesCard,
+  invokeGovConfirm, invokeRetrofitSign,
+} from '../src/client/cards.js'
 
 /** 真实中文文案来自 locale，不用测试里自造的句子冒充。 */
 const zh = JSON.parse(readFileSync(new URL('../locale/zh.json', import.meta.url), 'utf8'))
@@ -33,17 +36,21 @@ const t = (key, values) => {
 const REVIEW_LINE = '注意：有 1 件事等你拿主意，你还没回复'
 const AUTO_LINE = '注意：有 1 个老问题在手上（confirm=auto，不用你点头，我按判定往下走）'
 
-/** 造一份注入：治理行 + 可选的四态明细。id 只来自 stateDetail.signable。 */
-function states({ governance = REVIEW_LINE, signable, pending = 0, confirmMode } = {}) {
+/** 造一份注入：治理行 + 可选的四态明细。id 只来自 stateDetail 的真实字段。 */
+function states({ governance = REVIEW_LINE, signable, pending = 0, confirmMode, retrofitSignable, retrofit } = {}) {
   const entry = { scope: `待确认 ${pending} 条 · 已确认 0 条`, pending }
   if (signable !== undefined) entry.signable = signable
   if (confirmMode !== undefined) entry.confirmMode = confirmMode
+  const detail = { governance: entry }
+  if (retrofitSignable !== undefined) detail.retrofitSignable = retrofitSignable
+  if (confirmMode !== undefined) detail.confirmMode = confirmMode
   return {
     audit: '正常：无退化',
     report: '正常：审计 113 文件，没发现问题',
     governance,
     innovation: '无法判断：尚未分析',
-    stateDetail: JSON.stringify({ governance: entry }),
+    retrofit,
+    stateDetail: JSON.stringify(detail),
     at: Date.now(),
   }
 }
@@ -105,6 +112,19 @@ await check('strict 模式：显式字段也认，按钮同样出现', () => {
   assert.ok(byClass(layer2Of(rows, 'governance'), 'coderef-states__confirm'))
 })
 
+await check('review 与 strict 前端形状一致：多出的自签闸在 Host 侧，不在按钮上', () => {
+  const render = mode => {
+    const { items, detailError } = buildFourStateItems(states({ signable: SIGNED, confirmMode: mode }))
+    const rows = rowsOf(FourStatesCard({
+      t, items, detailError, hidden: [], open: ['governance'], deep: [], onConfirm: () => {},
+    }))
+    const button = byClass(layer2Of(rows, 'governance'), 'coderef-states__confirm')
+    return { mode: items.find(item => item.key === 'governance').confirmMode, label: button.props.children }
+  }
+  assert.deepEqual(render('review'), { mode: 'review', label: 'states.confirmItem|GOV-0001' })
+  assert.deepEqual(render('strict'), { mode: 'strict', label: 'states.confirmItem|GOV-0001' })
+})
+
 await check('没有条目 id：不画按钮，写明原因', () => {
   // 这正是当前 Host 注入的真实形状：只有 pending + 标题，没有 id。
   const { items, detailError } = buildFourStateItems(states({ pending: 1 }))
@@ -142,6 +162,46 @@ await check('点击按钮真的发出工具调用请求（带工具名与 issue 
   assert.match(prompts[0], /coderef_gov_confirm/)
   assert.match(prompts[0], /GOV-0001/)
   assert.match(prompts[0], /confirmedBy/, '签字必须有本人姓名，不能让模型代填')
+})
+
+console.log('\n# 专项改造签字入口（与治理签字分开）')
+
+const RETROFIT_STAGE = [{ id: 'derive', title: '持续推导' }]
+
+await check('auto 模式：专项改造有待签阶段也不画入口', () => {
+  const got = buildRetrofitSignState(states({
+    confirmMode: 'auto',
+    retrofitSignable: RETROFIT_STAGE,
+    retrofit: '"初衷 vs 实际"查到「该不该这样」，等你点头。要看清单吗？',
+  }))
+  assert.equal(got.confirmMode, 'auto')
+  assert.equal(got.targets.length, 1, '真实有待签阶段，但 auto 下不该画')
+})
+
+await check('review 模式：专项改造待签阶段可读成签字目标', () => {
+  const got = buildRetrofitSignState(states({
+    confirmMode: 'review',
+    retrofitSignable: RETROFIT_STAGE,
+    retrofit: '"初衷 vs 实际"查到「该不该这样」，等你点头。要看清单吗？',
+  }))
+  assert.equal(got.confirmMode, 'review')
+  assert.deepEqual(got.targets, [{ id: 'derive', title: '持续推导', kind: 'retrofit' }])
+})
+
+await check('点击专项改造签字发出 coderef_retrofit_sign 请求，不是治理工具', async () => {
+  const prompts = []
+  const askAssistant = async (text) => { prompts.push(text); return { ok: true } }
+  const { targets } = buildRetrofitSignState(states({
+    confirmMode: 'strict',
+    retrofitSignable: RETROFIT_STAGE,
+  }))
+  await invokeRetrofitSign(askAssistant, targets[0], localeT)
+  assert.equal(prompts.length, 1)
+  assert.match(prompts[0], /coderef_retrofit_sign/)
+  assert.match(prompts[0], /derive/)
+  assert.match(prompts[0], /持续推导/)
+  assert.match(prompts[0], /confirmedBy/)
+  assert.doesNotMatch(prompts[0], /coderef_gov_confirm/)
 })
 
 console.log(`\n${passed} checks passed`)
