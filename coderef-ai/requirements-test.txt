@@ -1,0 +1,13 @@
+-r requirements.txt
+
+# 真内核测试环境（Linux/WSL 与 Windows 都按这一份装）。
+pytest>=8.0
+
+# 图谱对 JS/TS 符号的确定性核验依赖：不装时图谱只有文件节点，
+# coderef_verify_findings 会把「符号存在」诚实降级为 partially_confirmed，
+# declarations-p0 的真内核段因此失败。版本与开发机内核基线一致。
+tree-sitter==0.27.0
+tree-sitter-javascript==0.25.0
+tree-sitter-python==0.25.0
+tree-sitter-typescript==0.23.2
+tree-sitter-go==0.25.0

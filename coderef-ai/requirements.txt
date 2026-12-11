@@ -6,6 +6,7 @@ openai>=1.10.0
 
 # 数据/网络
 requests>=2.31.0        # Ollama Embedding / SCA OSV 在线查询等 HTTP 调用
+httpx>=0.27.0           # core/llm_integration.py 顶层 import；openai 某些版本不再传递安装
 numpy>=1.26.0           # 知识图谱向量化检索（code_knowledge_base：np.dot / np.linalg 相似度）
 pyyaml>=6.0.1
 
