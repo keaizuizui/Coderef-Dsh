@@ -278,15 +278,15 @@ export function AssistantBody(props) {
     // 流程与意图：一行一条，避免侧栏被撑长。四态本体已上移到「项目状态」卡片，
     // 这里只留不属于四态的链状态（探查链/资产链/专项改造/意图守卫/测试端）。
     const retrofitSign = buildRetrofitSignState(states)
-    const needsHuman = retrofitSign.confirmMode === 'review' || retrofitSign.confirmMode === 'strict'
-    const canRetrofitSign = needsHuman
-      && retrofitSign.targets.length > 0 && typeof askAssistant === 'function'
+    // 不看 confirm 配置：专项改造链自带的确认门与治理状态机是两回事。
+    // 有真实 pending 阶段、且会话能发消息，就给入口。
+    const canRetrofitSign = retrofitSign.targets.length > 0 && typeof askAssistant === 'function'
     const retrofitTarget = retrofitSign.targets[0]
     const flow = [
       states.probe && h('div', { className: 'coderef-assistant__flow' }, `七步检查：${states.probe}`),
       states.retrofit && h('div', { className: 'coderef-assistant__flow' },
         h('span', null, `专项改造：${states.retrofit}`),
-        // 和治理签字同一策略：auto 不画；review/strict 且真有待签阶段才画。
+        // 专项改造自己的确认门：不看治理的 confirm 配置，真有待签阶段就画。
         // 点击只发一条明确 prompt，由模型去调宿主工具，Client 不直连工具。
         canRetrofitSign
           ? h('button', {

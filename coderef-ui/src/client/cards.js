@@ -512,16 +512,17 @@ function asConfirmMode(explicit, line) {
  * 和治理签字分开：治理签的是具体 issue id，专项改造签的是当前阶段（一个 id 对应
  * 一份待确认草稿）。两条链、两个工具、两种 prompt 都不能混着用。
  * 只取第一条：签字工具一次只推进一个阶段。
+ *
+ * 关键：**不看 confirm=auto/review/strict**。那个配置只决定治理状态机要不要等人；
+ * 专项改造链的 derive/conclude 阶段天生要求 confirmedBy，AI 不能代签。
+ * 把两者混为一谈会让 auto 模式下「有 6 件待签」却没有任何签的入口。
  */
 export function buildRetrofitSignState(states) {
   const source = states !== null && typeof states === 'object' ? states : {}
   const detail = parseStateDetail(source.stateDetail).value ?? {}
-  const rootMode = detail.confirmMode ?? detail.governance?.confirmMode
-  const line = typeof source.retrofit === 'string' ? source.retrofit : ''
-  const confirmMode = asConfirmMode(rootMode, line)
   const targets = asSignable(detail.retrofitSignable).slice(0, 1)
     .map(item => ({ ...item, kind: 'retrofit' }))
-  return { confirmMode, targets }
+  return { targets }
 }
 
 /**

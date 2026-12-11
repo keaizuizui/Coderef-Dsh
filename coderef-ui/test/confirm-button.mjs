@@ -168,24 +168,25 @@ console.log('\n# 专项改造签字入口（与治理签字分开）')
 
 const RETROFIT_STAGE = [{ id: 'derive', title: '持续推导' }]
 
-await check('auto 模式：专项改造有待签阶段也不画入口', () => {
+await check('auto 模式：专项改造待签仍给入口（这是链自带的确认门）', () => {
   const got = buildRetrofitSignState(states({
     confirmMode: 'auto',
     retrofitSignable: RETROFIT_STAGE,
     retrofit: '"初衷 vs 实际"查到「该不该这样」，等你点头。要看清单吗？',
   }))
-  assert.equal(got.confirmMode, 'auto')
-  assert.equal(got.targets.length, 1, '真实有待签阶段，但 auto 下不该画')
+  assert.deepEqual(got.targets, [{ id: 'derive', title: '持续推导', kind: 'retrofit' }])
 })
 
-await check('review 模式：专项改造待签阶段可读成签字目标', () => {
-  const got = buildRetrofitSignState(states({
-    confirmMode: 'review',
-    retrofitSignable: RETROFIT_STAGE,
-    retrofit: '"初衷 vs 实际"查到「该不该这样」，等你点头。要看清单吗？',
-  }))
-  assert.equal(got.confirmMode, 'review')
-  assert.deepEqual(got.targets, [{ id: 'derive', title: '持续推导', kind: 'retrofit' }])
+await check('专项改造签字目标只认真实 pending，和 confirm 配置无关', () => {
+  for (const confirmMode of ['auto', 'review', 'strict', undefined]) {
+    const got = buildRetrofitSignState(states({
+      confirmMode,
+      retrofitSignable: RETROFIT_STAGE,
+    }))
+    assert.deepEqual(got.targets, [{ id: 'derive', title: '持续推导', kind: 'retrofit' }])
+  }
+  const none = buildRetrofitSignState(states({ confirmMode: 'strict' }))
+  assert.deepEqual(none.targets, [])
 })
 
 await check('点击专项改造签字发出 coderef_retrofit_sign 请求，不是治理工具', async () => {
