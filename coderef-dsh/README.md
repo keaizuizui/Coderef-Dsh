@@ -322,6 +322,7 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 - 真内核测试（含 `kernel-bridge`、`declarations-*`、`factory`、`graph-keeper`、`resident`、`dream-runner` 等）用 `CODEREF_PYTHON`（Python 解释器）与 `CODEREF_HOME`（内核检出根）定位内核；`pipeline.mjs` 用 `DSH_ROOT`。`CODEREF_PYTHON` 未设置时由 `test/helpers/kernel-python.mjs` 依次探测仓库 `.venv` / `venv` / `yilai/pyenv/{coderef,kev}` 与 PATH 上的 `python3` / `python`（Windows 为 `Scripts/python.exe`）；找不到则明确 SKIP 或失败，不报 PASS。换机器时仍建议显式设置 `CODEREF_PYTHON` / `CODEREF_HOME` 指向该环境的内核。
 - `node test/portability.mjs` 是 CI 自检：扫描 `test/*.mjs` 里的硬编码路径。注释、可覆盖的环境默认值、以及已在脚本内登记理由的纯断言/路径归一化用例不算违规；新增未标注路径或把硬编码路径直接传给外部命令会令其失败。
 - `node test/python-resolver.mjs` 自检内核解释器的可移植性：禁止测试里再写死作者机器的 Windows 解释器路径，并断言 env / `.venv` / `yilai pyenv` / PATH / 全部缺失五种解析场景的行为。
+- Linux CI 入口：`.github/workflows/ci-linux.yml`。它先安装 `coderef-ai/requirements-test.txt`，再跑 Node 全量与内核 pytest；`httpx` 与 tree-sitter 语法包由该文件统一提供，避免 Windows 本机依赖掩盖 Linux 缺件。
 - `test/declarations-arch.mjs` 的真内核段要跑 8 次内核调用（含一次 `background:false` 全量 memory sync 与 scan）。**需要热缓存，首次冷缓存可能 >300s**；测试自身在末行输出耗时。可按维度分片：`ARCH_SHARD=audit|scan|verify node test/declarations-arch.mjs`（默认 `all`，全跑，断言一条不少）。
 
 ## 真实管线验证（不烧模型额度）
