@@ -38,6 +38,7 @@ import { archVerifyToolSpec } from '../src/tools/declarations/arch-verify.js'
 import { flowVerifyToolSpec } from '../src/tools/declarations/flow-verify.js'
 import { planToolSpec } from '../src/tools/declarations/plan.js'
 import { scanToolSpec } from '../src/tools/declarations/scan.js'
+import { resolveKernelPython } from './helpers/kernel-python.mjs'
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 
 const startedAt = Date.now()
@@ -1067,13 +1068,14 @@ const want = name => ARCH_SHARD === 'all' || ARCH_SHARD === name
 console.log(`  shard: ${ARCH_SHARD}`)
 
 {
-  const python = process.env.CODEREF_PYTHON ?? join(repoRoot, 'yilai', 'pyenv', 'coderef', 'Scripts', 'python.exe')
+  const resolvedPython = resolveKernelPython({ repoRoot })
+const python = resolvedPython.python
   const home = process.env.CODEREF_HOME ?? join(repoRoot, 'mods', 'coderef-ai')
 
-  if (!existsSync(python) || !existsSync(join(home, 'core', 'mcp_server.py'))) {
+  if (!python || !existsSync(join(home, 'core', 'mcp_server.py'))) {
     // 真内核段是本用例的核心断言：缺内核时不能再静默降级成「88 checks passed, exit 0」。
     // 顶格 skipped: 让 run-all 的第四态能识别整段降级；同时把降级计入非零退出。
-    console.log(`skipped: 真内核段未执行，kernel not installed (python=${python}, home=${home})；降级计入非零退出，不报 PASS`)
+    console.log(`skipped: 真内核段未执行，kernel not installed (${python ?? '请设置 CODEREF_PYTHON'}, home=${home})；降级计入非零退出，不报 PASS`)
     console.log('  （纯逻辑断言仍全部通过；真内核断言未验证，不能算 PASS）')
     process.exitCode = 1
   } else {

@@ -317,8 +317,9 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 
 - 需要 Node 24。Windows 下若 `node` 不在 PATH：`export PATH="/d/Tools/node:$PATH"`。
 - 一键跑全量并看每文件耗时：`node test/run-all.mjs`。输出 `文件 | 结果 | 耗时 | 通过数`，末行给出总数/失败数。超时阈值默认 300s，可用 `TEST_TIMEOUT_MS=600000 node test/run-all.mjs` 或 `--timeout-ms=600000` 调整；超时标 `TIMEOUT` 而非 `FAIL`，只有 `FAIL` 才让脚本非零退出。
-- 真内核测试（含 `kernel-bridge`、`declarations-*`、`factory`、`graph-keeper`、`resident`、`dream-runner` 等）用 `CODEREF_PYTHON`（Python 解释器）与 `CODEREF_HOME`（内核检出根）定位内核；`pipeline.mjs` 用 `DSH_ROOT`。这些变量都有 Windows 默认值，**WSL 下必须显式设置**，否则会跳过真内核段。
+- 真内核测试（含 `kernel-bridge`、`declarations-*`、`factory`、`graph-keeper`、`resident`、`dream-runner` 等）用 `CODEREF_PYTHON`（Python 解释器）与 `CODEREF_HOME`（内核检出根）定位内核；`pipeline.mjs` 用 `DSH_ROOT`。`CODEREF_PYTHON` 未设置时由 `test/helpers/kernel-python.mjs` 依次探测仓库 `.venv` / `venv` / `yilai/pyenv/{coderef,kev}` 与 PATH 上的 `python3` / `python`（Windows 为 `Scripts/python.exe`）；找不到则明确 SKIP 或失败，不报 PASS。换机器时仍建议显式设置 `CODEREF_PYTHON` / `CODEREF_HOME` 指向该环境的内核。
 - `node test/portability.mjs` 是 CI 自检：扫描 `test/*.mjs` 里的硬编码路径。注释、可覆盖的环境默认值、以及已在脚本内登记理由的纯断言/路径归一化用例不算违规；新增未标注路径或把硬编码路径直接传给外部命令会令其失败。
+- `node test/python-resolver.mjs` 自检内核解释器的可移植性：禁止测试里再写死作者机器的 Windows 解释器路径，并断言 env / `.venv` / `yilai pyenv` / PATH / 全部缺失五种解析场景的行为。
 - `test/declarations-arch.mjs` 的真内核段要跑 8 次内核调用（含一次 `background:false` 全量 memory sync 与 scan）。**需要热缓存，首次冷缓存可能 >300s**；测试自身在末行输出耗时。可按维度分片：`ARCH_SHARD=audit|scan|verify node test/declarations-arch.mjs`（默认 `all`，全跑，断言一条不少）。
 
 ## 真实管线验证（不烧模型额度）

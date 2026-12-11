@@ -23,6 +23,7 @@ import { createBackend } from '../src/backend/client.js'
 import { createKernelTool, createKernelTools } from '../src/tools/factory.js'
 import { createAuditToolDefinition } from '../src/tools/audit.js'
 import { createKernelToolDefinitions, KERNEL_TOOL_SPECS } from '../src/tools/registry.js'
+import { resolveKernelPython } from './helpers/kernel-python.mjs'
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 
 let passed = 0
@@ -381,11 +382,12 @@ console.log('\n# the registry')
 
 console.log('\n# the real kernel')
 {
-  const python = process.env.CODEREF_PYTHON ?? join(repoRoot, 'yilai', 'pyenv', 'coderef', 'Scripts', 'python.exe')
+  const resolvedPython = resolveKernelPython({ repoRoot })
+const python = resolvedPython.python
   const home = process.env.CODEREF_HOME ?? join(repoRoot, 'mods', 'coderef-ai')
 
-  if (!existsSync(python) || !existsSync(join(home, 'core', 'mcp_server.py'))) {
-    console.log(`  --  skipped: kernel not installed (${python})`)
+  if (!python || !existsSync(join(home, 'core', 'mcp_server.py'))) {
+    console.log(`  --  skipped: kernel not installed (${python ?? '请设置 CODEREF_PYTHON'})`)
   } else {
     // One fresh kernel process per real call. Reusing a single process across
     // several tools/call intermittently blocks >60s on later calls; a new

@@ -806,3 +806,43 @@ export async function invokeRetrofitSign(askAssistant, target, t) {
   })
   return await askAssistant(prompt)
 }
+
+/**
+ * 侧栏「流程与意图」里的专项改造行（含签字按钮）的纯渲染。
+ *
+ * 从 AssistantBody 抽出来，只因为 React hooks 让整块组件难以在 Node 里直接渲染；
+ * 生产侧仍调用同一个函数，行为逐字不变。这样按钮的出现条件与点击路径都能用
+ * 确定性脚本测试：有真实待签阶段、且会话能发消息才画；不看治理 confirm 配置
+ * （专项改造链自带 confirmedBy 确认门，auto 也要给入口）。
+ *
+ * @param {any} states 侧栏快照里的 states（含 stateDetail 字符串）
+ * @param {{ askAssistant?: Function, t: Function, setNotice?: Function }} deps
+ * @returns {any|null} 元素描述符；没有专项改造行时返回 null
+ */
+export function buildRetrofitFlow(states, { askAssistant, t, setNotice } = {}) {
+  const source = states !== null && typeof states === 'object' ? states : {}
+  if (!source.retrofit) return null
+  const { targets } = buildRetrofitSignState(source)
+  // 不看治理的 confirm 配置：有真实 pending 阶段、且会话能发消息，就给入口。
+  const canSign = targets.length > 0 && typeof askAssistant === 'function'
+  const target = targets[0]
+  const label = canSign ? t('assistant.retrofitConfirm', { title: target.title }) : ''
+  return h('div', { className: 'coderef-assistant__flow' },
+    h('span', null, `专项改造：${source.retrofit}`),
+    canSign
+      ? h('button', {
+          type: 'button',
+          className: 'coderef-states__confirm',
+          title: label,
+          onClick: async (event) => {
+            if (typeof event?.stopPropagation === 'function') event.stopPropagation()
+            const result = await invokeRetrofitSign(askAssistant, target, t)
+            if (result !== undefined && result.ok === false) {
+              if (typeof setNotice === 'function') {
+                setNotice(result.error ?? t('assistant.retrofitConfirmFailed'))
+              }
+            }
+          },
+        }, label)
+      : null)
+}

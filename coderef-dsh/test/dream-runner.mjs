@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 
 import { createBackend } from '../src/backend/client.js'
 import { createDreamRunner } from '../src/resident/dream.js'
+import { kernelPythonHint, resolveKernelPython } from './helpers/kernel-python.mjs'
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 
 let passed = 0
@@ -174,12 +175,13 @@ await check('summary() is empty before anything happens', async () => {
 console.log('\n# real kernel (at most one LLM call)')
 
 // 环境默认值可被 CODEREF_PYTHON / CODEREF_HOME 覆盖，WSL 下需显式设置
-const PYTHON = process.env.CODEREF_PYTHON ?? join(repoRoot, 'yilai', 'pyenv', 'coderef', 'Scripts', 'python.exe')
+const resolvedPython = resolveKernelPython({ repoRoot })
+const PYTHON = resolvedPython.python
 const KERNEL = process.env.CODEREF_HOME ?? join(repoRoot, 'mods', 'coderef-ai')
 
-if (!existsSync(PYTHON) || !existsSync(join(KERNEL, 'core', 'mcp_server.py'))) {
-  console.log('  skip  interpreter or kernel checkout not present')
-  console.log(`\n${passed} checks passed\n`)
+if (!PYTHON || !existsSync(join(KERNEL, 'core', 'mcp_server.py'))) {
+  console.log('skipped: interpreter or kernel checkout not present；真内核断言未执行，不报 PASS')
+  if (!PYTHON) console.log(kernelPythonHint(resolvedPython))
   process.exit(0)
 }
 

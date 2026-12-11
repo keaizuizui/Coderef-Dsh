@@ -15,6 +15,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { createGraphKeeper } from '../src/graph/keeper.js'
+import { resolveKernelPython } from './helpers/kernel-python.mjs'
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 
 let passed = 0
@@ -259,10 +260,11 @@ console.log('\n# summary shape')
 
 console.log('\n# real kernel (skips when not installed)')
 {
-  const python = process.env.CODEREF_PYTHON ?? join(repoRoot, 'yilai', 'pyenv', 'coderef', 'Scripts', 'python.exe')
+  const resolvedPython = resolveKernelPython({ repoRoot })
+const python = resolvedPython.python
   const home = process.env.CODEREF_HOME ?? join(repoRoot, 'mods', 'coderef-ai')
-  if (!existsSync(python) || !existsSync(join(home, 'core', 'mcp_server.py'))) {
-    console.log(`  --  skipped: kernel not installed (${python})`)
+  if (!python || !existsSync(join(home, 'core', 'mcp_server.py'))) {
+    console.log(`  --  skipped: kernel not installed (${python ?? '请设置 CODEREF_PYTHON'})`)
   } else {
     const { createBackend } = await import('../src/backend/client.js')
     const backend = createBackend({

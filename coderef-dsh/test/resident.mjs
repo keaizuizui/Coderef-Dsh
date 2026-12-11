@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url'
 
 import { createBackend } from '../src/backend/client.js'
 import { createResident } from '../src/resident/index.js'
+import { resolveKernelPython } from './helpers/kernel-python.mjs'
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 
 let passed = 0
@@ -344,9 +345,10 @@ console.log('\n# memory check (deterministic)')
 
 console.log('\n# memory check against the real kernel')
 {
-  const python = process.env.CODEREF_PYTHON ?? join(repoRoot, 'yilai', 'pyenv', 'coderef', 'Scripts', 'python.exe')
+  const resolvedPython = resolveKernelPython({ repoRoot })
+  const python = resolvedPython.python
   const home = process.env.CODEREF_HOME ?? join(repoRoot, 'mods', 'coderef-ai')
-  if (!existsSync(python) || !existsSync(join(home, 'core', 'mcp_server.py'))) {
+  if (!python || !existsSync(join(home, 'core', 'mcp_server.py'))) {
     console.log(`  skip kernel not installed (${python})`)
   } else {
     const root = mkdtempSync(join(tmpdir(), 'coderef-resident-memory-'))

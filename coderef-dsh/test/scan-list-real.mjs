@@ -33,19 +33,21 @@ import { fileURLToPath } from 'node:url'
 
 import { createBackend } from '../src/backend/client.js'
 import { scanListToolSpec, SCAN_DIMENSIONS } from '../src/tools/declarations/scan-list.js'
+import { kernelPythonHint, resolveKernelPython } from './helpers/kernel-python.mjs'
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 
-const python = process.env.CODEREF_PYTHON ?? join(repoRoot, 'yilai', 'pyenv', 'coderef', 'Scripts', 'python.exe')
+const resolvedPython = resolveKernelPython({ repoRoot })
+const python = resolvedPython.python
 const home = process.env.CODEREF_HOME ?? join(repoRoot, 'mods', 'coderef-ai')
 
 function skip(reason) {
-  console.log(`\nSKIP: ${reason}`)
+  console.log(`\nskipped: ${reason}`)
   console.log('（未执行测试，未报 PASS）')
   process.exit(0)
 }
 
-if (!existsSync(python)) {
-  skip(`未找到内核 Python 解释器 ${python}；可设置 CODEREF_PYTHON 指定（kernel not installed）`)
+if (!python) {
+  skip(`${kernelPythonHint(resolvedPython)}`)
 }
 if (!existsSync(join(home, 'core', 'mcp_server.py'))) {
   skip(`未找到内核 checkout ${home}；可设置 CODEREF_HOME 指定（kernel not installed）`)

@@ -34,6 +34,7 @@ import { roleBoundaryToolSpec, assertRoleBoundary } from '../src/tools/declarati
 import { dynamicProbeToolSpec, assertDynamicProbe } from '../src/tools/declarations/dynamic-probe.js'
 import { changeReportToolSpec, assertChangeReport, shapeChangeReport } from '../src/tools/declarations/change-report.js'
 import { reviewToolSpec, assertReview } from '../src/tools/declarations/review.js'
+import { resolveKernelPython } from './helpers/kernel-python.mjs'
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 
 let passed = 0
@@ -608,11 +609,12 @@ console.log('\n# 13. 结构化错误：缺 assert / assert 抛错 / backend 抛�
 console.log('\n# 14. 真内核段：4 个工具的真实字段')
 
 {
-  const python = process.env.CODEREF_PYTHON ?? join(repoRoot, 'yilai', 'pyenv', 'coderef', 'Scripts', 'python.exe')
+  const resolvedPython = resolveKernelPython({ repoRoot })
+const python = resolvedPython.python
   const home = process.env.CODEREF_HOME ?? join(repoRoot, 'mods', 'coderef-ai')
 
-  if (!existsSync(python) || !existsSync(join(home, 'core', 'mcp_server.py'))) {
-    console.log('  --  skipped: kernel not installed')
+  if (!python || !existsSync(join(home, 'core', 'mcp_server.py'))) {
+    console.log(`  --  skipped: kernel not installed (${python ?? '请设置 CODEREF_PYTHON'})`)
   } else {
     const backend = createBackend({
       command: python,

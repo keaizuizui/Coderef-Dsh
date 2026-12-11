@@ -10,8 +10,8 @@
  * 纪律：没有数据就说「还没跑过」，不编、不补默认值、不把观察写成事实。
  */
 import {
-  h, FourStatesCard, buildFourStateItems, buildRetrofitSignState,
-  formatWhen, invokeGovConfirm, invokeRetrofitSign,
+  h, FourStatesCard, buildFourStateItems, buildRetrofitFlow,
+  formatWhen, invokeGovConfirm,
 } from './cards.js'
 import { setStateHidden } from './store.js'
 import { SIDEBAR, useState } from '../harness-api.js'
@@ -277,31 +277,11 @@ export function AssistantBody(props) {
   if (states !== null) {
     // 流程与意图：一行一条，避免侧栏被撑长。四态本体已上移到「项目状态」卡片，
     // 这里只留不属于四态的链状态（探查链/资产链/专项改造/意图守卫/测试端）。
-    const retrofitSign = buildRetrofitSignState(states)
-    // 不看 confirm 配置：专项改造链自带的确认门与治理状态机是两回事。
-    // 有真实 pending 阶段、且会话能发消息，就给入口。
-    const canRetrofitSign = retrofitSign.targets.length > 0 && typeof askAssistant === 'function'
-    const retrofitTarget = retrofitSign.targets[0]
+    // 专项改造行（含签字按钮）走 cards.js 的纯渲染函数：不看治理 confirm 配置，
+    // 真有待签阶段、且会话能发消息才画；点击只发明确 prompt，Client 不直连工具。
     const flow = [
       states.probe && h('div', { className: 'coderef-assistant__flow' }, `七步检查：${states.probe}`),
-      states.retrofit && h('div', { className: 'coderef-assistant__flow' },
-        h('span', null, `专项改造：${states.retrofit}`),
-        // 专项改造自己的确认门：不看治理的 confirm 配置，真有待签阶段就画。
-        // 点击只发一条明确 prompt，由模型去调宿主工具，Client 不直连工具。
-        canRetrofitSign
-          ? h('button', {
-              type: 'button',
-              className: 'coderef-states__confirm',
-              title: t('assistant.retrofitConfirm', { title: retrofitTarget.title }),
-              onClick: async (event) => {
-                if (typeof event?.stopPropagation === 'function') event.stopPropagation()
-                const result = await invokeRetrofitSign(askAssistant, retrofitTarget, t)
-                if (result !== undefined && result.ok === false) {
-                  setNotice(result.error ?? t('assistant.retrofitConfirmFailed'))
-                }
-              },
-            }, t('assistant.retrofitConfirm', { title: retrofitTarget.title }))
-          : null),
+      buildRetrofitFlow(states, { askAssistant, t, setNotice }),
       states.asset && h('div', { className: 'coderef-assistant__flow' }, `资产沉淀：${states.asset}`),
       states.intentGuard && h('div', { className: 'coderef-assistant__flow' }, states.intentGuard),
       // 测试端：标明来源，避免和开发端的数字混读。

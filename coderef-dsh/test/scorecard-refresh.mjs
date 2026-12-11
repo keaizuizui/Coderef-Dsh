@@ -19,8 +19,10 @@ import { spawnSync } from 'node:child_process'
 
 import { auditTaskOutcome, createScorecardRefresher, scorecardNeedsRefresh } from '../src/index.js'
 
+import { resolveKernelPython } from './helpers/kernel-python.mjs'
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
-const python = process.env.CODEREF_PYTHON ?? join(repoRoot, 'yilai', 'pyenv', 'coderef', 'Scripts', 'python.exe')
+const resolvedPython = resolveKernelPython({ repoRoot })
+const python = resolvedPython.python
 const home = process.env.CODEREF_HOME ?? join(repoRoot, 'mods', 'coderef-ai')
 
 let passed = 0
@@ -176,7 +178,7 @@ check('刚失败过就退避，不每轮都去撞坏内核', () => {
 })
 
 console.log('\n# 5. 真内核：action=scorecard 的产出与原子写')
-if (existsSync(python) && existsSync(join(home, 'core', 'mcp_server.py'))) {
+if (python && existsSync(join(home, 'core', 'mcp_server.py'))) {
   const real = fixture()
   const runKernel = code => {
     const r = spawnSync(python, ['-c', code, real.root], {
