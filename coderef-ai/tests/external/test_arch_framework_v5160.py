@@ -37,7 +37,7 @@ from core import arch_view
 from core import handlers_arch
 
 
-FAKE_PP = r"D:\__fake_fw_proj__"
+FAKE_PP = os.path.abspath(os.sep + "__fake_fw_proj__")
 
 
 def make_nodes(pp):

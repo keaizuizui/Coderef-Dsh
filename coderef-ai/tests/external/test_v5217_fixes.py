@@ -242,7 +242,8 @@ class CaseVariantKgPathTest(unittest.TestCase):
         self.p = os.path.join(self.td, "proj")
         os.makedirs(self.p, exist_ok=True)
         self.variant = self.p[0].lower() + self.p[1:]
-        self.assertNotEqual(self.p, self.variant, "需构造大小写变体（非 C: 盘时可用）")
+        if self.p == self.variant:
+            self.skipTest("当前文件系统/平台无法构造路径首字符大小写变体")
 
     def tearDown(self):
         shutil.rmtree(self.td, ignore_errors=True)
@@ -269,6 +270,7 @@ class CaseVariantKgPathTest(unittest.TestCase):
 class PathKeyNormalizationTest(unittest.TestCase):
     """v5.21.18：项目路径标识统一走 core.path_key.project_key（防止库名分裂）。"""
 
+    @unittest.skipUnless(os.name == "nt", "Windows 盘符/路径大小写归一专用")
     def test_project_key_normcase(self):
         from core.path_key import project_key
         a = project_key(r"d:\本地工作区\demo")

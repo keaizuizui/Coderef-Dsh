@@ -921,8 +921,11 @@ class Pipe:
                     enable_agent_pointer, cross_verify, cross_entry_spec, progress_cb,
                     mode=mode)
 
-    def docs_read(self, project_path, doc=None, output_dir=None, max_chars=20000):
-        return docs_read(project_path, doc, output_dir, max_chars)
+    def docs_read(self, project_path, doc=None, output_dir=None, max_chars=20000,
+                  max_files=None, max_dirs=None, max_depth=None):
+        return docs_read(project_path, doc, output_dir, max_chars,
+                         max_files=max_files, max_dirs=max_dirs,
+                         max_depth=max_depth)
 
     @staticmethod
     def _detect_wiki_dir(project_path):

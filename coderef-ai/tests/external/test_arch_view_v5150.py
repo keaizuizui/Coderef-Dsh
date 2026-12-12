@@ -33,7 +33,9 @@ from core import arch_view
 from core.arch_view import build_arch_data, render_arch_view
 
 
-FAKE_PP = r"D:\__fake_proj__"
+# 使用当前平台的绝对路径；模块归属测试不要求目录真实存在，但不能在 POSIX
+# 上把 D:\... 当成相对路径，否则 app/order 无法从文件路径中识别。
+FAKE_PP = os.path.abspath(os.sep + "__fake_proj__")
 
 
 def make_nodes(pp):

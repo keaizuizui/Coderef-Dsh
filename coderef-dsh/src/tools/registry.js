@@ -221,7 +221,7 @@ export const KERNEL_TOOL_SPECS = [
 /**
  * Build the model-facing definitions for every declared kernel tool.
  *
- * @param {{ backend: any, projectRoot: string | (() => string), intentBinding?: any, timeoutMs?: number }} ctx runtime context
+ * @param {{ backend: any, projectRoot: string | (() => string), intentBinding?: any, intentSet?: any, intentDir?: string, timeoutMs?: number }} ctx runtime context
  * @returns {any[]} host-registrable tool definitions
  */
 export function createKernelToolDefinitions(ctx) {

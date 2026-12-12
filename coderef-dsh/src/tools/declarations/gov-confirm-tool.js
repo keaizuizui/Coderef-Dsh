@@ -45,15 +45,19 @@ function describeIssue(issue) {
  * @param {{ call: Function }} options.backend 内核桥
  * @param {() => string} options.projectRoot
  * @param {number} [options.timeoutMs]
+ * @param {(exec: any) => string | undefined} [options.getHumanIdentity]
+ *        宿主注入的已认证身份解析器；不得读取模型参数或 exec.agent.role 自述。
  * @returns {any} 工具定义
  */
-export function buildGovConfirmTool({ backend, projectRoot, timeoutMs = 120_000 } = {}) {
+export function buildGovConfirmTool({
+  backend, projectRoot, timeoutMs = 120_000, getHumanIdentity,
+} = {}) {
   const def = {
     name: 'coderef_gov_confirm',
     description: [
       '确认一条治理发现（把「待你确认」变成「人看过了、认可这个判断」）。',
       '这是治理这边唯一能「点头」的入口：侧栏说「有 2 件事等你拿主意」，就是等你调它。',
-      'mode=preview 先列出待确认的几条；mode=sign 才真的签，且必须给 confirmedBy（你自己的人名）。',
+      'mode=preview 先列出待确认的几条；mode=sign 才真的签。签字人只从宿主认证身份/一次性人确认记录取得，模型提供的 confirmedBy 会被忽略。',
       '一次只签一条——批量确认等于没看就全认了。想豁免（判定误报）请用 coderef_gov_transition。',
     ].join(''),
     parameters: {
@@ -70,16 +74,17 @@ export function buildGovConfirmTool({ backend, projectRoot, timeoutMs = 120_000 
         },
         confirmedBy: {
           type: 'string',
-          description: '签字人（你自己的人名）。mode=sign 时必填，AI 不能代填。',
+          description: '兼容旧调用的展示字段；不作为认证身份，mode=sign 时可省略。真实 actor 由宿主认证上下文提供。',
         },
       },
       required: [],
     },
     /**
      * @param {{ mode?: string, issue_id?: string, confirmedBy?: string }} args
+     * @param {any} exec 宿主执行上下文；认证身份只能经 getHumanIdentity 从这里读取
      * @returns {Promise<any>}
      */
-    async execute(args = {}) {
+    async execute(args = {}, exec) {
       const mode = String(args.mode ?? 'preview')
       const root = typeof projectRoot === 'function' ? projectRoot() : projectRoot
       if (typeof backend?.call !== 'function') {
@@ -138,15 +143,22 @@ export function buildGovConfirmTool({ backend, projectRoot, timeoutMs = 120_000 
 
       // ── 真的签 ──
       const issueId = String(args.issue_id ?? '').trim()
-      const confirmedBy = String(args.confirmedBy ?? '').trim()
       if (issueId.length === 0) {
         return { ok: false, reason: '要签哪一条？请给 issue_id（preview 里能看到）。', rows }
+      }
+      let confirmedBy = ''
+      try {
+        const candidate = typeof getHumanIdentity === 'function' ? getHumanIdentity(exec) : undefined
+        confirmedBy = typeof candidate === 'string' ? candidate.trim() : ''
+      } catch {
+        confirmedBy = ''
       }
       if (confirmedBy.length === 0) {
         return {
           ok: false,
-          reason: '缺少确认人：这一步要由人确认，请写出你的称呼；AI 不能替你签。',
+          reason: '缺少宿主认证身份：这一步必须由宿主确认当前真人操作者，模型自报的 confirmedBy 无效，AI 不能替人签。请由宿主的人审/按钮通道执行，或接入 getHumanIdentity。',
           issue_id: issueId,
+          host_confirmation_required: true,
         }
       }
       // 只能签清单里真的存在的那条：防止拼错 id 签到一个看不见的项上
@@ -193,6 +205,6 @@ export function buildGovConfirmTool({ backend, projectRoot, timeoutMs = 120_000 
   // 内部 execute 返回结构化结论；这里统一转成 Host 要的 { report }。
   // 不做这一步的话，模型收到的是空字符串（render 读 value.report 得到 undefined）。
   const rawExecute = def.execute
-  def.execute = async (args = {}) => toReport(await rawExecute(args))
+  def.execute = async (args = {}, exec) => toReport(await rawExecute(args, exec))
   return withReportOutput(def)
 }

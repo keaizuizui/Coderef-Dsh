@@ -18,11 +18,22 @@ from core.path_key import project_key
 
 
 class ProjectKeyTest(unittest.TestCase):
-    def test_case_and_separator_variants_share_key(self):
+    @unittest.skipUnless(os.name == "nt", "Windows 盘符与大小写语义专用")
+    def test_windows_case_and_separator_variants_share_key(self):
         p = r"D:\CodeRef-GoodJob\Coderef-Ai-master"
         self.assertEqual(project_key(p), project_key(p.lower()))
         self.assertEqual(project_key(p), project_key(p.replace("\\", "/")))
         self.assertEqual(project_key(p), project_key(p + os.sep))
+
+    @unittest.skipIf(os.name == "nt", "POSIX 大小写敏感路径语义专用")
+    def test_posix_case_variants_remain_distinct_and_trailing_sep_normalized(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            upper = os.path.join(tmp, "Project")
+            lower = os.path.join(tmp, "project")
+            self.assertNotEqual(project_key(upper), project_key(lower))
+            self.assertEqual(project_key(upper), project_key(upper + os.sep))
+            self.assertEqual(project_key(upper),
+                             project_key(os.path.join(tmp, ".", "Project")))
 
     def test_relative_path_normalized(self):
         cwd = os.getcwd()
@@ -36,10 +47,12 @@ class ProjectKeyTest(unittest.TestCase):
 
 
 class DerivedArtifactNameTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows 大小写不敏感路径专用")
     def test_phash_stable_across_case(self):
         from core.pr_whitelist import _phash
         self.assertEqual(_phash(r"D:\proj"), _phash(r"d:\proj"))
 
+    @unittest.skipUnless(os.name == "nt", "Windows 大小写不敏感路径专用")
     def test_memory_state_path_stable_across_case(self):
         from core.memory_layer import memory_layer
         from core.review_strategy import review_advisor
@@ -52,6 +65,7 @@ class DerivedArtifactNameTest(unittest.TestCase):
 
 
 class KgDbCaseVariantTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows 大小写变体应共享图谱库")
     def test_kg_db_name_identical_for_case_variants(self):
         from core.code_knowledge_graph import CodeKnowledgeGraph
         with tempfile.TemporaryDirectory() as tmp:
@@ -64,6 +78,7 @@ class KgDbCaseVariantTest(unittest.TestCase):
             self.assertEqual(os.path.basename(a), os.path.basename(b))
             self.assertTrue(os.path.isdir(os.path.dirname(a)))
 
+    @unittest.skipUnless(os.name == "nt", "Windows 大小写变体应能定位同一图谱库")
     def test_locate_kg_db_finds_variant_built_db(self):
         from core.arch_audit import locate_kg_db
         from core.code_knowledge_graph import CodeKnowledgeGraph

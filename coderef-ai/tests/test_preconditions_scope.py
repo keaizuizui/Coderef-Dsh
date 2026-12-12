@@ -15,6 +15,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
@@ -89,6 +90,92 @@ class PreconditionTest(unittest.TestCase):
         self.assertEqual(out["status"], "blocked")
         self.assertEqual(out["envelope"]["blocked_by"][0]["owner"], "consumer")
         self.assertFalse(out["envelope"]["usable_for_decisions"])
+
+    def test_evaluation_error_result_distinguishes_forced_and_advisory(self):
+        error = RuntimeError("freshness backend unavailable")
+        with mock.patch.object(preconditions, "_fact_ok", side_effect=error), \
+                mock.patch.object(preconditions, "_mode_for", return_value="block"):
+            forced = preconditions.evaluate("coderef_audit", "/tmp/project", {})
+        self.assertTrue(forced["gate_error"])
+        self.assertTrue(forced["blocked"])
+        self.assertEqual(forced["blocking"]["id"], "G-ERROR")
+        self.assertIn("freshness backend unavailable", forced["error"])
+
+        with mock.patch.object(preconditions, "_fact_ok", side_effect=error), \
+                mock.patch.object(preconditions, "_mode_for", return_value="warn"):
+            advisory = preconditions.evaluate("coderef_audit", "/tmp/project", {})
+        self.assertTrue(advisory["gate_error"])
+        self.assertFalse(advisory["blocked"])
+        self.assertFalse(advisory["checked"])
+
+    def test_ge_installed_probe_error_is_fail_closed_when_default_block(self):
+        with mock.patch.object(preconditions, "_memory_rule_installed",
+                               side_effect=RuntimeError("rule disk unreadable")):
+            result = preconditions.evaluate("coderef_audit", "/tmp/project", {})
+        self.assertTrue(result["gate_error"])
+        self.assertTrue(result["blocked"])
+        self.assertEqual(result["blocking"]["id"], "G-ERROR")
+        self.assertIn("G-E", result["forced_gates"])
+
+    def test_server_fail_closed_on_forced_gate_evaluation_error(self):
+        from types import SimpleNamespace
+        from core import audit_log
+        from core.mcp_server import Server
+
+        with tempfile.TemporaryDirectory() as project:
+            run_inner = mock.Mock(return_value=json.dumps({"status": "ok"}))
+            server = SimpleNamespace(_run_inner=run_inner)
+            error = RuntimeError("gate state unreadable")
+            with mock.patch("core.preconditions.evaluate",
+                            side_effect=error), \
+                    mock.patch("core.preconditions._mode_for",
+                               return_value="block"), \
+                    mock.patch.object(audit_log, "record") as record:
+                out = json.loads(Server._run(
+                    server, "coderef_audit", {"project_path": project}))
+            self.assertEqual(out["status"], "blocked")
+            self.assertEqual(out["gate"], "G-ERROR")
+            self.assertIn("gate state unreadable", out["reason"])
+            self.assertTrue(out["gate_error"])
+            run_inner.assert_not_called()
+            self.assertEqual(record.call_count, 1)
+            self.assertTrue(record.call_args.args[1]["gate"]["error"])
+
+    def test_server_gate_error_handler_failure_still_fails_closed(self):
+        from types import SimpleNamespace
+        from core.mcp_server import Server
+
+        with tempfile.TemporaryDirectory() as project:
+            run_inner = mock.Mock(return_value=json.dumps({"status": "ok"}))
+            server = SimpleNamespace(_run_inner=run_inner)
+            with mock.patch("core.preconditions.evaluate",
+                            side_effect=RuntimeError("gate down")), \
+                    mock.patch("core.preconditions.evaluation_error",
+                               side_effect=RuntimeError("handler down")), \
+                    mock.patch("core.preconditions.blocked_result",
+                               side_effect=RuntimeError("formatter down")):
+                out = json.loads(Server._run(
+                    server, "coderef_audit", {"project_path": project}))
+            self.assertEqual(out["status"], "blocked")
+            self.assertEqual(out["gate"], "G-ERROR")
+            self.assertIn("gate down", out["gate_error"])
+            self.assertIn("handler down", out["gate_error"])
+            self.assertFalse(out["envelope"]["usable_for_decisions"])
+            run_inner.assert_not_called()
+
+    def test_server_warn_gate_evaluation_error_does_not_block_tool(self):
+        from types import SimpleNamespace
+        from core.mcp_server import Server
+
+        with tempfile.TemporaryDirectory() as project:
+            run_inner = mock.Mock(return_value=json.dumps({"status": "ok"}))
+            server = SimpleNamespace(_run_inner=run_inner)
+            with mock.patch("core.preconditions.evaluate",
+                             side_effect=RuntimeError("transient gate error")):
+                out = json.loads(Server._run(
+                    server, "coderef_audit", {"project_path": project}))
+            self.assertEqual(out["status"], "ok")
+            run_inner.assert_called_once()
 
 
 class ScopeTest(unittest.TestCase):

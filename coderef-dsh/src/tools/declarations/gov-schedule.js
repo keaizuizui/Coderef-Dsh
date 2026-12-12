@@ -52,6 +52,46 @@ export function resolveCallerRole(exec, { roles, roleResolver } = {}) {
 }
 
 /**
+ * Schedule has no issue/stage credential scope. Short-lived confirmations for
+ * define-target or a governance issue must never become schedule authority.
+ * Only the raw configured session→human entry or a host-authenticated identity
+ * listed as a human identity in roles is accepted here.
+ *
+ * @param {any} exec
+ * @param {{ roles?: any, getHumanIdentity?: (exec: any) => any }} options
+ * @returns {string | null} human for allowed callers; otherwise the explicit
+ *   non-human session role (for diagnostics) or null.
+ */
+export function resolveScheduleCallerRole(exec, { roles, getHumanIdentity } = {}) {
+  const sid = typeof exec?.agent?.session?.id === 'string' && exec.agent.session.id.length > 0
+    ? exec.agent.session.id
+    : 'global'
+  let configuredRole = null
+  if (isObject(roles) && Object.prototype.hasOwnProperty.call(roles, sid)) {
+    const value = roles[sid]
+    if (typeof value === 'string' && value.trim().length > 0) configuredRole = value.trim()
+  }
+  if (configuredRole === HUMAN_ROLE) return HUMAN_ROLE
+
+  let authenticatedIdentity = ''
+  try {
+    const candidate = typeof getHumanIdentity === 'function' ? getHumanIdentity(exec) : undefined
+    authenticatedIdentity = typeof candidate === 'string' ? candidate.trim() : ''
+  } catch {
+    authenticatedIdentity = ''
+  }
+  if (authenticatedIdentity.length > 0 && isObject(roles)) {
+    const humanIdentity = Object.entries(roles).some(([key, value]) => (
+      key.trim() === authenticatedIdentity
+      && typeof value === 'string'
+      && value.trim() === HUMAN_ROLE
+    ))
+    if (humanIdentity) return HUMAN_ROLE
+  }
+  return configuredRole
+}
+
+/**
  * 参数映射 = 人配置闸 + 可选片段参数。
  *
  * @param {any} args
@@ -176,10 +216,13 @@ export function shapeSchedule(result) {
  * @param {string | (() => string)} [options.projectRoot]
  * @param {Record<string, string>} [options.roles] session → 角色配置映射
  * @param {(exec: any) => string | null} [options.roleResolver] 自定义角色来源（仍须是配置来源）
+ * @param {(exec: any) => string | undefined} [options.getHumanIdentity] trusted host identity resolver
  * @param {number} [options.timeoutMs]
  * @returns {any} a factory spec
  */
-export function govScheduleToolSpec({ backend, projectRoot, roles, roleResolver, timeoutMs = 120_000 } = {}) {
+export function govScheduleToolSpec({
+  backend, projectRoot, roles, roleResolver, getHumanIdentity, timeoutMs = 120_000,
+} = {}) {
   return {
     name: 'coderef_gov_schedule',
     description: [
@@ -204,7 +247,9 @@ export function govScheduleToolSpec({ backend, projectRoot, roles, roleResolver,
     // intent-bind 的 resolveArgs 同构，但这里解析的是角色而不是绑定。
     resolveArgs: (args, exec, ctx) => buildScheduleArgs(args, {
       ...ctx,
-      callerRole: resolveCallerRole(exec, { roles, roleResolver }),
+      callerRole: typeof roleResolver === 'function'
+        ? resolveCallerRole(exec, { roles, roleResolver })
+        : resolveScheduleCallerRole(exec, { roles, getHumanIdentity }),
     }),
     buildArgs: buildScheduleArgs,
     assert: assertGovSchedule,

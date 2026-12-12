@@ -35,10 +35,10 @@
     }
   },
   {
-    "claim": "五道 guard 的 fail-open 有行为测试（共用 guarded() 包装器；测试触发 guard 抛错，断言调用不阻断且 guard_error 落盘）",
+    "claim": "五道 guard 的异常 fail-closed 有行为测试（共用 guarded() 包装器；测试触发 guard 抛错，断言调用被拒绝且 guard_error 落盘）",
     "evidence": {
       "file": "coderef-dsh/test/guard-behavior.mjs",
-      "contains": "assert.equal(result, undefined, 'fail-open: guard 抛错时不得阻断调用')"
+      "contains": "assert.match(result, /fail-closed|策略判定失败/)"
     }
   },
   {

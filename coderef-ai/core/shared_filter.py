@@ -267,66 +267,85 @@ class SharedFilter:
         cache_manager.load_hardcoded(project_path)
 
     @staticmethod
-    def is_magic_whitelisted(value, file_path: str = "") -> bool:
+    def is_magic_whitelisted(value, file_path: str = "", project_path: str = "") -> bool:
         """检查魔法数字是否在 cache 白名单中"""
-        return cache_manager.is_magic_whitelisted(value, file_path)
+        return cache_manager.is_magic_whitelisted(value, file_path, project_path)
 
     @staticmethod
-    def is_security_whitelisted(rule_id: str, file_path: str = "", line: int = 0) -> bool:
+    def is_security_whitelisted(rule_id: str, file_path: str = "", line: int = 0,
+                                project_path: str = "") -> bool:
         """检查安全规则是否在 cache 白名单中"""
-        return cache_manager.is_security_whitelisted(rule_id, file_path, line)
+        return cache_manager.is_security_whitelisted(rule_id, file_path, line,
+                                                      project_path)
 
     @staticmethod
-    def is_complexity_exempted(function_name: str, file_path: str = "") -> bool:
+    def is_complexity_exempted(function_name: str, file_path: str = "",
+                               project_path: str = "") -> bool:
         """检查函数是否在 cache 复杂度豁免列表中"""
-        return cache_manager.is_complexity_exempted(function_name, file_path)
+        return cache_manager.is_complexity_exempted(function_name, file_path,
+                                                     project_path)
 
     @staticmethod
-    def is_naming_exempted(name: str) -> bool:
+    def is_naming_exempted(name: str, project_path: str = "") -> bool:
         """检查命名是否在 cache 豁免列表中"""
-        return cache_manager.is_naming_exempted(name)
+        return cache_manager.is_naming_exempted(name, project_path)
 
     @staticmethod
-    def is_integrity_whitelisted(category: str, file_path: str = "", line: int = 0) -> bool:
+    def is_integrity_whitelisted(category: str, file_path: str = "", line: int = 0,
+                                 project_path: str = "") -> bool:
         """检查完整性检查条目是否在 cache 白名单中"""
-        return cache_manager.is_integrity_whitelisted(category, file_path, line)
+        return cache_manager.is_integrity_whitelisted(category, file_path, line,
+                                                       project_path)
 
     @staticmethod
-    def is_resource_gap_whitelisted(category: str, item: str, file_path: str = "") -> bool:
+    def is_resource_gap_whitelisted(category: str, item: str, file_path: str = "",
+                                    project_path: str = "") -> bool:
         """检查资源缺口条目是否在 cache 白名单中"""
-        return cache_manager.is_resource_gap_whitelisted(category, item, file_path)
+        return cache_manager.is_resource_gap_whitelisted(category, item, file_path,
+                                                          project_path)
 
     @staticmethod
-    def is_blind_spot_whitelisted(category: str, item: str, file_path: str = "") -> bool:
+    def is_blind_spot_whitelisted(category: str, item: str, file_path: str = "",
+                                  project_path: str = "") -> bool:
         """检查盲区检测条目是否在 cache 白名单中"""
-        return cache_manager.is_blind_spot_whitelisted(category, item, file_path)
+        return cache_manager.is_blind_spot_whitelisted(category, item, file_path,
+                                                        project_path)
 
     @staticmethod
-    def is_analysis_whitelisted(category: str, file_path: str = "") -> bool:
+    def is_analysis_whitelisted(category: str, file_path: str = "",
+                                project_path: str = "") -> bool:
         """检查项目分析条目是否在 cache 白名单中"""
-        return cache_manager.is_analysis_whitelisted(category, file_path)
+        return cache_manager.is_analysis_whitelisted(category, file_path,
+                                                      project_path)
 
     @staticmethod
-    def is_simplify_whitelisted(category: str, function_name: str, file_path: str = "") -> bool:
+    def is_simplify_whitelisted(category: str, function_name: str, file_path: str = "",
+                                project_path: str = "") -> bool:
         """检查简化建议条目是否在 cache 白名单中"""
-        return cache_manager.is_simplify_whitelisted(category, function_name, file_path)
+        return cache_manager.is_simplify_whitelisted(category, function_name, file_path,
+                                                      project_path)
 
     @staticmethod
-    def is_junk_whitelisted(category: str, file_path: str = "") -> bool:
+    def is_junk_whitelisted(category: str, file_path: str = "",
+                            project_path: str = "") -> bool:
         """检查垃圾文件条目是否在 cache 白名单中"""
-        return cache_manager.is_junk_whitelisted(category, file_path)
+        return cache_manager.is_junk_whitelisted(category, file_path, project_path)
 
     @staticmethod
-    def is_sca_whitelisted(package: str, cve_id: str = "") -> bool:
+    def is_sca_whitelisted(package: str, cve_id: str = "", project_path: str = "") -> bool:
         """检查SCA扫描条目是否在 cache 白名单中"""
-        return cache_manager.is_sca_whitelisted(package, cve_id)
+        return cache_manager.is_sca_whitelisted(package, cve_id, project_path)
 
     @staticmethod
-    def is_business_analysis_whitelisted(entity_type: str, name: str = "") -> bool:
+    def is_business_analysis_whitelisted(entity_type: str, name: str = "",
+                                         project_path: str = "") -> bool:
         """检查业务分析条目是否在 cache 白名单中"""
-        return cache_manager.is_business_analysis_whitelisted(entity_type, name)
+        return cache_manager.is_business_analysis_whitelisted(entity_type, name,
+                                                               project_path)
 
     @staticmethod
-    def is_innovation_gap_whitelisted(module: str, pattern: str = "") -> bool:
+    def is_innovation_gap_whitelisted(module: str, pattern: str = "",
+                                      project_path: str = "") -> bool:
         """检查创新缺口条目是否在 cache 白名单中"""
-        return cache_manager.is_innovation_gap_whitelisted(module, pattern)
+        return cache_manager.is_innovation_gap_whitelisted(module, pattern,
+                                                            project_path)

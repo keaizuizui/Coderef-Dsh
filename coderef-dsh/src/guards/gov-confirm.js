@@ -23,12 +23,18 @@ const HUMAN_ONLY_STATES = new Set(['Confirmed', 'Fixing', 'Verified', 'Archived'
  * @param {(exec: any) => string} options.mappedRoleFor 当前调用者的角色（人/机器）
  * @param {string[]} [options.humanRoles] 算「人」的角色名
  * @param {() => boolean} [options.hasRoleSystem] 有没有配角色体系（默认没配 = 这道闸不生效）
- * @param {boolean} [options.forbidSelfSign] strict 模式：没配角色体系时**拒绝**而不是放行
+ * @param {boolean} [options.forbidSelfSign] 兼容旧配置：等价于 strict 模式
+ * @param {'auto'|'review'|'strict'} [options.mode='review'] review/strict 判不出可信人时拒绝
+ * @param {boolean} [options.allowUnmapped=false] 仅显式 auto 模式允许匿名自动推进，不代表人类签字
  * @returns {(exec: any) => string | undefined} 返回拒绝理由；undefined 表示放行
  *   （**不能返回空串**：Host 的 checkGuards 只看 `!== undefined` 就判拒绝，
  *    空串会变成「拒绝但没理由」，错误消息空白。）
  */
-export function createGovConfirmGuard({ mappedRoleFor, humanRoles = ['human'], hasRoleSystem, forbidSelfSign = false } = {}) {
+export function createGovConfirmGuard({
+  mappedRoleFor, humanRoles = ['human'], hasRoleSystem, forbidSelfSign = false,
+  mode, allowUnmapped = false,
+} = {}) {
+  const effectiveMode = mode ?? (forbidSelfSign ? 'strict' : allowUnmapped ? 'auto' : 'review')
   return function govConfirmGuard(exec) {
     const name = String(exec?.name ?? '')
     // 两个工具都要卡，否则新加的 coderef_gov_confirm 就是一道侧门：
@@ -45,20 +51,19 @@ export function createGovConfirmGuard({ mappedRoleFor, humanRoles = ['human'], h
     // strict 下反过来 fail-closed：这条策略的全部意义就是「不许 AI 自签」，
     // 判不出谁是人时放行，等于它承诺的事没做到。所以此时**明确拒绝并告诉人怎么修**，
     // 而不是悄悄降级成一个听起来很严、实际不拦的闸。
-    const roleSystemOn = typeof hasRoleSystem === 'function' && hasRoleSystem() === true
-    if (!roleSystemOn) {
-      if (!forbidSelfSign) return undefined
-      return [
-        '治理确认当前是 strict 模式（不许 AI 代签），但没有配置角色映射，判不出谁是「人」。',
-        '被拦下的动作：改治理状态。',
-        '怎么修：在 profile 的 cordis.patch.yml 里给本会话配置 roles 映射（至少一个 human 角色），',
-        '或者把 confirm 改成 review（要人点头但不强求角色体系）或 auto（不用人点头）。',
-      ].join('\n')
-    }
-
     const args = exec?.arguments ?? exec?.args ?? {}
     const role = typeof mappedRoleFor === 'function' ? String(mappedRoleFor(exec) ?? '') : ''
     const isHuman = humanRoles.includes(role)
+    const roleSystemOn = typeof hasRoleSystem === 'function' && hasRoleSystem() === true
+    if (!roleSystemOn && !isHuman) {
+      if (allowUnmapped === true && effectiveMode === 'auto') return undefined
+      return [
+        `治理确认当前是 ${effectiveMode} 模式，但无法从可信宿主身份或匹配本次动作的短期人审凭据确认操作者。`,
+        '被拦下的动作：改治理状态或代表人工判断。',
+        '怎么修：接入 getHumanIdentity，配置 roles 中的人侧身份，并通过宿主确认门完成当前 issue/action；',
+        '如果确实要让 AI 自动推进，请显式设置 confirm=auto，并接受台账 actor 不是人类签字。',
+      ].join('\n')
+    }
 
     // coderef_gov_confirm：专用签字工具。
     // 它只改一件事（Detected → Confirmed），但**同样必须是人**——

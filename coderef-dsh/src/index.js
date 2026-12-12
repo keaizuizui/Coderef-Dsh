@@ -12,7 +12,7 @@
  * pre-stable churn cannot reach it. The kernel is reached over a pipe.
  */
 import { createHash } from 'node:crypto'
-import { watch, existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { watch, existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { join, resolve } from 'node:path'
 
@@ -53,9 +53,12 @@ import {
   createRoleGuard,
   createWriteScopeGuard,
   resolveEffectiveRoles,
+  currentActionFromExec,
+  humanIdentityForAction,
   SUB_ROLE,
 } from './roles/index.js'
 import { govIssuesDigest } from './tools/declarations/gov-issues.js'
+import { resolveScheduleCallerRole } from './tools/declarations/gov-schedule.js'
 import { createIntentBinding } from './intent/binding.js'
 import { createKernelToolDefinitions } from './tools/registry.js'
 import { createStageToolDefinition, GOVERNANCE_STAGES } from './tools/stage.js'
@@ -511,6 +514,8 @@ export async function apply(ctx, config = {}) {
       cards,
       intentBinding: taskScopedBinding(intentBinding),
       dir: typeof queueConfig.dir === 'string' ? queueConfig.dir : options.taskQueueDir,
+      stateDir: typeof queueConfig.stateDir === 'string' ? queueConfig.stateDir : projectRoot,
+      leaseMs: Number.isFinite(queueConfig.leaseMs) ? queueConfig.leaseMs : undefined,
       log,
       trace,
     })
@@ -527,12 +532,45 @@ export async function apply(ctx, config = {}) {
    * 才执行，闭包读取时它已初始化。
    * @returns {Record<string, string>}
    */
-  function effectiveRoles() {
+  function effectiveRoles(exec, hostContext = {}) {
+    const sessionId = typeof exec?.agent?.session?.id === 'string' ? exec.agent.session.id : ''
+    let authenticatedIdentity = ''
+    try {
+      const candidate = typeof options.getHumanIdentity === 'function'
+        ? options.getHumanIdentity(exec)
+        : undefined
+      authenticatedIdentity = typeof candidate === 'string' ? candidate.trim() : ''
+    } catch {
+      // A broken identity resolver must not become human authority.
+      authenticatedIdentity = ''
+    }
     return resolveEffectiveRoles({
       roles: roleMap,
-      answeredBy: typeof confirmation?.answeredBySources === 'function'
-        ? confirmation.answeredBySources()
+      answeredBy: typeof confirmation?.confirmationCredentials === 'function'
+        ? confirmation.confirmationCredentials()
         : {},
+      currentAction: currentActionFromExec(exec, hostContext),
+      sessionId,
+      authenticatedIdentity,
+    })
+  }
+
+  function hostIdentity(exec) {
+    let authenticatedIdentity = ''
+    try {
+      const candidate = typeof options.getHumanIdentity === 'function'
+        ? options.getHumanIdentity(exec)
+        : undefined
+      authenticatedIdentity = typeof candidate === 'string' ? candidate.trim() : ''
+    } catch {
+      return ''
+    }
+    return humanIdentityForAction({
+      roles: roleMap,
+      answeredBy: confirmation?.confirmationCredentials?.() ?? {},
+      currentAction: currentActionFromExec(exec),
+      sessionId: String(exec?.agent?.session?.id ?? ''),
+      authenticatedIdentity,
     })
   }
 
@@ -543,7 +581,7 @@ export async function apply(ctx, config = {}) {
    * @returns {string}
    */
   function mappedRoleFor(exec) {
-    const map = effectiveRoles()
+    const map = effectiveRoles(exec)
     if (Object.keys(map).length === 0) return 'unmapped'
     const sid = exec?.agent?.session?.id
     const key = typeof sid === 'string' && sid.length > 0 ? sid : 'global'
@@ -559,7 +597,7 @@ export async function apply(ctx, config = {}) {
    * @returns {any} 带配置角色的执行上下文（永不读取 exec.arguments.role）
    */
   function withMappedRole(exec) {
-    const map = effectiveRoles()
+    const map = effectiveRoles(exec)
     if (Object.keys(map).length === 0) return exec // 未配置映射：保持既有宿主行为不变
     const sid = exec?.agent?.session?.id
     const key = typeof sid === 'string' && sid.length > 0 ? sid : 'global'
@@ -599,9 +637,8 @@ export async function apply(ctx, config = {}) {
     }
   }
 
-  // One wrapper for all guards: a guard that throws would otherwise fail the
-  // tool call it was only supposed to judge. Fail open, loudly, never break a
-  // call — but record the exception so fail-open is measurable, not invisible.
+  // A broken policy check must never become permission. Fail closed and persist
+  // the error; only purely advisory detectors may opt into fail-open later.
   const guarded = guard => (exec) => {
     const resolved = withMappedRole(exec)
     /** @type {{ session: string, role: string, turn: any, tool: string, path: string }} */
@@ -626,9 +663,9 @@ export async function apply(ctx, config = {}) {
       return result
     } catch (error) {
       const reason = String(error?.message ?? error)
-      log.warn?.(`coderef-dsh: guard threw, call allowed: ${reason}`)
-      denialLog.record('guard_error', { ...event, reason })
-      return undefined
+      log.warn?.(`coderef-dsh: guard threw, call denied: ${reason}`)
+      denialLog.record('guard_error', { ...event, rule_id: 'GUARD-ERROR', reason })
+      return `coderef-dsh 守卫拒绝：策略判定失败，拒绝操作（fail-closed）\n  原因：${reason}\n  出路：修复意图/守卫配置后重试；不要通过改写意图资产绕过。`
     }
   }
 
@@ -663,7 +700,12 @@ export async function apply(ctx, config = {}) {
   ctx.tools.guard(guarded(createIntentGuard({ intentSet: () => current, projectRoot: () => projectRoot, trace })))
   ctx.tools.guard(guarded(createImportGuard({ intentSet: () => current, projectRoot: () => projectRoot, trace })))
   ctx.tools.guard(guarded(createChangeGuard({ projectRoot: () => projectRoot, mode: options.changeGuard ?? 'all', trace })))
-  if (options.shellGuard !== false) ctx.tools.guard(guarded(createShellGuard({ intentSet: () => current, trace })))
+  if (options.shellGuard !== false) ctx.tools.guard(guarded(createShellGuard({
+    intentSet: () => current,
+    protectedPatterns: () => protectedPatterns,
+    proposalPatterns: () => proposalPatterns,
+    trace,
+  })))
 
   // Kernel bridge. Constructing it never spawns anything; the first call does.
   // A missing runtime therefore costs one unavailable tool, not a failed boot.
@@ -914,13 +956,19 @@ export async function apply(ctx, config = {}) {
         // coderef_task_list reads the opt-in queue; null means not configured
         // and its assert fails closed instead of claiming an empty queue.
         taskQueue,
-        // gov_schedule's human gate needs the effective role map; human is
-        // derived from answeredBy at call time, never from tool arguments.
-        roleResolver: exec => {
-          const map = effectiveRoles()
-          const sid = String(exec?.agent?.session?.id ?? 'global')
-          return map[sid] ?? null
-        },
+        // gov_schedule deliberately uses its own resolver over the raw role
+        // map: stage/issue-scoped confirmations must not become schedule power.
+        roles: roleMap,
+        roleResolver: exec => resolveScheduleCallerRole(exec, {
+          roles: roleMap,
+          getHumanIdentity: options.getHumanIdentity,
+        }),
+        intentSet: () => current,
+        intentDir,
+        // Gov signing/transition keep the action-scoped identity check.
+        // Only the schedule resolver above uses raw host authentication and
+        // independently verifies it against the configured human identities.
+        getHumanIdentity: hostIdentity,
         timeoutMs: Number(options.auditTimeoutMs ?? 600_000),
       })) {
         try {
@@ -972,15 +1020,33 @@ export async function apply(ctx, config = {}) {
     dir: stageDir,
     log,
   })
+  // Restore only narrowly scoped, unexpired credentials. Legacy session-wide
+  // answeredBy strings remain in the JSONL for audit but never become authority.
+  try {
+    if (existsSync(stageDir)) {
+      for (const file of readdirSync(stageDir)) {
+        if (!file.endsWith('.jsonl')) continue
+        const text = readFileSync(join(stageDir, file), 'utf8')
+        const entries = []
+        for (const line of text.split(/\r?\n/)) {
+          if (line.trim().length === 0) continue
+          try { entries.push(JSON.parse(line)) } catch { /* keep the audit file readable */ }
+        }
+        confirmation.restore(entries)
+      }
+    }
+  } catch (error) {
+    log.warn?.(`coderef-dsh: confirmation credential restore failed: ${String(error?.message ?? error)}`)
+  }
 
   // 角色 guard 是显式开启才注册的新一层，单调叠加在上面五道路径 guard 之上：
-  // 不改它们的 fail-open 语义，也不经过 `guarded()`（而经 roleGuarded 记录拒绝）。
+  // 不改变主守卫的 fail-closed 语义，也不经过 `guarded()`（而经 roleGuarded 记录拒绝）。
   // 角色 guard 一律 fail-closed，角色来源只能是上面的 roles 映射。
   // 默认不注册——没有配置映射时不能把日常调用全拦死。
   if (roleGuardsEnabled) {
     ctx.tools.guard(roleGuarded(createAuditorGuard({ projectRoot: () => projectRoot, log })))
     if (writeScopes !== null) {
-      // fail-closed by construction; do not route through `guarded()` (fail-open).
+      // fail-closed by construction; keep its role-specific audit wrapper.
       ctx.tools.guard(roleGuarded(createWriteScopeGuard({
         projectRoot: () => projectRoot,
         roles: roleMap,
@@ -1054,13 +1120,12 @@ export async function apply(ctx, config = {}) {
     ctx.tools.guard(guarded(createGovConfirmGuard({
       mappedRoleFor: exec => mappedRoleFor(exec),
       humanRoles: ['human'],
-      // strict 下 AI 连「代签」都不许；review 下允许带人签字的路径。
-      // 两者的差别交给守卫和提示去表达，这里只把策略传下去。
+      mode: confirmMode,
+      allowUnmapped: confirmMode === 'auto',
       forbidSelfSign: forbidsSelfSign(confirmMode),
-      // 没配角色映射时这道闸不生效：否则「谁是人都判不出来」，
-      // 会把人也一起拒掉，治理工具彻底没法用。代价（默认下 AI 仍能自签）
-      // 已写进 [治理] 提示与已知限制。
-      hasRoleSystem: () => Object.keys(effectiveRoles()).length > 0,
+      // The role map also lists human identities; action-scoped credentials and
+      // host authentication are checked separately for the current invocation.
+      hasRoleSystem: () => Object.keys(roleMap ?? {}).length > 0,
     })))
   } else if (askHuman === false) {
     log.info?.('coderef-dsh: 治理人闸未启用（confirm=auto，AI 自己推进）')
@@ -1221,7 +1286,11 @@ export async function apply(ctx, config = {}) {
   // 治理那边的签字入口。缺了它，同一句「等你拿主意」就一半能办、一半办不了。
   try {
     if (typeof ctx.tools?.register === 'function') {
-      ctx.tools.register(buildGovConfirmTool({ backend, projectRoot: () => projectRoot }))
+      ctx.tools.register(buildGovConfirmTool({
+        backend,
+        projectRoot: () => projectRoot,
+        getHumanIdentity: hostIdentity,
+      }))
       log.info?.('coderef-dsh: coderef_gov_confirm registered')
     }
   } catch (error) {

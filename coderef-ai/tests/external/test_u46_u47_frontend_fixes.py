@@ -14,6 +14,7 @@ U-47：gov_report open_server 根路径必须直回看板 HTML（与 /api/transi
 
 运行：cd coderef-src && python -m unittest ..\\独立测试\\tests\\test_u46_u47_frontend_fixes.py
 """
+import json
 import os
 import shutil
 import sys
@@ -108,10 +109,18 @@ class GovRootHtmlRouteTest(_TmpCase):
                 pass
         super().tearDown()
 
-    def _req(self, method, path):
+    def _req(self, method, path, headers=None, body=None, host=None):
         c = HTTPConnection("127.0.0.1", self.port, timeout=5)
         try:
-            c.request(method, path)
+            raw_body = body.encode("utf-8") if isinstance(body, str) else body
+            c.putrequest(method, path, skip_host=host is not None)
+            if host is not None:
+                c.putheader("Host", host)
+            for key, value in (headers or {}).items():
+                c.putheader(key, value)
+            if raw_body is not None:
+                c.putheader("Content-Length", str(len(raw_body)))
+            c.endheaders(raw_body)
             r = c.getresponse()
             return r.status, r.getheader("Content-Type", ""), r.read().decode("utf-8")
         finally:
@@ -135,6 +144,105 @@ class GovRootHtmlRouteTest(_TmpCase):
         self.assertEqual(code, 404)
         self.assertIn("application/json", ctype)
         self.assertIn("404", body)
+
+    def test_rejects_non_loopback_and_wrong_port_host_headers(self):
+        for host in ("evil.example", "localhost.evil.example",
+                     "127.0.0.1:1", "127.0.0.1@evil.example"):
+            with self.subTest(host=host):
+                code, _, body = self._req("GET", "/api/report", host=host)
+                self.assertEqual(code, 403)
+                self.assertIn("Host", body)
+        code, _, _ = self._req("GET", "/", host="evil.example")
+        self.assertEqual(code, 403, "HTML 入口也必须阻断 DNS rebinding")
+
+    def test_accepts_loopback_host_on_actual_port(self):
+        for host in (f"127.0.0.1:{self.port}", f"localhost:{self.port}",
+                     f"[::1]:{self.port}"):
+            with self.subTest(host=host):
+                code, _, body = self._req("GET", "/api/report", host=host)
+                self.assertEqual(code, 200)
+                self.assertTrue(json.loads(body)["ok"])
+
+    def test_post_rejects_cross_origin_and_cross_site(self):
+        body = json.dumps({"issue_id": "i1", "to_state": "Confirmed"})
+        cases = [
+            {"Origin": "http://evil.example",
+             "Content-Type": "application/json"},
+            {"Origin": f"http://localhost:{self.port + 1}",
+             "Content-Type": "application/json"},
+            {"Sec-Fetch-Site": "cross-site",
+             "Content-Type": "application/json"},
+            {"Sec-Fetch-Site": "same-site",
+             "Content-Type": "application/json"},
+        ]
+        with mock.patch.object(gov_webdash, "_transition") as transition:
+            for headers in cases:
+                with self.subTest(headers=headers):
+                    code, _, _ = self._req(
+                        "POST", "/api/transition", headers=headers, body=body)
+                    self.assertEqual(code, 403)
+            transition.assert_not_called()
+
+    def test_post_requires_json_and_bounds_body(self):
+        origin = f"http://127.0.0.1:{self.port}"
+        with mock.patch.object(gov_webdash, "_transition") as transition:
+            code, _, _ = self._req(
+                "POST", "/api/transition",
+                headers={"Origin": origin, "Content-Type": "text/plain"},
+                body="issue_id=i1")
+            self.assertEqual(code, 415)
+
+            code, _, _ = self._req(
+                "POST", "/api/transition",
+                headers={"Origin": origin, "Content-Type": "application/json"},
+                body="x" * (64 * 1024 + 1))
+            self.assertEqual(code, 413)
+
+            code, _, _ = self._req(
+                "POST", "/api/transition",
+                headers={"Origin": origin, "Content-Type": "application/json"},
+                body="{not-json")
+            self.assertEqual(code, 400)
+            transition.assert_not_called()
+
+    def test_same_origin_post_without_sec_fetch_site_remains_usable(self):
+        origin = f"http://127.0.0.1:{self.port}"
+        with mock.patch.object(gov_webdash, "_transition",
+                               return_value={"ok": True}) as transition:
+            code, _, body = self._req(
+                "POST", "/api/transition",
+                headers={"Origin": origin, "Content-Type": "application/json"},
+                body=json.dumps({"issue_id": "i1", "to_state": "Confirmed"}))
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+        transition.assert_called_once()
+
+    def test_successful_transition_invalidates_report_payload_cache(self):
+        def payload(marker):
+            return {"summary": {"marker": marker}, "status_counts": {},
+                    "trend": [], "cycles": [], "active_cycle": {"id": marker}}
+
+        origin = f"http://127.0.0.1:{self.port}"
+        with mock.patch.object(gov_webdash, "_build_payload",
+                               side_effect=[payload("before"),
+                                            payload("after")]) as build, \
+                mock.patch.object(gov_webdash, "_transition",
+                                  return_value={"ok": True}):
+            code, _, first = self._req("GET", "/api/report")
+            self.assertEqual(code, 200)
+            self.assertEqual(json.loads(first)["active_cycle"]["id"], "before")
+
+            code, _, _ = self._req(
+                "POST", "/api/transition",
+                headers={"Origin": origin, "Content-Type": "application/json",
+                         "Sec-Fetch-Site": "same-origin"},
+                body=json.dumps({"issue_id": "i1", "to_state": "Confirmed"}))
+            self.assertEqual(code, 200)
+
+            code, _, second = self._req("GET", "/api/report")
+            self.assertEqual(code, 200)
+            self.assertEqual(json.loads(second)["active_cycle"]["id"], "after")
+            self.assertEqual(build.call_count, 2)
 
 
 if __name__ == "__main__":

@@ -73,6 +73,8 @@ GATE_META = {
             "actions": ["coderef_audit"]},
     "G-E": {"title": "记忆契约已安装但未恢复",
             "actions": ["coderef_operation_memory(action=recover)"]},
+    "G-ERROR": {"title": "前置闸门评估失败",
+                "actions": ["查看 CodeRef 日志并修复闸门依赖后重试"]},
 }
 
 
@@ -101,13 +103,14 @@ def _fact_ok(project_path: str, key: str) -> bool:
     return get_fact(project_path, key, max_age_hours=24) is not None
 
 
-def _memory_rule_installed(project_path: str) -> bool:
-    """项目是否已安装 CodeRef 记忆契约（决定 G-E 是否启用）。"""
+def _memory_rule_installed(project_path: str) -> Optional[bool]:
+    """返回契约安装状态；无法确认时返回 None，由调用方按模式决定是否 fail-closed。"""
     try:
         from core.setup_rules import memory_rule_installed
-        return memory_rule_installed(project_path)
-    except Exception:  # noqa: BLE001 —— 规则探测失败不启用硬闸门
-        return False
+        return bool(memory_rule_installed(project_path))
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[preconditions] 记忆契约安装状态探测失败: {e}")
+        return None
 
 
 def _hit(gate_id: str, reason: str) -> dict:
@@ -116,17 +119,62 @@ def _hit(gate_id: str, reason: str) -> dict:
             "owner_actions": list(GATE_META[gate_id]["actions"])}
 
 
+def _applicable_gates(tool: str) -> List[str]:
+    return [gid for gid, tools in (
+        ("G-A", GATE_A_TOOLS), ("G-B", GATE_B_TOOLS),
+        ("G-C", GATE_C_TOOLS), ("G-D", GATE_D_TOOLS),
+        ("G-E", GATE_E_TOOLS)) if tool in tools]
+
+
+def evaluation_error(tool: str, project_path: str, exc: Exception) -> dict:
+    """把闸门自身异常转成结构化结果；仅强制（block）闸门 fail-closed。"""
+    message = str(exc) or exc.__class__.__name__
+    forced: List[str] = []
+    for gid in _applicable_gates(tool):
+        try:
+            if gid == "G-E":
+                try:
+                    installed = _memory_rule_installed(project_path)
+                except Exception as probe_exc:  # noqa: BLE001
+                    installed = None
+                    message = f"{message}; G-E 状态探测: {probe_exc}"
+                if installed is False:
+                    continue
+            # installed=None 表示无法确认：block 模式下必须 fail-closed；
+            # 显式 warn/off 时仍按灰度语义放行。
+            if _mode_for(project_path, gid) == "block":
+                forced.append(gid)
+        except Exception as mode_exc:  # noqa: BLE001
+            logger.warning(f"[preconditions] 闸门 {gid} 模式读取失败: {mode_exc}")
+            if gid == "G-E":  # 连模式都无法读取时采用 G-E 的内置安全默认值
+                forced.append(gid)
+    result = {"mode": "warn", "hits": [], "blocked": False,
+              "blocking": None, "checked": False,
+              "gate_error": message, "error": message,
+              "failed_gates": _applicable_gates(tool)}
+    if forced:
+        reason = f"前置闸门评估失败（{','.join(forced)}）: {message}"
+        hit = dict(_hit("G-ERROR", reason), gate_error=message)
+        result.update({"mode": "block", "blocked": True, "blocking": hit,
+                       "forced_gates": forced})
+        logger.error(f"[preconditions] 强制闸门评估失败，已阻断 {tool}: {message}")
+    else:
+        logger.warning(f"[preconditions] 闸门评估失败，仅告警并放行 {tool}: {message}")
+    return result
+
+
 def evaluate(tool: str, project_path: str, args: Optional[dict] = None) -> dict:
     """评估一次调用的前置条件。
 
     返回 {"mode": str, "hits": [...], "blocked": bool, "blocking": dict|None,
-          "checked": bool}。checked=False 表示该工具不适用任何闸门（只读/
-    未知工具/评估异常），审计日志应记为 miss 而不是 pass。
-    任何内部异常都收敛为"未检查且放行"，绝不因闸门自身故障拦住调用。
+          "checked": bool, "gate_error": str}。checked=False 表示该工具不适用
+    任何闸门（只读/未知工具/评估异常），审计日志应记为 miss 而不是 pass。
+    评估异常时按 fail-closed 原则处理强制闸门：配置为 block 的适用闸门无法
+    完成检查即阻断；仅 warn/off 的闸门保留告警并放行，避免改变灰度语义。
     """
     args = args or {}
     result = {"mode": "warn", "hits": [], "blocked": False,
-              "blocking": None, "checked": False}
+              "blocking": None, "checked": False, "gate_error": ""}
     if not tool or not project_path or tool in READONLY_TOOLS:
         return result
     applicable = (tool in GATE_A_TOOLS or tool in GATE_B_TOOLS
@@ -142,9 +190,13 @@ def evaluate(tool: str, project_path: str, args: Optional[dict] = None) -> dict:
             hits.append(_hit(
                 "G-A", "本次会话尚未恢复操作记忆，先 recover 再产出结论"))
 
-        # G-E：只对「已安装记忆契约」的项目硬拦，未接入的旧项目保持原有 warn 行为
-        if tool in GATE_E_TOOLS and _memory_rule_installed(project_path) \
-                and not _fact_ok(project_path, "memory_recovered_at"):
+        # G-E：只对「已安装记忆契约」的项目硬拦，未接入的旧项目保持原有 warn 行为；
+        # 无法确认是否安装时按评估异常处理，由该闸门模式决定是否阻断。
+        ge_installed = _memory_rule_installed(project_path) \
+            if tool in GATE_E_TOOLS else False
+        if ge_installed is None:
+            raise RuntimeError("无法确认记忆契约是否已安装")
+        if ge_installed and not _fact_ok(project_path, "memory_recovered_at"):
             hits.append(_hit(
                 "G-E", "记忆契约已安装，但本次会话尚未 recover；先调用 "
                        "coderef_operation_memory(action=recover) 再继续"))
@@ -187,10 +239,8 @@ def evaluate(tool: str, project_path: str, args: Optional[dict] = None) -> dict:
             else:
                 result["mode"] = "warn"
         return result
-    except Exception as e:  # noqa: BLE001 —— 闸门自身故障不拦调用
-        logger.debug(f"[preconditions] 闸门评估失败（放行）: {e}")
-        return {"mode": "warn", "hits": [], "blocked": False,
-                "blocking": None, "checked": False}
+    except Exception as e:  # noqa: BLE001 —— 按闸门配置 fail-closed / 告警放行
+        return evaluation_error(tool, project_path, e)
 
 
 def blocked_result(tool: str, hit: dict) -> dict:
@@ -212,6 +262,7 @@ def blocked_result(tool: str, hit: dict) -> dict:
         "tool": tool,
         "gate": hit.get("id", ""),
         "reason": reason,
+        "gate_error": hit.get("gate_error", ""),
         "owner_actions": {"consumer": actions},
         "envelope": env,
     }

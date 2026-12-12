@@ -154,12 +154,73 @@ class ExecuteTest(unittest.TestCase):
             with mock.patch("core.preconditions.evaluate",
                             return_value={"hits": [], "blocked": False}):
                 res = dispatcher.execute(card, runner, project, task_id="tfail")
-            # fail:continue 不改变 trace 状态，但 report 必须诚实标注失败步骤
-            self.assertEqual(res["status"], "completed")
+            # fail:continue 允许执行后续步骤，但整链只能是 partial_failed；
+            # report 必须诚实标注失败步骤且不可用于决策。
+            self.assertEqual(res["status"], "partial_failed")
             rep = dispatcher.report(project, "tfail")
             self.assertFalse(rep["envelope"]["usable_for_decisions"])
             self.assertIn("失败步骤", rep["envelope"]["verdict"])
             self.assertIn("bad_step", rep["envelope"]["verdict"])
+
+    def test_completed_with_errors_is_partial_failed_not_completed(self):
+        with tempfile.TemporaryDirectory() as project:
+            card = {"plan_id": "p", "intent": "probe",
+                    "steps": [{"id": "partial", "tool": "coderef_audit",
+                               "fail": "continue"}]}
+            raw = json.dumps({
+                "status": "completed",
+                "errors": ["dimension x failed", "dimension y timeout"],
+                "summary": {"findings": 1},
+            }, ensure_ascii=False)
+            with mock.patch("core.preconditions.evaluate",
+                            return_value={"hits": [], "blocked": False}):
+                res = dispatcher.execute(
+                    card, lambda t, a: raw, project, task_id="tpartial")
+
+            self.assertEqual(res["status"], "partial_failed")
+            st = dispatcher.status(project, "tpartial")
+            self.assertEqual(st["status"], "partial_failed")
+            self.assertEqual(st["steps"][0]["status"], "failed")
+            self.assertEqual(st["steps"][0]["errors"],
+                             ["dimension x failed", "dimension y timeout"])
+            rep = dispatcher.report(project, "tpartial")
+            self.assertEqual(rep["status"], "partial_failed")
+            self.assertFalse(rep["envelope"]["usable_for_decisions"])
+            self.assertEqual(rep["step_index"][0]["summary"]["errors"],
+                             ["dimension x failed", "dimension y timeout"])
+            self.assertIn("部分失败", rep["envelope"]["verdict"])
+
+    def test_critical_step_failure_stops_chain_and_preserves_error(self):
+        with tempfile.TemporaryDirectory() as project:
+            card = {"plan_id": "p", "intent": "probe",
+                    "steps": [
+                        {"id": "critical", "tool": "coderef_audit"},
+                        {"id": "never", "tool": "coderef_report"},
+                    ]}
+            calls = []
+
+            def runner(tool, args):
+                calls.append(tool)
+                return json.dumps({"status": "error",
+                                   "error": "关键阶段失败：图谱不可用"},
+                                  ensure_ascii=False)
+
+            with mock.patch("core.preconditions.evaluate",
+                            return_value={"hits": [], "blocked": False}):
+                res = dispatcher.execute(card, runner, project, task_id="tstop")
+            self.assertEqual(res["status"], "failed")
+            self.assertEqual(calls, ["coderef_audit"])
+            st = dispatcher.status(project, "tstop")
+            self.assertEqual(st["status"], "failed")
+            self.assertEqual(st["steps"][0]["error"], "关键阶段失败：图谱不可用")
+            rep = dispatcher.report(project, "tstop")
+            self.assertEqual(rep["status"], "failed")
+            self.assertFalse(rep["envelope"]["usable_for_decisions"])
+            self.assertIn("critical", rep["envelope"]["verdict"])
+
+    def test_completed_without_errors_is_not_failed(self):
+        summary = dispatcher._summarize(_ok("coderef_version"))
+        self.assertFalse(dispatcher._failed(summary))
 
     def test_paused_chain_verdict_is_chain_level(self):
         with tempfile.TemporaryDirectory() as project:

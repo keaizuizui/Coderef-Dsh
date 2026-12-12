@@ -97,18 +97,27 @@ check('放行必须返回 undefined，不能返回空串（否则被当成「拒
 
 // ── 没配角色体系时 ──
 
-check('没配角色体系时，这道闸不生效（否则连人也会被拒，工具没法用）', () => {
-  // 默认配置（cordis.patch.yml 没有 roles）下「谁是人都判不出来」。
-  // 若这时按 fail-closed 处理，人和 AI 一起被拒 —— 治理工具就等于废了。
-  // 代价是默认下 AI 仍能自签，这一点必须诚实写在提示里，不能让人误以为闸生效了。
-  const guard = createGovConfirmGuard({ mappedRoleFor: () => null, hasRoleSystem: () => false })
+check('显式 allowUnmapped=true 的自动模式可推进，但不冒充人审', () => {
+  const guard = createGovConfirmGuard({
+    mappedRoleFor: () => null, hasRoleSystem: () => false, allowUnmapped: true,
+  })
   assert.equal(guard(call({ action: 'transition', to_state: 'Confirmed' })), undefined)
   assert.equal(guard(call({ action: 'reject', reason: 'x' })), undefined)
 })
 
-check('hasRoleSystem 没传时按「没配」处理，不误拦', () => {
+for (const mode of ['review', 'strict']) {
+  check(`${mode}: 无法证明当前动作来自可信人时拒绝，而不是放行`, () => {
+    const guard = createGovConfirmGuard({
+      mappedRoleFor: () => null, hasRoleSystem: () => false, mode,
+    })
+    assert.match(guard(call({ action: 'transition', to_state: 'Confirmed' })), /可信人|宿主|角色/)
+    assert.match(guard(call({ action: 'reject', reason: 'x' })), /可信人|宿主|角色/)
+  })
+}
+
+check('hasRoleSystem 没传时 review 默认 fail-closed', () => {
   const guard = createGovConfirmGuard({ mappedRoleFor: asAgent })
-  assert.equal(guard(call({ action: 'transition', to_state: 'Confirmed' })), undefined)
+  assert.ok(guard(call({ action: 'transition', to_state: 'Confirmed' })))
 })
 
 // ── 拒绝话术 ──

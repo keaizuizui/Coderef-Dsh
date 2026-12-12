@@ -112,11 +112,16 @@ export function assertDocsRead(result) {
     if (typeof result.content !== 'string' || result.content.length === 0) {
       return { ok: false, reason: `文档 ${result.doc} 正文为空——不能当成"文档已就绪"（静默空）` }
     }
-    // chars 是内核报的全文长度；content 可能已按 max_chars 截断，不能用它的长度冒充全文。
+    // chars 是本次已读文本长度；只有 chars_is_total=true 才能称为全文。
+    // 旧内核没有该字段时保持“全文长度”的兼容表述，新内核字节预算未读全时
+    // 必须明确是前段，不能把 13 个已读字符说成整份文档只有 13 个字符。
     const chars = Number.isInteger(result.chars) ? result.chars : result.content.length
+    const partial = result.chars_is_total === false
+    const lengthLabel = partial ? `已读前段 ${chars} 字符` : `全文 ${chars} 字符`
+    const legacyWording = result.chars_is_total === undefined ? `${chars} 字符` : lengthLabel
     return {
       ok: true,
-      summary: `读到 ${result.doc}：${chars} 字符${result.truncated ? '（已截断）' : ''}`,
+      summary: `读到 ${result.doc}：${legacyWording}${result.truncated ? '（已截断）' : ''}`,
     }
   }
 

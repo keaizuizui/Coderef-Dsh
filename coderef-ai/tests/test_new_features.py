@@ -417,6 +417,141 @@ class DocsReadTest(unittest.TestCase):
             r = Pipe().docs_read(td, doc="NOPE.md")
             self.assertEqual(r["status"], "not_found")
 
+    def test_large_doc_stat_and_bounded_read_before_full_decode(self):
+        from core import pr_whitelist
+        from core.pipeline_runner import Pipe
+
+        with tempfile.TemporaryDirectory() as td:
+            wiki = self._make_wiki(td)
+            target = os.path.join(wiki, "README.md")
+            with open(target, "w", encoding="utf-8") as f:
+                f.write("前" * 20000)
+
+            real_open = open
+            read_sizes = []
+
+            def tracking_open(file, mode="r", *args, **kwargs):
+                handle = real_open(file, mode, *args, **kwargs)
+                if os.fspath(file) == target and "r" in mode:
+                    original_read = handle.read
+
+                    def limited_read(size=-1):
+                        read_sizes.append(size)
+                        return original_read(size)
+
+                    handle.read = limited_read
+                return handle
+
+            with mock.patch.object(pr_whitelist, "open", tracking_open,
+                                   create=True):
+                r = Pipe().docs_read(td, doc="README.md", max_chars=10)
+
+            self.assertEqual(r["status"], "ok")
+            self.assertTrue(r["truncated"])
+            self.assertEqual(r["content"], "前" * 10)
+            self.assertGreater(r["file_size"], 10)
+            self.assertTrue(read_sizes and all(0 <= n <= 40 for n in read_sizes),
+                            f"不得先 read() 全量正文: {read_sizes}")
+
+    def test_chars_is_read_text_length_and_returned_chars_is_content_length(self):
+        from core.pipeline_runner import Pipe
+
+        with tempfile.TemporaryDirectory() as td:
+            wiki = self._make_wiki(td)
+            with open(os.path.join(wiki, "README.md"), "w", encoding="utf-8") as f:
+                f.write("abcdef")
+
+            r = Pipe().docs_read(td, doc="README.md", max_chars=2)
+            self.assertEqual(r["content"], "ab")
+            self.assertEqual(r["chars"], 6, "旧语义：截断前已读文本长度")
+            self.assertEqual(r["returned_chars"], 2)
+            self.assertTrue(r["truncated"])
+            self.assertTrue(r["chars_is_total"], "6 字节全文已读完，chars=6 是全文长度")
+            self.assertEqual(r["source_bytes_total"], 6)
+            self.assertEqual(r["source_bytes_read"], 6)
+
+    def test_byte_limited_read_does_not_claim_chars_is_whole_document_total(self):
+        from core.pipeline_runner import Pipe
+
+        with tempfile.TemporaryDirectory() as td:
+            wiki = self._make_wiki(td)
+            with open(os.path.join(wiki, "README.md"), "w", encoding="utf-8") as f:
+                f.write("前" * 20000)
+
+            r = Pipe().docs_read(td, doc="README.md", max_chars=10)
+            self.assertEqual(r["content"], "前" * 10)
+            self.assertEqual(r["returned_chars"], 10)
+            self.assertEqual(r["chars"], r["source_chars_read"])
+            self.assertGreater(r["chars"], r["returned_chars"])
+            self.assertFalse(r["chars_is_total"])
+            self.assertEqual(r["source_bytes_total"], 60000)
+            self.assertLess(r["source_bytes_read"], r["source_bytes_total"])
+            self.assertEqual(r["source_bytes_read"], r["bytes_read"])
+            self.assertTrue(r["truncated"])
+
+    def test_listing_caps_files_and_directories_with_explicit_truncation(self):
+        from core.pipeline_runner import Pipe
+
+        with tempfile.TemporaryDirectory() as td:
+            wiki = os.path.join(td, "docs", "wiki")
+            os.makedirs(os.path.join(wiki, "MODULES"))
+            for i in range(5):
+                with open(os.path.join(wiki, f"doc{i}.md"), "w",
+                          encoding="utf-8") as f:
+                    f.write(str(i))
+            for i in range(4):
+                sub = os.path.join(wiki, f"d{i}")
+                os.makedirs(sub)
+                with open(os.path.join(sub, "index.md"), "w",
+                          encoding="utf-8") as f:
+                    f.write(str(i))
+
+            r = Pipe().docs_read(td, max_files=3, max_dirs=2)
+            self.assertEqual(r["status"], "ok")
+            self.assertEqual(len(r["documents"]), 3)
+            self.assertTrue(r["enumeration_truncated"])
+            self.assertGreaterEqual(r["omitted_files"], 1)
+            self.assertGreaterEqual(r["dirs_visited"], 2)
+            self.assertEqual(r["limits"]["max_files"], 3)
+            self.assertEqual(r["limits"]["max_dirs"], 2)
+
+    def test_listing_file_cap_counts_non_markdown_entries(self):
+        from core.pipeline_runner import Pipe
+
+        with tempfile.TemporaryDirectory() as td:
+            wiki = os.path.join(td, "docs", "wiki")
+            os.makedirs(wiki)
+            for i in range(20):
+                with open(os.path.join(wiki, f"asset{i}.txt"), "w",
+                          encoding="utf-8") as f:
+                    f.write("x")
+            with open(os.path.join(wiki, "README.md"), "w",
+                      encoding="utf-8") as f:
+                f.write("readme")
+
+            r = Pipe().docs_read(td, max_files=3, max_dirs=10)
+            self.assertEqual(r["status"], "ok")
+            self.assertTrue(r["enumeration_truncated"])
+            self.assertGreaterEqual(r["files_seen"], 3)
+
+    def test_output_dir_reports_explicit_trust_boundary(self):
+        from core.pipeline_runner import Pipe
+
+        with tempfile.TemporaryDirectory() as td:
+            project = os.path.join(td, "project")
+            external = os.path.join(td, "external_wiki")
+            os.makedirs(project)
+            os.makedirs(external)
+            with open(os.path.join(external, "API.md"), "w",
+                      encoding="utf-8") as f:
+                f.write("external")
+
+            r = Pipe().docs_read(project, doc="API.md", output_dir=external)
+            self.assertEqual(r["status"], "ok")
+            self.assertEqual(r["trust_boundary"], "explicit_output_dir")
+            self.assertFalse(r["within_project_root"])
+            self.assertIn("任意绝对目录", r["trust_note"])
+
 
 class _FakeAnalysis:
     """最小可用的 analysis 替身：只带 files 属性，供 audit mock 使用。"""

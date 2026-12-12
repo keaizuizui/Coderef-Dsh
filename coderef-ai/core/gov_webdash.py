@@ -21,7 +21,7 @@ import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlparse
 
 from loguru import logger
 
@@ -30,6 +30,9 @@ from core.healthcycle import HealthCycle
 
 # 已启动的看板服务句柄注册表（key=project_path；句柄不参与 JSON 序列化）
 _SERVERS: Dict[str, Dict[str, Any]] = {}
+
+_MAX_BODY = 64 * 1024
+_LOOPBACK_HOSTS = ("127.0.0.1", "::1", "localhost")
 
 # 每个状态的合法流转目标（对齐 governance_store 状态机，供前端渲染流转按钮）
 ALLOWED_NEXT: Dict[str, List[str]] = {
@@ -359,29 +362,104 @@ def _make_handler(project_path: str):
                 self._json({"ok": False, "error": str(e)}, 500)
 
         def _host_allowed(self) -> bool:
-            h = (self.client_address[0] or "").lower()
-            return h in ("127.0.0.1", "::1", "localhost")
+            """同时校验回环来源与 Host，阻断 DNS rebinding / 恶意域名。"""
+            remote = (self.client_address[0] or "").lower()
+            if remote not in _LOOPBACK_HOSTS:
+                return False
+            raw_host = (self.headers.get("Host") or "").strip().lower()
+            if not raw_host:
+                # HTTP/1.0 允许无 Host；HTTP/1.1 必须提供有效 Host。
+                return getattr(self, "request_version", "HTTP/1.0") < "HTTP/1.1"
+            try:
+                if raw_host.startswith("["):
+                    hostname = raw_host[1:].split("]", 1)[0]
+                    port_text = raw_host.split("]", 1)[1]
+                    if port_text and not port_text.startswith(":"):
+                        return False
+                    port = int(port_text[1:]) if port_text else 80
+                else:
+                    if raw_host.count(":") > 1 or "@" in raw_host:
+                        return False
+                    hostname, sep, port_text = raw_host.partition(":")
+                    port = int(port_text) if sep and port_text else 80
+                actual_port = self.server.server_address[1]
+                return (hostname in _LOOPBACK_HOSTS and 0 < port <= 65535
+                        and port == actual_port)
+            except (ValueError, IndexError):
+                return False
 
-        def _read_body(self) -> Dict[str, Any]:
+        def _same_origin(self) -> bool:
+            origin = (self.headers.get("Origin") or "").strip()
+            if not origin:
+                # curl / 同源 GET 之外的非浏览器客户端没有 Origin，保持可用；
+                # Sec-Fetch-Site 若存在仍须通过下方检查。
+                return True
+            try:
+                parsed = urlparse(origin)
+                return (parsed.scheme == "http"
+                        and (parsed.hostname or "").lower() in _LOOPBACK_HOSTS
+                        and parsed.port == self.server.server_address[1]
+                        and not parsed.username and not parsed.password)
+            except ValueError:
+                return False
+
+        def _write_guard(self):
+            if not self._same_origin():
+                return 403, "跨源请求被拒绝"
+            site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if site in ("cross-site", "same-site"):
+                return 403, "跨站请求被拒绝"
+            ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0]
+            if ctype.strip().lower() != "application/json":
+                return 415, "Content-Type 必须为 application/json"
+            return None
+
+        def _read_body(self):
             try:
                 ln = int(self.headers.get("Content-Length") or "0")
-            except Exception:  # noqa: BLE001
-                ln = 0
+            except (TypeError, ValueError):
+                return None, "Content-Length 非法"
+            if ln < 0:
+                return None, "Content-Length 非法"
+            if ln > _MAX_BODY:
+                # 不读取并丢弃超大 body，直接关闭连接，避免残留字节污染 keep-alive。
+                self.close_connection = True
+                return None, f"请求体超过 {_MAX_BODY} 字节上限"
             raw = self.rfile.read(ln) if ln else b"{}"
             try:
-                return json.loads(raw.decode("utf-8") or "{}")
-            except Exception:  # noqa: BLE001
-                return {}
+                data = json.loads(raw.decode("utf-8") or "{}")
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                return None, "请求体不是合法 JSON"
+            if not isinstance(data, dict):
+                return None, "请求体必须是 JSON 对象"
+            return data, None
 
         def _route(self, name):
             path = (self.path or "").split("?")[0].rstrip("/") or "/"
             qs = parse_qs((self.path or "").split("?", 1)[1]
                           if "?" in (self.path or "") else "")
-            # 所有 API 端点（读+写）仅允许本机访问，防止治理数据暴露到局域网
-            if path.startswith("/api/") and not self._host_allowed():
-                return self._json({"ok": False,
-                                   "message": "治理看板接口仅允许本机访问(127.0.0.1)"},
+            # 所有页面与 API 都校验 Host：仅回环来源还不够，还需阻断恶意域名
+            # DNS rebinding 到 127.0.0.1 后读取/写入治理数据。
+            if not self._host_allowed():
+                return self._json({"ok": False, "error": "非法 Host 或非回环来源",
+                                   "message": "治理看板仅允许通过 127.0.0.1/localhost 访问"},
                                   403)
+            if name == "POST" and path == "/api/transition":
+                denied = self._write_guard()
+                if denied:
+                    code, reason = denied
+                    return self._json({"ok": False, "error": reason,
+                                       "message": reason}, code)
+                body, error = self._read_body()
+                if error:
+                    code = 413 if "超过" in error else 400
+                    return self._json({"ok": False, "error": error,
+                                       "message": error}, code)
+                result = _transition(project_path, body)
+                # 仅成功写入后失效；失败流转不改变数据，避免无谓重建。
+                if result.get("ok"):
+                    payload_cache.pop("api", None)
+                return self._json(result)
             if "api" not in payload_cache:
                 payload_cache["api"] = _build_payload(project_path)
             api = payload_cache["api"]
@@ -405,12 +483,6 @@ def _make_handler(project_path: str):
             if name == "GET" and path.startswith("/api/issue/"):
                 iid = path[len("/api/issue/"):]
                 return self._json(_issue_detail(project_path, iid))
-            if name == "POST" and path == "/api/transition":
-                if not self._host_allowed():
-                    return self._json({"ok": False,
-                                       "message": "流转回写仅允许本机(127.0.0.1)"}, 403)
-                body = self._read_body()
-                return self._json(_transition(project_path, body))
             if name == "GET" and path in ("/", "/board", "/index.html", "/board.html"):
                 # U-47：根路径直回看板 HTML（页面与 /api/transition 等接口同源）。
                 # 每次 GET 动态生成（不缓存），保证 transition 流转后刷新即见新数据；

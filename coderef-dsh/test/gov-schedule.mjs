@@ -18,6 +18,7 @@ import {
   createGovScheduleToolDefinition,
   govScheduleToolSpec,
   resolveCallerRole,
+  resolveScheduleCallerRole,
   shapeSchedule,
 } from '../src/tools/declarations/gov-schedule.js'
 
@@ -154,6 +155,25 @@ await check('未映射会话 fail closed，不靠 exec.agent.role 自述放行',
   const outcome = await call({}, exec)
   assert.equal(outcome.isError, true)
   assert.equal(calls.length, 0)
+})
+await check('宿主认证的 human 身份可用于 schedule，模型参数不能覆盖', async () => {
+  const { call, calls } = tool(SCHEDULE_OK, {
+    spec: { getHumanIdentity: exec => exec?.host?.auth?.actor },
+  })
+  const outcome = await call({ actor: 'MODEL-FORGED', confirmedBy: 'MODEL-FORGED' }, {
+    ...AI_EXEC,
+    host: { auth: { actor: 'human-1' } },
+  })
+  assert.equal(outcome.isError, false, outcome.content?.[0]?.text)
+  assert.equal(calls.length, 1)
+})
+await check('短期 stage 派生角色不进入 schedule 专用解析', () => {
+  const effective = { [AI_EXEC.agent.session.id]: 'human' }
+  assert.equal(resolveCallerRole(AI_EXEC, { roles: effective }), 'human')
+  assert.equal(resolveScheduleCallerRole(AI_EXEC, {
+    roles: ROLES,
+    getHumanIdentity: () => undefined,
+  }), 'main_ai')
 })
 await check('人会话调用 → 通过，内核收到映射后的参数', async () => {
   const { call, calls } = tool(SCHEDULE_OK)

@@ -244,8 +244,26 @@ def _summarize(raw: str) -> dict:
 
 def _failed(summary: dict) -> bool:
     status = str(summary.get("status") or "").lower()
-    return status in ("error", "blocked", "failed", "partial_failed") \
-        or (bool(summary.get("error")) and status not in ("ok", "completed", "text"))
+    if status in ("error", "blocked", "failed", "partial_failed"):
+        return True
+    # 工具可能用 status=completed 表示“流程跑完”，但非空 errors 表明结果不完整；
+    # 这种返回不能作为完全成功的链步骤。
+    if status in ("ok", "completed") and bool(summary.get("errors")):
+        return True
+    return bool(summary.get("error")) and status not in ("ok", "completed", "text")
+
+
+def _record_step_failure(entry: dict, summary: dict) -> None:
+    """保留工具错误摘要，兼容 status/report 的既有 error 字段。"""
+    errors = summary.get("errors")
+    if errors:
+        entry["errors"] = errors
+    message = summary.get("error")
+    if not message and errors:
+        first = errors[0] if isinstance(errors, (list, tuple)) and errors else errors
+        message = first
+    if message:
+        entry["error"] = str(message)[:1000]
 
 
 def _gate_remediation(hits: List[dict], runner: Callable, project_path: str,
@@ -377,6 +395,8 @@ def execute(plan_card: dict, runner: Callable, project_path: str,
                 trace["raw_chars_total"] += len(raw)
                 entry["status"] = "failed" if _failed(summary) else "completed"
                 entry["summary"] = summary
+                if entry["status"] == "failed":
+                    _record_step_failure(entry, summary)
             except Exception as e:  # noqa: BLE001 —— 检查失败按失败策略处理
                 entry["status"] = "failed"
                 entry["error"] = str(e)
@@ -417,6 +437,8 @@ def execute(plan_card: dict, runner: Callable, project_path: str,
             trace["raw_chars_total"] += len(raw or "")
             entry["status"] = "failed" if _failed(summary) else "completed"
             entry["summary"] = summary
+            if entry["status"] == "failed":
+                _record_step_failure(entry, summary)
         except Exception as e:  # noqa: BLE001 —— 单步异常按失败策略处理
             entry["status"] = "failed"
             entry["error"] = str(e)
@@ -429,7 +451,11 @@ def execute(plan_card: dict, runner: Callable, project_path: str,
             break
 
     if trace["status"] == "running":
-        trace["status"] = "completed"
+        # fail:continue 的失败步骤不会中断循环，但整链不得标记为完全成功。
+        if any(s.get("status") == "failed" for s in trace["steps"]):
+            trace["status"] = "partial_failed"
+        else:
+            trace["status"] = "completed"
     trace["current_step"] = ""
     trace["finished_at"] = _now()
     _write_trace(project_path, task_id, trace)
@@ -465,6 +491,7 @@ def status(project_path: str, task_id: str) -> dict:
             {"id": s.get("id"), "tool": s.get("tool"),
              "status": s.get("status"), "elapsed": s.get("elapsed"),
              "error": s.get("error", ""),
+             "errors": s.get("errors", []),
              "summary_status": (s.get("summary") or {}).get("status", "")}
             for s in trace.get("steps") or []],
         "gates": trace.get("gates") or [],
@@ -529,8 +556,9 @@ def report(project_path: str, task_id: str) -> dict:
                      f"{len(trace.get('steps') or [])} 步",
         "paused": "调度暂停：存在需要用户决策的步骤，链未继续",
         "failed": "调度失败：链在中途停止，请按步骤索引排查",
+        "partial_failed": "调度部分失败：后续步骤已按 fail:continue 执行，但存在失败步骤，结果不完整",
     }.get(status_text, f"调度状态：{status_text}")
-    # 只有整条链 completed 时才用步骤结论；paused/failed 一律取链级结论。
+    # 只有整条链 completed 时才用步骤结论；其余状态一律取链级结论。
     verdict = step_verdict if status_text == "completed" and step_verdict else chain_verdict
     if failed_steps:
         verdict += f"（失败步骤: {', '.join(str(s) for s in failed_steps)}）"

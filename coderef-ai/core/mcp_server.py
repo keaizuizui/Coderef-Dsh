@@ -447,11 +447,17 @@ def _merge_session_context(raw: str, ctx: dict) -> str:
 def _audit_gate(gate: dict, checked: bool) -> dict:
     """闸门判定：hit（命中）/pass（检查且放行）/miss（未检查）。"""
     hits = [h.get("id") for h in (gate.get("hits") or []) if h.get("id")]
+    error = str(gate.get("gate_error") or "")
     if hits:
-        return {"result": "hit", "hits": hits,
-                "mode": gate.get("mode", "warn")}
-    return {"result": "pass" if checked else "miss", "hits": [],
-            "mode": gate.get("mode", "")}
+        entry = {"result": "hit", "hits": hits,
+                 "mode": gate.get("mode", "warn")}
+    else:
+        entry = {"result": "pass" if checked else "miss", "hits": [],
+                 "mode": gate.get("mode", "")}
+    if error:
+        # 评估异常不能伪装成 pass；保留截断后的原始异常供审计排查。
+        entry["error"] = error[:500]
+    return entry
 
 
 def _audit_freshness(raw: str) -> dict:
@@ -813,7 +819,7 @@ class Server:
                 if rc.get("cancelled"):
                     raise _TaskCancelled()
                 rc["progress"] = {"stage": stage, "done": done, "total": total, "detail": detail}
-            rc["result"] = self._run(n, a, progress_cb=prog)
+            rc["result"] = self._run(n, a, progress_cb=prog, _background=True)
         except _TaskCancelled:
             rc["cancelled_at"] = time.time()   # 用户取消，非错误
         except Exception as e: rc["error"] = str(e); rc["tb"] = traceback.format_exc()
@@ -985,7 +991,7 @@ class Server:
     def _validate_project_path(self, tool: str, p: str):
         return _validate_project_path(tool, p)
 
-    def _run(self, n, a, progress_cb=None) -> str:
+    def _run(self, n, a, progress_cb=None, *, _background: bool = False) -> str:
         from core.diag_trace import trace as _trace
         _trace("run enter", f"tool={n}")
         """工具执行入口：precondition 闸门 → 执行 → 按需附加会话上下文。
@@ -1034,24 +1040,59 @@ class Server:
                 from core.preconditions import blocked_result, evaluate
                 gate = evaluate(n, p, a)
                 _trace("run preconditions evaluate done")
-                if gate.get("blocked"):
-                    blocked = blocked_result(n, gate.get("blocking") or {})
-                    if setup_info:
-                        blocked["setup"] = setup_info
-                    if audit is not None:
-                        audit.record(p, {
-                            "tool": n,
-                            "gate": _audit_gate(
-                                gate, checked=bool(gate.get("checked"))),
-                            "blocked": {
-                                "gate": (gate.get("blocking") or {}).get("id", ""),
-                                "reason": (gate.get("blocking") or {}).get("reason", "")},
-                            "scope": _audit_scope(p),
-                        })
-                    return json.dumps(blocked, ensure_ascii=False)
-            except Exception as e:  # noqa: BLE001 —— 闸门故障不拦调用
-                logger.debug(f"[preconditions] 闸门检查失败（放行）: {e}")
-                gate = {}
+            except Exception as e:  # noqa: BLE001 —— 与 evaluate 内部异常同契约
+                try:
+                    from core.preconditions import evaluation_error
+                    gate = evaluation_error(n, p, e)
+                except Exception as handler_error:  # noqa: BLE001
+                    # 连“判断是否强制”的异常处理器都不可用时，无法可信地区分
+                    # warn/block；安全默认是阻断适用调用，绝不静默 fail-open。
+                    message = f"{e}; gate error handler: {handler_error}"
+                    logger.error(f"[preconditions] 闸门异常处理器不可用: {message}")
+                    gate = {
+                        "mode": "block", "hits": [], "blocked": True,
+                        "blocking": {
+                            "id": "G-ERROR",
+                            "reason": f"前置闸门及其异常处理器均失败: {message}",
+                            "owner_actions": ["查看 CodeRef 日志并修复闸门依赖后重试"],
+                            "gate_error": message,
+                        },
+                        "checked": False, "gate_error": message,
+                    }
+            if gate.get("blocked"):
+                hit = gate.get("blocking") or {}
+                try:
+                    from core.preconditions import blocked_result
+                    blocked = blocked_result(n, hit)
+                except Exception as formatter_error:  # noqa: BLE001
+                    message = str(gate.get("gate_error") or formatter_error)
+                    logger.error(f"[preconditions] blocked 结果构造失败: {formatter_error}")
+                    reason = hit.get("reason") or f"前置闸门评估失败: {message}"
+                    blocked = {
+                        "status": "blocked", "tool": n,
+                        "gate": hit.get("id", "G-ERROR"),
+                        "reason": reason, "gate_error": message,
+                        "owner_actions": {"consumer": hit.get("owner_actions") or []},
+                        "envelope": {
+                            "status": "blocked", "usable_for_decisions": False,
+                            "blocked_by": [{"id": "G-ERROR", "owner": "consumer",
+                                            "human": reason}],
+                            "cannot_conclude": ["本次调用的任何结论（工具未执行）"],
+                        },
+                    }
+                if setup_info:
+                    blocked["setup"] = setup_info
+                if audit is not None:
+                    audit.record(p, {
+                        "tool": n,
+                        "gate": _audit_gate(
+                            gate, checked=bool(gate.get("checked"))),
+                        "blocked": {
+                            "gate": (gate.get("blocking") or {}).get("id", ""),
+                            "reason": (gate.get("blocking") or {}).get("reason", "")},
+                        "scope": _audit_scope(p),
+                    })
+                return json.dumps(blocked, ensure_ascii=False)
 
         _trace("run dispatch enter", f"tool={n}  ← 派发前最后一步")
         raw = self._run_inner(n, a, progress_cb)
@@ -1062,6 +1103,16 @@ class Server:
         entry = {"tool": n,
                  "gate": _audit_gate(gate, checked=bool(gate.get("checked"))),
                  "scope": _audit_scope(p)}
+        if _background:
+            # Background tasks are not a foreground conversational turn. Keep
+            # precondition checks and the audit trail, but do not consume the
+            # project's one-shot memory/procedure digest or mark recovery for
+            # the caller. Otherwise an automatic graph sync can win the race
+            # against the first real query and leave it without a card.
+            entry["freshness"] = _audit_freshness(raw)
+            if audit is not None:
+                audit.record(p, entry)
+            return raw
         try:
             from core.session_guard import HEAVY_TOOLS as GUARD_TOOLS, guard_if_needed
         except Exception:  # noqa: BLE001

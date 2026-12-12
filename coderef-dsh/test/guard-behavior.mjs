@@ -1,15 +1,13 @@
 /**
- * fail-open 行为测试：五道路径 guard 共用 src/index.js 的 guarded() 包装器。
+ * fail-closed 行为测试：五道路径 guard 共用 src/index.js 的 guarded() 包装器。
  *
- * 现状：guarded() 的注释声明「guard 抛错时 fail open，loudly」，但仓库里之前
- * 没有任何测试真正触发过这条 catch 分支。这里用畸形配置让 guard 内部抛错，
- * 验证两件事：
- *   1) 调用不被阻断（guard 返回 undefined，而不是把异常抛给工具调用）；
+ * 守卫自身异常时不能把“无法判断”变成放行。这里用畸形配置触发异常，验证：
+ *   1) 调用被拒绝并说明策略判定失败，而不是把异常抛给工具宿主；
  *   2) 异常被持久化成 .coderef/audit_log/dsh-guard.jsonl 里的 guard_error 记录。
  *
  * 抛错构造：protectedPatterns 传 [123]（非字符串 glob）。intent-asset guard
  * 把它交给 firstMatch -> globToRegExp，后者在 pattern.replace 处抛 TypeError。
- * guarded() 捕获、记 guard_error、然后返回 undefined。
+ * guarded() 捕获、记 guard_error、然后返回拒绝理由。
  */
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync } from 'node:fs'
@@ -63,27 +61,27 @@ const records = () => readFileSync(guardLog, 'utf8')
   .filter(line => line.trim().length > 0)
   .map(line => JSON.parse(line))
 
-console.log('\n# all five guards share the fail-open wrapper')
+console.log('\n# all five guards share the fail-closed wrapper')
 check('apply registers five guards', () => {
-  // +1：链尾多了一道治理确认人闸
   // confirm=auto（默认）不挂治理人闸：五道路径/业务 guard。
   assert.equal(ctx.guards.length, 5)
 })
-check('all five guards are the same guarded() wrapper (fail-open is structural)', () => {
+check('all five guards are the same guarded() wrapper (fail-closed is structural)', () => {
   for (const [index, guard] of ctx.guards.entries()) {
-    assert.match(guard.toString(), /guard threw, call allowed/, `guard[${index}] 未经过 fail-open 包装器`)
+    assert.match(guard.toString(), /guard threw, call denied/, `guard[${index}] 未经过 fail-closed 包装器`)
   }
 })
 
-console.log('\n# guard throws → fail-open, not a crash')
+console.log('\n# guard throws → denial, not permission or a crash')
 const exec = {
   name: 'write',
   arguments: { file_path: join(root, 'src', 'x.js'), content: 'export const a = 1\n' },
   agent: { session: { id: 'guard-error-session' }, turn: 7 },
 }
-check('a throwing guard lets the call through (returns undefined)', () => {
+check('a throwing guard denies the call with an explicit reason', () => {
   const result = ctx.guards[0](exec)
-  assert.equal(result, undefined, 'fail-open: guard 抛错时不得阻断调用')
+  assert.equal(typeof result, 'string')
+  assert.match(result, /fail-closed|策略判定失败/)
 })
 check('the exception is persisted as kind:guard_error with its reason', () => {
   const errors = records().filter(r => r.kind === 'guard_error')
@@ -93,7 +91,7 @@ check('the exception is persisted as kind:guard_error with its reason', () => {
   assert.equal(errors[0].tool, 'write')
 })
 check('the wrapper warns loudly instead of silently swallowing the throw', () => {
-  assert.ok(ctx.logs.some(l => l.includes('guard threw, call allowed')), ctx.logs.join('\n'))
+  assert.ok(ctx.logs.some(l => l.includes('guard threw, call denied')), ctx.logs.join('\n'))
 })
 
 console.log('\n# a normal refusal stays a guard_denial, not a guard_error')

@@ -6,7 +6,8 @@
  * names what enforced it: a project intent (`L0-…`) or a built-in judgement
  * (`CHANGE-0n`). The model can always tell which one stopped it.
  */
-import { isAbsolute, join, normalize } from 'node:path'
+import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs'
+import { dirname, isAbsolute, join, normalize, parse, resolve } from 'node:path'
 
 import { pathRules } from '../intent/compile.js'
 import { firstMatch, relativeTo, toPosix } from '../intent/glob.js'
@@ -24,9 +25,107 @@ export { parsePatch, removedPaths, shellCommand, touchedPaths } from './patch.js
  * @param {string} root
  * @returns {string}
  */
+function canonicalPath(path) {
+  const absolute = resolve(path)
+  try {
+    return realpathSync(absolute)
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+    // A dangling final symlink is itself a redirection to another path. Read it
+    // before resolving the nearest existing parent; otherwise writing through
+    // `proposals/draft -> ../L0.json` would look like a harmless new draft.
+    try {
+      const stat = lstatSync(absolute)
+      if (stat.isSymbolicLink()) {
+        const target = readlinkSync(absolute)
+        return canonicalPath(isAbsolute(target) ? target : resolve(dirname(absolute), target))
+      }
+    } catch (linkError) {
+      if (linkError?.code !== 'ENOENT') throw linkError
+    }
+    // Resolve the nearest existing ancestor so a symlinked parent directory
+    // cannot hide where a new file will be created.
+    let current = dirname(absolute)
+    const { root: filesystemRoot } = parse(current)
+    while (current !== filesystemRoot && !existsSync(current)) {
+      current = dirname(current)
+    }
+    try {
+      const parent = realpathSync(current)
+      return join(parent, absolute.slice(current.length).replace(/^[\\/]+/, ''))
+    } catch {
+      return absolute
+    }
+  }
+}
+
+function pathForms(candidate, root) {
+  const lexicalRoot = resolve(root)
+  const realRoot = canonicalPath(lexicalRoot)
+  const base = isAbsolute(candidate) ? normalize(candidate) : join(lexicalRoot, candidate)
+  const lexicalAbs = resolve(base)
+  const realAbs = canonicalPath(lexicalAbs)
+  // Both views are relative to their own root. A project-root alias therefore
+  // does not look like an escape, while a link to a different real target does.
+  const rel = relativeTo(toPosix(realAbs), realRoot)
+  const lexicalRel = relativeTo(toPosix(lexicalAbs), lexicalRoot)
+  const absolute = toPosix(realAbs)
+  return { lexicalAbs, rel, lexicalRel, relativeForms: [...new Set([rel, lexicalRel])], forms: [...new Set([rel, lexicalRel, absolute])] }
+}
+
+function sameInodeAsProtectedFile(candidate, root, patterns) {
+  let stat
+  try {
+    stat = statSync(candidate)
+  } catch {
+    return undefined
+  }
+  if (!stat.isFile()) return undefined
+  const intentDir = join(root, 'intent')
+  let entries = []
+  try {
+    entries = readdirSync(intentDir)
+  } catch {
+    return undefined
+  }
+  for (const name of entries) {
+    if (!name.endsWith('.json')) continue
+    const protectedPath = join(intentDir, name)
+    const protectedRel = relativeTo(toPosix(protectedPath), toPosix(resolve(root)))
+    if (!firstMatch(protectedRel, patterns)) continue
+    try {
+      const protectedStat = statSync(protectedPath)
+      if (protectedStat.dev === stat.dev && protectedStat.ino === stat.ino) return protectedRel
+    } catch {
+      // A concurrently removed intent file cannot be compared; normal path
+      // checks and OS permissions still apply.
+    }
+  }
+  return undefined
+}
+
 function resolveForMatch(p, root) {
-  const abs = isAbsolute(p) ? normalize(p) : join(root, p)
-  return relativeTo(toPosix(abs), root)
+  return pathForms(p, root).rel
+}
+
+function matchesPath(candidate, root, patterns, allow = []) {
+  const { lexicalAbs, rel, forms } = pathForms(candidate, root)
+  // realpath() follows symlinks but cannot identify hard links. Compare the
+  // opened file identity against human-owned JSON before allowing a proposal.
+  const inodeHit = sameInodeAsProtectedFile(lexicalAbs, root, patterns)
+  if (inodeHit !== undefined) return { hit: inodeHit, rel: inodeHit }
+  // Authorize the actual destination after resolving symlinks/parent aliases.
+  // Lexical forms still participate in the denial loop below, so an alias to a
+  // formal intent cannot become a proposal merely because its spelling looks
+  // harmless. A root alias is not treated as a path escape.
+  if (allow.length > 0 && firstMatch(rel, allow) !== undefined) {
+    return { allowed: true, rel }
+  }
+  for (const path of forms) {
+    const hit = firstMatch(path, patterns)
+    if (hit !== undefined) return { hit, rel: path }
+  }
+  return { rel }
 }
 
 /**
@@ -44,11 +143,10 @@ export function createIntentGuard({ intentSet, projectRoot, trace }) {
     if (rules.length === 0) return undefined
     const root = projectRoot()
     for (const candidate of raw) {
-      const rel = resolveForMatch(candidate, root)
       for (const rule of rules) {
-        const hit = firstMatch(rel, rule.patterns)
-        if (hit === undefined) continue
-        return deny(trace, exec, rule.intentId, renderDenial(rule, rel, hit))
+        const match = matchesPath(candidate, root, rule.patterns)
+        if (match.hit === undefined) continue
+        return deny(trace, exec, rule.intentId, renderDenial(rule, match.rel, match.hit))
       }
     }
     return undefined
@@ -90,15 +188,14 @@ export function createIntentAssetGuard({ patterns, allow = [], projectRoot, trac
     const allowList = typeof allow === 'function' ? allow() : allow
     const root = projectRoot()
     for (const candidate of raw) {
-      const rel = resolveForMatch(candidate, root)
+      const match = matchesPath(candidate, root, list, allowList)
       // The proposals channel is the legal way for a model to draft an intent.
       // Allowing it is what turns a refusal into an instruction.
-      if (allowList.length > 0 && firstMatch(rel, allowList) !== undefined) continue
-      const hit = firstMatch(rel, list)
-      if (hit === undefined) continue
+      if (match.allowed) continue
+      if (match.hit === undefined) continue
       return deny(trace, exec, 'INTENT-ASSET', [
-        `coderef-dsh 守卫拒绝：意图资产只由人维护（命中 ${hit}）`,
-        `  目标：${rel}`,
+        `coderef-dsh 守卫拒绝：意图资产只由人维护（命中 ${match.hit}）`,
+        `  目标：${match.rel}`,
         '  原因：意图是人的确认结果，不是模型的产物。模型能提出草案，不能决定。',
         '  出路：把草案写到 intent/.proposals/<id>.json，由人确认后移入 intent/。',
       ])

@@ -46,7 +46,12 @@ const twoIssues = [
   { id: 'G-002', title: '有个文件特别大', severity: 'high', status: 'Detected' },
 ]
 
-const tool = (backend, root = '/p') => buildGovConfirmTool({ backend, projectRoot: () => root })
+const HOST_EXEC = { host: { auth: { actor: '张三' } } }
+const tool = (backend, root = '/p') => buildGovConfirmTool({
+  backend,
+  projectRoot: () => root,
+  getHumanIdentity: exec => exec?.host?.auth?.actor,
+})
 
 // ── 治理签字：看 ──
 
@@ -88,10 +93,10 @@ await check('没有待确认但库里有历史 → 如实说「没有待确认�
 
 // ── 治理签字：签 ──
 
-await check('不填 confirmedBy 一律拒（AI 不能代签）', async () => {
+await check('没有宿主认证身份一律拒（AI 不能用 confirmedBy 代签）', async () => {
   const b = fakeBackend({ issues: twoIssues })
-  const r = await tool(b).execute({ mode: 'sign', issue_id: 'G-001' })
-  assert.match(r.report, /缺少确认人/)
+  const r = await tool(b).execute({ mode: 'sign', issue_id: 'G-001', confirmedBy: 'AI 自报张三' })
+  assert.match(r.report, /宿主确认|认证身份/)
   assert.equal(b.calls.filter(c => c.name === 'coderef_gov_transition').length, 0)
 })
 
@@ -103,13 +108,13 @@ await check('不填 issue_id 时问「要签哪一条」', async () => {
 
 await check('id 不在待确认清单里 → 拒（防止签到一个看不见的项上）', async () => {
   const b = fakeBackend({ issues: twoIssues })
-  const r = await tool(b).execute({ mode: 'sign', issue_id: 'G-999', confirmedBy: '张三' })
+  const r = await tool(b).execute({ mode: 'sign', issue_id: 'G-999', confirmedBy: '张三' }, HOST_EXEC)
   assert.match(r.report, /没有 G-999/)
 })
 
 await check('填对名字和 id 才真的签，并把名字写进 actor', async () => {
   const b = fakeBackend({ issues: twoIssues })
-  const r = await tool(b).execute({ mode: 'sign', issue_id: 'G-001', confirmedBy: '张三' })
+  const r = await tool(b).execute({ mode: 'sign', issue_id: 'G-001', confirmedBy: '张三' }, HOST_EXEC)
   const moved = b.calls.filter(c => c.name === 'coderef_gov_transition')
   assert.equal(moved.length, 1)
   assert.equal(moved[0].args.to_state, 'Confirmed')
@@ -120,7 +125,7 @@ await check('填对名字和 id 才真的签，并把名字写进 actor', async 
 
 await check('内核拒绝时如实报原因，不说签成了', async () => {
   const b = fakeBackend({ issues: twoIssues, transitionOk: false, transitionMessage: '非法流转' })
-  const r = await tool(b).execute({ mode: 'sign', issue_id: 'G-001', confirmedBy: '张三' })
+  const r = await tool(b).execute({ mode: 'sign', issue_id: 'G-001', confirmedBy: '张三' }, HOST_EXEC)
   assert.match(r.report, /非法流转/)
 })
 

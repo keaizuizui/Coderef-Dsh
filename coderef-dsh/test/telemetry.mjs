@@ -142,9 +142,9 @@ console.log('\n# 埋点 1：guard denial / guard error 落盘')
   })
 }
 
-console.log('\n# 埋点 1：guarded() 异常仍放行但可度量')
+console.log('\n# 埋点 1：guarded() 异常拒绝且可度量')
 {
-  await checkAsync('guard 抛错 → 写 guard_error 且返回 undefined（fail-open 不变）', async () => {
+  await checkAsync('guard 抛错 → 写 guard_error 并返回拒绝理由（fail-closed）', async () => {
     const root = tempDir()
     const guards = []
     const ctx = {
@@ -173,7 +173,7 @@ console.log('\n# 埋点 1：guarded() 异常仍放行但可度量')
       arguments: new Proxy({}, { get() { throw new Error('guard exploded') } }),
       agent: { session: { id: 'session-error' } },
     }
-    assert.equal(guards[0](throwing), undefined, 'fail-open：异常时仍放行')
+    assert.match(guards[0](throwing), /fail-closed|策略判定失败/)
 
     const entries = createDenialLog({ dir: join(root, '.coderef', 'audit_log'), log: silentLog() })
       .read({ kind: 'guard_error' })

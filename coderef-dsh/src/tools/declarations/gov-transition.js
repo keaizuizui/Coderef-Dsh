@@ -56,7 +56,9 @@ export function createGovTransitionToolDefinition({ backend, projectRoot, timeou
  * @param {number} [options.timeoutMs]
  * @returns {any} a factory spec
  */
-export function govTransitionToolSpec({ backend, projectRoot, timeoutMs = 120_000 }) {
+export function govTransitionToolSpec({
+  backend, projectRoot, timeoutMs = 120_000, getHumanIdentity,
+}) {
   return {
     name: 'coderef_gov_transition',
     description: [
@@ -117,8 +119,8 @@ export function govTransitionToolSpec({ backend, projectRoot, timeoutMs = 120_00
     },
     kernelTool: 'coderef_gov_transition',
     timeoutMs,
-    ctx: { backend, projectRoot },
-    buildArgs: (args, ctx) => {
+    ctx: { backend, projectRoot, getHumanIdentity },
+    buildArgs: (args, ctx, exec) => {
       const issueId = typeof args?.issue_id === 'string' ? args.issue_id.trim() : ''
       if (issueId.length === 0) {
         throw new Error('缺少 issue_id：先用 coderef_gov_issues 取工作项 id')
@@ -142,7 +144,19 @@ export function govTransitionToolSpec({ backend, projectRoot, timeoutMs = 120_00
         if (typeof args?.due_date === 'string' && args.due_date.length > 0) mapped.due_date = args.due_date
         if (typeof args?.note === 'string' && args.note.length > 0) mapped.note = args.note
       }
-      if (typeof args?.actor === 'string' && args.actor.length > 0) mapped.actor = args.actor
+      // args.actor is model-controlled and therefore never an identity source.
+      // The host may inject an authenticated actor; otherwise leave the event
+      // actor empty rather than preserving a forged name.
+      let actor = ''
+      try {
+        const candidate = typeof ctx?.getHumanIdentity === 'function'
+          ? ctx.getHumanIdentity(exec)
+          : undefined
+        actor = typeof candidate === 'string' ? candidate.trim() : ''
+      } catch {
+        actor = ''
+      }
+      if (actor.length > 0) mapped.actor = actor
       if (typeof args?.detail === 'string' && args.detail.length > 0) mapped.detail = args.detail
       return mapped
     },

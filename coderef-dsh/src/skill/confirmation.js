@@ -15,7 +15,7 @@
  * The second refusal is the whole point: 跳过 ≠ 确认. A stage whose gate was
  * skipped stays unconfirmed, and the guard keeps refusing the next stage.
  */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -24,6 +24,31 @@ import { readService } from './host.js'
 
 /** Foreground wait for a confirmation question, matching the host's timed ask. */
 const DEFAULT_TIMEOUT_MS = 120_000
+
+/** Human approval is a short-lived credential for one action/stage, not a session role. */
+const DEFAULT_CREDENTIAL_TTL_MS = 30 * 60_000
+
+function normalizeContentHash(value, parts) {
+  if (typeof value === 'string' && value.trim().length > 0) return value.trim()
+  const material = JSON.stringify(parts ?? null)
+  return `sha256:${createHash('sha256').update(material).digest('hex')}`
+}
+
+function normalizeScope(input, question) {
+  const issueId = String(input?.issueId ?? input?.issue_id ?? '').trim()
+  const requestedAction = String(input?.action ?? input?.operation ?? '').trim()
+  const action = requestedAction || (issueId ? 'confirm' : '')
+  const content = input?.content ?? input?.deliverable ?? {
+    summary: input?.summary ?? '',
+    deliverablePaths: Array.isArray(input?.deliverablePaths) ? input.deliverablePaths : [],
+    question,
+  }
+  return {
+    ...(issueId ? { issueId } : {}),
+    ...(action ? { action } : {}),
+    contentHash: normalizeContentHash(input?.contentHash ?? input?.content_hash, content),
+  }
+}
 
 /**
  * The three answers 5.x requires of every gate (硬规则 2). A caller may add
@@ -180,7 +205,9 @@ function humanAnswerSource(answer) {
  *   forget: (sessionId: string) => void,
  * }}
  */
-export function createConfirmationGate({ ctx, logger, trace, roles } = {}) {
+export function createConfirmationGate({
+  ctx, logger, trace, roles, now = () => Date.now(), credentialTtlMs = DEFAULT_CREDENTIAL_TTL_MS,
+} = {}) {
   const log = logger ?? ctx?.logger ?? console
   // Same source of truth as index.js: only an explicit mapping can bind a
   // caller. Without one there is no caller to check and the inject-mode API
@@ -211,6 +238,15 @@ export function createConfirmationGate({ ctx, logger, trace, roles } = {}) {
       states.set(key, map)
     }
     return map
+  }
+
+  // Stage remains the public compatibility key for ordinary gates. Governed
+  // issue credentials add issue/action so G-002 cannot overwrite G-001.
+  function stateKey(stage, scope) {
+    const issueId = String(scope?.issueId ?? scope?.issue_id ?? '').trim()
+    if (issueId.length === 0) return String(stage)
+    const action = String(scope?.action ?? '').trim() || 'confirm'
+    return `${String(stage)}\u0000issue:${issueId}\u0000action:${action}`
   }
 
   /**
@@ -275,6 +311,11 @@ export function createConfirmationGate({ ctx, logger, trace, roles } = {}) {
    * @returns {GateRecord}
    */
   function record(sessionId, stage, entry) {
+    const atMsValue = Number(now())
+    const atMs = Number.isFinite(atMsValue) ? atMsValue : Date.now()
+    const source = typeof entry.answeredBy === 'string' ? entry.answeredBy.trim() : ''
+    const ttlValue = Number(credentialTtlMs)
+    const ttl = Number.isFinite(ttlValue) && ttlValue > 0 ? ttlValue : DEFAULT_CREDENTIAL_TTL_MS
     /** @type {GateRecord} */
     const stored = {
       sessionId: String(sessionId ?? 'global'),
@@ -285,13 +326,19 @@ export function createConfirmationGate({ ctx, logger, trace, roles } = {}) {
       options: entry.options ?? [],
       selected: entry.selected ?? [],
       custom: entry.custom,
+      ...(entry.issueId ? { issueId: String(entry.issueId) } : {}),
+      ...(entry.action ? { action: String(entry.action) } : {}),
+      ...(entry.contentHash ? { contentHash: String(entry.contentHash) } : {}),
       ...(entry.answeredBy !== undefined && entry.answeredBy !== null
         ? { answeredBy: entry.answeredBy }
         : {}),
+      ...(entry.confirmed === true && source.length > 0
+        ? { expiresAt: new Date(atMs + ttl).toISOString() }
+        : {}),
       reason: entry.reason ?? '',
-      at: new Date().toISOString(),
+      at: new Date(atMs).toISOString(),
     }
-    bucket(sessionId).set(String(stage), stored)
+    bucket(sessionId).set(stateKey(stage, stored), stored)
     return stored
   }
 
@@ -328,6 +375,7 @@ export function createConfirmationGate({ ctx, logger, trace, roles } = {}) {
       '这一阶段的交付物是否可以确认？确认之后才会进入下一阶段。',
     ].join('\n')
     const questionId = `coderef-confirm-${stage}`
+    const scope = normalizeScope(input, question)
     const offered = options.map(option => ({ label: option.label, description: option.description }))
     const timeoutMs = Number.isFinite(input?.timeoutMs) ? Number(input.timeoutMs) : DEFAULT_TIMEOUT_MS
     const agent = resolveAgent(sessionId, input?.agent)
@@ -340,6 +388,7 @@ export function createConfirmationGate({ ctx, logger, trace, roles } = {}) {
       question,
       options: offered,
       selected: [],
+      ...scope,
     }
 
     const unavailable = (reason) => {
@@ -467,8 +516,10 @@ export function createConfirmationGate({ ctx, logger, trace, roles } = {}) {
    * @param {string} stage
    * @returns {GateRecord | undefined}
    */
-  function stateOf(sessionId, stage) {
-    return states.get(String(sessionId ?? 'global'))?.get(String(stage))
+  function stateOf(sessionId, stage, scope) {
+    const map = states.get(String(sessionId ?? 'global'))
+    if (map === undefined) return undefined
+    return map.get(stateKey(stage, scope))
   }
 
   /**
@@ -478,18 +529,93 @@ export function createConfirmationGate({ ctx, logger, trace, roles } = {}) {
    *
    * @returns {Record<string, string[]>} session id → 人侧回答来源列表
    */
-  function answeredBySources() {
-    /** @type {Record<string, string[]>} */
+  function confirmationCredentials() {
+    /** @type {Record<string, Array<Record<string, any>>>} */
     const out = {}
     for (const [session, byStage] of states) {
       const key = String(session ?? 'global')
-      const sources = out[key] ?? (out[key] = [])
+      const credentials = out[key] ?? (out[key] = [])
       for (const record of byStage.values()) {
         if (record.confirmed !== true) continue
         const source = record.answeredBy
         if (typeof source !== 'string' || source.trim().length === 0) continue
-        const trimmed = source.trim()
-        if (!sources.includes(trimmed)) sources.push(trimmed)
+        credentials.push({
+          sessionId: key,
+          identity: source.trim(),
+          answeredBy: source.trim(),
+          stage: record.stage,
+          ...(record.issueId ? { issueId: record.issueId } : {}),
+          ...(record.action ? { action: record.action } : {}),
+          ...(record.contentHash ? { contentHash: record.contentHash } : {}),
+          at: record.at,
+          expiresAt: record.expiresAt,
+        })
+      }
+    }
+    return out
+  }
+
+  /**
+   * Rebuild narrow credentials from persistent JSONL mirrors. Only confirmed,
+   * human-sourced, unexpired records with a stage and time are accepted.
+   * Legacy records without scope/expiry remain audit history, not authority.
+   *
+   * @param {Iterable<Record<string, any>>} entries
+   * @returns {number} number of records restored
+   */
+  function restore(entries) {
+    if (entries === null || entries === undefined || typeof entries[Symbol.iterator] !== 'function') {
+      return 0
+    }
+    const nowMs = Number(now())
+    const time = Number.isFinite(nowMs) ? nowMs : Date.now()
+    let restored = 0
+    for (const entry of entries) {
+      if (entry?.confirmed !== true) continue
+      const sessionId = String(entry.session ?? entry.sessionId ?? '').trim()
+      const stage = String(entry.stage ?? '').trim()
+      const answeredBy = String(entry.answered_by ?? entry.answeredBy ?? '').trim()
+      const at = String(entry.ts ?? entry.at ?? '').trim()
+      const expiresAt = String(entry.expires_at ?? entry.expiresAt ?? '').trim()
+      const expiresMs = Date.parse(expiresAt)
+      if (sessionId.length === 0 || stage.length === 0 || answeredBy.length === 0
+          || !Number.isFinite(Date.parse(at)) || !Number.isFinite(expiresMs) || expiresMs <= time) {
+        continue
+      }
+      const issueId = String(entry.issue_id ?? entry.issueId ?? '').trim()
+      const action = String(entry.action ?? '').trim()
+      if ((issueId.length > 0 && action.length === 0)
+          || (issueId.length === 0 && stage.length === 0)) continue
+      const contentHash = String(entry.content_hash ?? entry.contentHash ?? '').trim()
+      const restoredRecord = {
+        sessionId,
+        stage,
+        state: CONFIRMATION_STATES.CONFIRMED,
+        confirmed: true,
+        question: '',
+        options: [],
+        selected: [],
+        answeredBy,
+        at,
+        expiresAt,
+        ...(issueId ? { issueId } : {}),
+        ...(action ? { action } : {}),
+        ...(contentHash ? { contentHash } : {}),
+        reason: String(entry.reason ?? '已从持久化确认记录恢复'),
+      }
+      bucket(sessionId).set(stateKey(stage, restoredRecord), restoredRecord)
+      restored += 1
+    }
+    return restored
+  }
+
+  function answeredBySources() {
+    /** @type {Record<string, string[]>} */
+    const out = {}
+    for (const [session, credentials] of Object.entries(confirmationCredentials())) {
+      const sources = out[session] ?? (out[session] = [])
+      for (const credential of credentials) {
+        if (!sources.includes(credential.identity)) sources.push(credential.identity)
       }
     }
     return out
@@ -512,7 +638,7 @@ export function createConfirmationGate({ ctx, logger, trace, roles } = {}) {
    * @returns {GateRecord}
    */
   function confirm(sessionId, stage, meta = {}) {
-    const existing = stateOf(sessionId, stage)
+    const existing = stateOf(sessionId, stage, meta)
     const base = {
       ...(existing ?? {}),
       sessionId: String(sessionId ?? 'global'),
@@ -597,7 +723,10 @@ export function createConfirmationGate({ ctx, logger, trace, roles } = {}) {
     states.delete(String(sessionId ?? 'global'))
   }
 
-  return { request, isConfirmed, requireConfirmed, stateOf, answeredBySources, confirm, forget }
+  return {
+    request, isConfirmed, requireConfirmed, stateOf,
+    answeredBySources, confirmationCredentials, restore, confirm, forget,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -680,6 +809,10 @@ export function createPersistentConfirmation({ confirmation, dir, log } = {}) {
       ...(typeof record?.answeredBy === 'string' && record.answeredBy.trim().length > 0
         ? { answered_by: record.answeredBy.trim() }
         : {}),
+      ...(record?.issueId ? { issue_id: record.issueId } : {}),
+      ...(record?.action ? { action: record.action } : {}),
+      ...(record?.contentHash ? { content_hash: record.contentHash } : {}),
+      ...(record?.expiresAt ? { expires_at: record.expiresAt } : {}),
       reason: record?.reason ?? '',
     })
   }

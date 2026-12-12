@@ -113,6 +113,14 @@ export function createKernelTool(spec) {
       // Optional: declarations that carry lineage only add the IDs when a
       // binding actually exists. Never synthesise one here.
       intentBinding: source.intentBinding ?? spec.intentBinding,
+      // Optional scope validators for coderef_intent_bind. They are plugin
+      // construction state, never read from model arguments or exec identity.
+      intentSet: source.intentSet ?? spec.intentSet,
+      intentDir: source.intentDir ?? spec.intentDir,
+      trustedHost: source.trustedHost ?? spec.trustedHost,
+      // Trusted host-only identity resolver. Declarations must not fall back
+      // to args.actor / args.confirmedBy when this is absent.
+      getHumanIdentity: source.getHumanIdentity ?? spec.getHumanIdentity,
     }
   }
 
@@ -142,7 +150,7 @@ export function createKernelTool(spec) {
       binding = await source.current(session)
       if (binding === undefined) binding = null
     }
-    return buildArgs(args, { ...ctx, intentBinding: binding })
+    return buildArgs(args, { ...ctx, intentBinding: binding }, exec)
   }
 
   /**

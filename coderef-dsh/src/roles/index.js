@@ -93,48 +93,156 @@ function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+function credentialMatches(credential, currentAction, nowMs) {
+  if (credential === null || typeof credential !== 'object' || Array.isArray(credential)) return false
+  const identity = String(credential.identity ?? credential.answeredBy ?? '').trim()
+  if (identity.length === 0) return false
+
+  // A legacy source string has no scope/time. It remains readable for audit,
+  // but can never be converted into human authority.
+  const issuedAt = Date.parse(String(credential.at ?? credential.issuedAt ?? ''))
+  const expiresAt = Date.parse(String(credential.expiresAt ?? credential.expires_at ?? ''))
+  if (!Number.isFinite(issuedAt) || !Number.isFinite(expiresAt) || expiresAt <= nowMs) return false
+
+  const issueId = String(currentAction.issueId ?? currentAction.issue_id ?? '').trim()
+  const stage = String(currentAction.stage ?? '').trim()
+  if (issueId.length > 0) {
+    if (String(credential.issueId ?? credential.issue_id ?? '') !== issueId) return false
+    const action = String(currentAction.action ?? '').trim()
+    if (action.length === 0 || String(credential.action ?? '') !== action) return false
+    const contentHash = String(currentAction.contentHash ?? currentAction.content_hash ?? '').trim()
+    if (contentHash.length > 0
+        && String(credential.contentHash ?? credential.content_hash ?? '') !== contentHash) {
+      return false
+    }
+  }
+  if (stage.length > 0 && String(credential.stage ?? '') !== stage) return false
+  return issueId.length > 0 || stage.length > 0
+}
+
 /**
- * 有效角色映射：普通角色只来自显式 roles 映射；human 是 roles 里的新合法值，
- * 但它的 key 是人侧身份（answeredBy 的取值），不是会话 id。会话只有在确认门
- * 记录里拿到命中该身份的 answeredBy，才会在有效映射里得到 human。
+ * Extract the narrow governed action from a host tool execution. Only tool
+ * identity + model arguments already used by the guard are read; no identity
+ * claim is taken from exec.agent.role or arguments.actor/confirmedBy.
  *
- * 三条硬边界：
- *   - roles 里写 `session → human` 不会直接生效——「说自己是人」不构成人会话；
- *   - 不接收 exec，工具参数与 exec.agent.role 自述没有任何入口；
- *   - 没有 answeredBy（跳过 / 调整 / 超时 / 未问过）就得不到 human。
+ * @param {any} exec
+ * @param {{ contentHash?: string, stage?: string }} [hostContext] host-computed
+ *        content fingerprint/stage; never take these from model arguments.
+ * @returns {{ issueId?: string, action: string, contentHash?: string, stage?: string } | undefined}
+ */
+export function currentActionFromExec(exec, hostContext = {}) {
+  const name = String(exec?.name ?? '')
+  const args = exec?.arguments ?? exec?.args ?? {}
+  if (name === 'coderef_gov_confirm') {
+    if (String(args.mode ?? 'preview') !== 'sign') return undefined
+    const issueId = String(args.issue_id ?? args.issueId ?? '').trim()
+    if (issueId.length === 0) return undefined
+    const contentHash = String(hostContext?.contentHash ?? '').trim()
+    const stage = String(hostContext?.stage ?? '').trim()
+    return {
+      issueId,
+      action: 'confirm',
+      ...(contentHash ? { contentHash } : {}),
+      ...(stage ? { stage } : {}),
+    }
+  }
+  if (name !== 'coderef_gov_transition') return undefined
+  const action = String(args.action ?? 'transition')
+  const issueId = String(args.issue_id ?? args.issueId ?? '').trim()
+  if (issueId.length === 0 || action === 'meta') return undefined
+  if (action === 'reject') return { issueId, action: 'reject' }
+  if (action !== 'transition') return undefined
+  const toState = String(args.to_state ?? args.toState ?? '')
+  if (toState === 'Confirmed') return { issueId, action: 'confirm' }
+  if (['Fixing', 'Verified', 'Archived'].includes(toState)) {
+    return { issueId, action: `transition:${toState}` }
+  }
+  return undefined
+}
+
+/**
+ * 有效角色映射：普通角色只来自显式 roles 映射；human 只能由**当前动作匹配**
+ * 的短期确认凭据派生。没有 currentAction 时绝不把历史确认汇总成整会话 human。
  *
- * 其余角色值（auditor / main_ai / primary / sub 等）沿用原映射，不新增校验，
- * 以免改变既有合法值的行为。
+ * 硬边界：
+ *   - roles 里写 `session → human` 不直接生效；
+ *   - 旧的 `session → answeredBy 字符串数组` 没有 issue/action/stage/expiry，
+ *     只保留兼容读取，不参与提权；
+ *   - 新凭据必须命中当前 issue+action（及可获得的内容指纹）或 stage，且未过期；
+ *   - 不读取 exec.agent.role、arguments.role/actor/confirmedBy。
  *
  * @param {object} options
- * @param {any} [options.roles] 显式映射：session id → 普通角色，或人侧身份 → `human`
- * @param {Record<string, string | string[] | undefined>} [options.answeredBy]
- *        session id → 确认门记录里的人侧来源（只由确认门提供）
- * @returns {Record<string, string>} 有效角色映射，可供 gov_schedule 的角色判据使用
+ * @param {any} [options.roles]
+ * @param {Record<string, any>} [options.answeredBy]
+ * @param {{ issueId?: string, action?: string, contentHash?: string, stage?: string }} [options.currentAction]
+ * @param {string} [options.sessionId] active exec session for host-authenticated identity
+ * @param {string} [options.authenticatedIdentity] identity supplied only by trusted host code
+ * @param {number | (() => number) | Date} [options.now]
+ * @returns {Record<string, string>}
  */
-export function resolveEffectiveRoles({ roles, answeredBy } = {}) {
-  /** @type {Record<string, string>} */
-  const effective = {}
-  /** @type {string[]} */
-  const humanIdentities = []
+export function humanIdentityForAction({
+  roles, answeredBy, currentAction, sessionId, authenticatedIdentity, now = Date.now,
+} = {}) {
+  const humanIdentities = new Set()
   if (isPlainObject(roles)) {
     for (const [key, value] of Object.entries(roles)) {
+      if (typeof value === 'string' && value.trim() === HUMAN_ROLE && key.trim()) {
+        humanIdentities.add(key.trim())
+      }
+    }
+  }
+  if (!isPlainObject(currentAction)) return ''
+  const activeSession = String(sessionId ?? '').trim()
+  const hostIdentity = String(authenticatedIdentity ?? '').trim()
+  const issueId = String(currentAction.issueId ?? currentAction.issue_id ?? '').trim()
+  const stage = String(currentAction.stage ?? '').trim()
+  const action = String(currentAction.action ?? '').trim()
+  const actionScoped = issueId.length > 0 ? action.length > 0 : stage.length > 0
+  if (activeSession && hostIdentity && actionScoped && humanIdentities.has(hostIdentity)) {
+    return hostIdentity
+  }
+  if (!isPlainObject(answeredBy)) return ''
+  const nowValue = typeof now === 'function' ? now() : now instanceof Date ? now.getTime() : now
+  const nowMs = Number(nowValue)
+  const time = Number.isFinite(nowMs) ? nowMs : Date.now()
+  for (const [session, sources] of Object.entries(answeredBy)) {
+    if (activeSession && session !== activeSession) continue
+    const list = Array.isArray(sources) ? sources : [sources]
+    for (const credential of list) {
+      if (!credentialMatches(credential, currentAction, time)) continue
+      if (String(credential.sessionId ?? session) !== session) continue
+      const identity = String(credential.identity ?? credential.answeredBy).trim()
+      if (humanIdentities.has(identity)) return identity
+    }
+  }
+  return ''
+}
+
+export function resolveEffectiveRoles(options = {}) {
+  /** @type {Record<string, string>} */
+  const effective = {}
+  if (isPlainObject(options.roles)) {
+    for (const [key, value] of Object.entries(options.roles)) {
       if (typeof value !== 'string') continue
       const role = value.trim()
-      if (role === HUMAN_ROLE) {
-        if (key.trim().length > 0) humanIdentities.push(key.trim())
-        continue
-      }
-      if (role.length === 0) continue
+      if (role === HUMAN_ROLE || role.length === 0) continue
       effective[key] = role
     }
   }
-  if (!isPlainObject(answeredBy)) return effective
-
-  // 人会话判据：确认门记录的 answeredBy 命中 roles 里声明的人侧身份。
-  for (const [session, sources] of Object.entries(answeredBy)) {
+  if (!isPlainObject(options.currentAction)) return effective
+  const identity = humanIdentityForAction(options)
+  if (!identity) return effective
+  const sessionId = String(options.sessionId ?? '').trim()
+  if (sessionId) effective[sessionId] = HUMAN_ROLE
+  const nowValue = typeof options.now === 'function'
+    ? options.now()
+    : options.now instanceof Date ? options.now.getTime() : options.now
+  const nowMs = Number(nowValue)
+  const time = Number.isFinite(nowMs) ? nowMs : Date.now()
+  for (const [session, sources] of Object.entries(options.answeredBy ?? {})) {
     const list = Array.isArray(sources) ? sources : [sources]
-    if (list.some(value => typeof value === 'string' && humanIdentities.includes(value.trim()))) {
+    if (list.some(credential => String(credential?.identity ?? credential?.answeredBy ?? '') === identity
+      && credentialMatches(credential, options.currentAction, time))) {
       effective[session] = HUMAN_ROLE
     }
   }

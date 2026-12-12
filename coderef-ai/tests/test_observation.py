@@ -111,6 +111,42 @@ class ViolationInjectionTest(unittest.TestCase):
             self.assertTrue(e["memory_digest"]["injected"])
             self.assertTrue(e["freshness"]["code_newer"])
 
+    def test_background_task_does_not_consume_foreground_digest(self):
+        """内部同步不能抢在首条前台查询前消费每项目一次的 procedure card。"""
+        from core.mcp_server import Server
+        with tempfile.TemporaryDirectory() as project:
+            _write(project, "a.py", "x = 1\n")
+            s = Server()
+            digest = {"available": True, "items": [],
+                      "procedure_card": {"source": "test-card"}}
+            class SyncThread:
+                def __init__(self, target, args, kwargs, daemon):
+                    self.target, self.args, self.kwargs = target, args, kwargs
+
+                def start(self):
+                    self.target(*self.args, **self.kwargs)
+
+            with mock.patch("core.preconditions.evaluate", return_value={}):
+                with mock.patch.object(
+                        s, "_run_inner",
+                        return_value=json.dumps({"status": "ok"})):
+                    with mock.patch("core.mcp_server.threading.Thread", SyncThread):
+                        with mock.patch("core.memory_digest.inject_once",
+                                        return_value=digest) as inject:
+                            rc = {}
+                            s._bg(rc, "coderef_memory", {
+                                "project_path": project, "action": "sync", "mode": "incr"})
+                            self.assertNotIn("error", rc)
+                            inject.assert_not_called()
+
+                            raw = s._run("coderef_query", {
+                                "project_path": project, "query_type": "stats"})
+                            data = json.loads(raw)
+                            self.assertEqual(inject.call_count, 1)
+                            self.assertEqual(
+                                data["context"]["memory_digest"]["procedure_card"]["source"],
+                                "test-card")
+
     def test_light_tool_logs_scope(self):
         from core.mcp_server import Server
         from core import scope as scope_mod

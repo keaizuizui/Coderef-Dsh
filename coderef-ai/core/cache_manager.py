@@ -18,6 +18,7 @@ import json
 import re
 import hashlib
 import shutil
+from contextvars import ContextVar
 from pathlib import Path
 from datetime import datetime
 from typing import Dict, List, Any, Optional, Set, Tuple
@@ -182,6 +183,26 @@ class LlmReviewRecord:
 # Cache Manager
 # ============================================================
 
+@dataclass
+class _WhitelistState:
+    """单个项目的完整白名单快照；发布后不再原地清空/重建。"""
+    project_path: str = ""
+    magic: Dict[str, Set[str]] = field(default_factory=dict)
+    magic_patterns: List[Tuple[re.Pattern, str, str]] = field(default_factory=list)
+    security: Dict[str, Set[Tuple]] = field(default_factory=dict)
+    complexity: Dict[str, Set[Tuple]] = field(default_factory=dict)
+    naming: Set[str] = field(default_factory=set)
+    integrity: Dict[str, Set[Tuple]] = field(default_factory=dict)
+    resource_gap: Dict[str, Set[Tuple]] = field(default_factory=dict)
+    blind_spot: Dict[str, Set[Tuple]] = field(default_factory=dict)
+    analysis: Dict[str, Set[str]] = field(default_factory=dict)
+    simplify: Dict[str, Set[Tuple]] = field(default_factory=dict)
+    junk: Dict[str, Set[str]] = field(default_factory=dict)
+    sca: Dict[str, Set[str]] = field(default_factory=dict)
+    business: Dict[str, Set[str]] = field(default_factory=dict)
+    innovation: Dict[str, Set[str]] = field(default_factory=dict)
+
+
 class CacheManager:
     """缓存管理器 —— 单例模式"""
 
@@ -213,6 +234,11 @@ class CacheManager:
         self._sca_whitelist: Dict[str, Set[str]] = {}  # {package -> {cve_id}}
         self._business_analysis_whitelist: Dict[str, Set[str]] = {}  # {entity_type -> {name}}
         self._innovation_gap_whitelist: Dict[str, Set[str]] = {}  # {module -> {pattern}}
+        self._states: Dict[str, _WhitelistState] = {}
+        self._project_roots: Dict[str, str] = {}
+        self._last_project_key = ""
+        self._scope: ContextVar[Optional[str]] = ContextVar(
+            f"coderef_cache_project_{id(self)}", default=None)
         self._ensure_dirs()
 
     # ─── 目录管理 ───
@@ -272,85 +298,121 @@ class CacheManager:
 
     # ─── 硬编码优化：加载 ───
 
-    def load_hardcoded(self, project_path: str):
-        """
-        加载项目专属的硬编码优化数据到内存。
-        每次扫描前调用，确保使用最新的缓存。
+    def bind_project(self, project_path: str):
+        """绑定当前执行上下文的项目；返回 ContextVar token。"""
+        return self._scope.set(project_key(project_path))
 
-        拆分说明：各白名单的 JSON 读取与分组重建提取为 _load_whitelist_json /
-        _reload_grouped / _reload_flat / _load_magic_pattern_whitelist 步骤方法，
-        本方法仅作编排；"先 clear 再按最新缓存重建"与 JSON 读取异常传播的语义
-        与拆分前一致。
+    def restore_project(self, token) -> None:
+        self._scope.reset(token)
+
+    def _state_for(self, file_path: str = "", project_path: str = "") -> _WhitelistState:
+        """选择项目白名单，绝不因“最后加载”而跨项目回退。
+
+        相对文件名无法单独判断归属时使用当前扫描上下文；完全无上下文的旧调用
+        退回最近加载状态，以保持独立单项目脚本和既有测试的兼容性。
+        """
+        explicit_key = project_key(project_path) if project_path else ""
+        key = explicit_key or self._scope.get()
+        if not explicit_key and file_path and os.path.isabs(str(file_path)):
+            target = project_key(file_path)
+            matches = []
+            for root, root_key in self._project_roots.items():
+                try:
+                    if os.path.commonpath([target, root]) == root:
+                        matches.append((len(root), root_key))
+                except ValueError:
+                    continue
+            # 绝对路径无法归属任何已加载项目时，不得退回“最后加载”的项目。
+            if not matches:
+                return _WhitelistState()
+            key = max(matches)[1]
+        if key and key in self._states:
+            return self._states[key]
+        if key:
+            # 指定项目尚未加载：现场读取其快照。若当前已绑定另一个扫描项目，
+            # 这次查询不得改变该线程的 ContextVar 或全局最近项目/兼容视图。
+            bound_key = self._scope.get()
+            activate = not bound_key or key == bound_key
+            self.load_hardcoded(key, activate=activate)
+            return self._states[key]
+        if self._last_project_key:
+            return self._states.get(self._last_project_key, _WhitelistState())
+        return _WhitelistState()
+
+    def _publish_legacy_view(self, state: _WhitelistState) -> None:
+        """旧诊断代码直接读取这些属性；查询本身使用独立 state。"""
+        self._magic_whitelist = state.magic
+        self._magic_pattern_whitelist = state.magic_patterns
+        self._security_whitelist = state.security
+        self._complexity_exemptions = state.complexity
+        self._naming_exemptions = state.naming
+        self._integrity_whitelist = state.integrity
+        self._resource_gap_whitelist = state.resource_gap
+        self._blind_spot_whitelist = state.blind_spot
+        self._analysis_whitelist = state.analysis
+        self._simplify_whitelist = state.simplify
+        self._junk_whitelist = state.junk
+        self._sca_whitelist = state.sca
+        self._business_analysis_whitelist = state.business
+        self._innovation_gap_whitelist = state.innovation
+
+    def load_hardcoded(self, project_path: str, activate: bool = True):
+        """加载指定项目的白名单快照。
+
+        activate=False 仅发布可查询的独立状态，不切换当前扫描上下文、最近项目
+        和旧版全局视图，供已绑定 A 时对 B 的一次性显式查询使用。
         """
         d = self.get_hardcoded_dir(project_path)
-        self._current_hash = self.compute_project_hash(project_path)
+        state = _WhitelistState(project_path=project_key(project_path))
 
-        # 加载魔法数字白名单
-        self._reload_grouped(self._magic_whitelist, d, "magic_numbers.json",
+        self._reload_grouped(state.magic, d, "magic_numbers.json",
                              key_of=lambda e: str(e["value"]),
                              value_of=lambda e: e.get("file_pattern", "*.py"))
-
-        # 加载魔法数字模式白名单（正则编译，结构特殊单独处理）
-        self._load_magic_pattern_whitelist(d)
-
-        # 加载安全规则白名单
-        self._reload_grouped(self._security_whitelist, d, "security_whitelist.json",
+        self._load_magic_pattern_whitelist(d, state.magic_patterns)
+        self._reload_grouped(state.security, d, "security_whitelist.json",
                              key_of=lambda e: e["rule_id"],
                              value_of=lambda e: (e.get("file", ""), e.get("line", 0)))
-
-        # 加载复杂度豁免
-        self._reload_grouped(self._complexity_exemptions, d, "complexity_exemptions.json",
+        self._reload_grouped(state.complexity, d, "complexity_exemptions.json",
                              key_of=lambda e: e["function"],
                              value_of=lambda e: (e.get("file", ""),))
-
-        # 加载命名豁免（扁平 set，无分组）
-        self._reload_flat(self._naming_exemptions, d, "naming_exemptions.json",
-                           value_of=lambda e: e["name"])
-
-        # 加载完整性检查白名单
-        self._reload_grouped(self._integrity_whitelist, d, "integrity_whitelist.json",
+        self._reload_flat(state.naming, d, "naming_exemptions.json",
+                          value_of=lambda e: e["name"])
+        self._reload_grouped(state.integrity, d, "integrity_whitelist.json",
                              key_of=lambda e: e["category"],
                              value_of=lambda e: (e.get("file", ""), e.get("line", 0)))
-
-        # 加载资源缺口白名单
-        self._reload_grouped(self._resource_gap_whitelist, d, "resource_gap_whitelist.json",
+        self._reload_grouped(state.resource_gap, d, "resource_gap_whitelist.json",
                              key_of=lambda e: e["category"],
                              value_of=lambda e: (e.get("item", ""), e.get("file", "")))
-
-        # 加载盲区检测白名单
-        self._reload_grouped(self._blind_spot_whitelist, d, "blind_spot_whitelist.json",
+        self._reload_grouped(state.blind_spot, d, "blind_spot_whitelist.json",
                              key_of=lambda e: e["category"],
                              value_of=lambda e: (e.get("item", ""), e.get("file", "")))
-
-        # 加载项目分析白名单
-        self._reload_grouped(self._analysis_whitelist, d, "analysis_whitelist.json",
+        self._reload_grouped(state.analysis, d, "analysis_whitelist.json",
                              key_of=lambda e: e["category"],
                              value_of=lambda e: e.get("file", ""))
-
-        # 加载简化建议白名单
-        self._reload_grouped(self._simplify_whitelist, d, "simplify_whitelist.json",
+        self._reload_grouped(state.simplify, d, "simplify_whitelist.json",
                              key_of=lambda e: e["category"],
                              value_of=lambda e: (e.get("function", ""), e.get("file", "")))
-
-        # 加载垃圾文件白名单
-        self._reload_grouped(self._junk_whitelist, d, "junk_whitelist.json",
+        self._reload_grouped(state.junk, d, "junk_whitelist.json",
                              key_of=lambda e: e["category"],
                              value_of=lambda e: e.get("file", ""))
-
-        # 加载SCA扫描白名单
-        self._reload_grouped(self._sca_whitelist, d, "sca_whitelist.json",
+        self._reload_grouped(state.sca, d, "sca_whitelist.json",
                              key_of=lambda e: e["package"],
                              value_of=lambda e: e.get("cve_id", ""))
-
-        # 加载业务分析白名单
-        self._reload_grouped(self._business_analysis_whitelist, d, "business_analysis_whitelist.json",
+        self._reload_grouped(state.business, d, "business_analysis_whitelist.json",
                              key_of=lambda e: e["entity_type"],
                              value_of=lambda e: e.get("name", ""))
-
-        # 加载创新缺口白名单
-        self._reload_grouped(self._innovation_gap_whitelist, d, "innovation_gap_whitelist.json",
+        self._reload_grouped(state.innovation, d, "innovation_gap_whitelist.json",
                              key_of=lambda e: e["module"],
                              value_of=lambda e: e.get("pattern", ""))
+
+        key = state.project_path
+        self._states[key] = state
+        self._project_roots[key] = key
+        if activate:
+            self._last_project_key = key
+            self._scope.set(key)
+            self._current_hash = self.compute_project_hash(project_path)
+            self._publish_legacy_view(state)
 
     @staticmethod
     def _load_whitelist_json(d, filename: str) -> list:
@@ -376,28 +438,31 @@ class CacheManager:
         for entry in self._load_whitelist_json(d, filename):
             container.add(value_of(entry))
 
-    def _load_magic_pattern_whitelist(self, d):
+    def _load_magic_pattern_whitelist(self, d, target=None):
         """加载魔法数字模式白名单（正则编译，非法正则条目跳过）"""
-        self._magic_pattern_whitelist.clear()
+        patterns = self._magic_pattern_whitelist if target is None else target
+        patterns.clear()
         for entry in self._load_whitelist_json(d, "magic_number_patterns.json"):
             try:
                 compiled = re.compile(entry["value_pattern"])
                 file_glob = entry.get("file_pattern", "*.py")
                 reason = entry.get("reason", "")
-                self._magic_pattern_whitelist.append((compiled, file_glob, reason))
+                patterns.append((compiled, file_glob, reason))
             except re.error:
                 continue
 
     # ─── 硬编码优化：查询 ───
 
-    def is_magic_whitelisted(self, value: str, file_path: str = "") -> bool:
+    def is_magic_whitelisted(self, value: str, file_path: str = "",
+                             project_path: str = "") -> bool:
         """检查魔法数字是否在白名单中（精确匹配 + 模式匹配）"""
+        state = self._state_for(file_path, project_path)
         val = str(value)
         fname = os.path.basename(file_path)
 
         # 精确匹配
-        if val in self._magic_whitelist:
-            patterns = self._magic_whitelist[val]
+        if val in state.magic:
+            patterns = state.magic[val]
             if "*.py" in patterns:
                 return True
             for pat in patterns:
@@ -406,17 +471,19 @@ class CacheManager:
 
         # 模式匹配（一条规则覆盖几百个条目）
         import fnmatch
-        for compiled_re, file_glob, reason in self._magic_pattern_whitelist:
+        for compiled_re, file_glob, reason in state.magic_patterns:
             if compiled_re.search(val):
                 if file_glob == "*.py" or fnmatch.fnmatch(fname, file_glob):
                     return True
 
         return False
 
-    def is_security_whitelisted(self, rule_id: str, file_path: str = "", line: int = 0) -> bool:
+    def is_security_whitelisted(self, rule_id: str, file_path: str = "", line: int = 0,
+                                project_path: str = "") -> bool:
         """检查安全规则是否在白名单中"""
-        if rule_id in self._security_whitelist:
-            entries = self._security_whitelist[rule_id]
+        state = self._state_for(file_path, project_path)
+        if rule_id in state.security:
+            entries = state.security[rule_id]
             fname = os.path.basename(file_path) if file_path else ""
             # 精确匹配（文件+行号）
             if (fname, line) in entries:
@@ -426,23 +493,27 @@ class CacheManager:
                 return True
         return False
 
-    def is_complexity_exempted(self, function_name: str, file_path: str = "") -> bool:
+    def is_complexity_exempted(self, function_name: str, file_path: str = "",
+                               project_path: str = "") -> bool:
         """检查函数是否在复杂度豁免列表中"""
-        if function_name in self._complexity_exemptions:
-            entries = self._complexity_exemptions[function_name]
+        state = self._state_for(file_path, project_path)
+        if function_name in state.complexity:
+            entries = state.complexity[function_name]
             fname = os.path.basename(file_path) if file_path else ""
             if ("*",) in entries or (fname,) in entries:
                 return True
         return False
 
-    def is_naming_exempted(self, name: str) -> bool:
+    def is_naming_exempted(self, name: str, project_path: str = "") -> bool:
         """检查命名是否在豁免列表中"""
-        return name in self._naming_exemptions
+        return name in self._state_for(project_path=project_path).naming
 
-    def is_integrity_whitelisted(self, category: str, file_path: str = "", line: int = 0) -> bool:
+    def is_integrity_whitelisted(self, category: str, file_path: str = "", line: int = 0,
+                                 project_path: str = "") -> bool:
         """检查完整性检查条目是否在白名单中"""
-        if category in self._integrity_whitelist:
-            entries = self._integrity_whitelist[category]
+        state = self._state_for(file_path, project_path)
+        if category in state.integrity:
+            entries = state.integrity[category]
             fname = os.path.basename(file_path) if file_path else ""
             if (fname, line) in entries:
                 return True
@@ -450,10 +521,12 @@ class CacheManager:
                 return True
         return False
 
-    def is_resource_gap_whitelisted(self, category: str, item: str, file_path: str = "") -> bool:
+    def is_resource_gap_whitelisted(self, category: str, item: str, file_path: str = "",
+                                    project_path: str = "") -> bool:
         """检查资源缺口条目是否在白名单中"""
-        if category in self._resource_gap_whitelist:
-            entries = self._resource_gap_whitelist[category]
+        state = self._state_for(file_path, project_path)
+        if category in state.resource_gap:
+            entries = state.resource_gap[category]
             fname = os.path.basename(file_path) if file_path else ""
             if (item, fname) in entries:
                 return True
@@ -461,10 +534,12 @@ class CacheManager:
                 return True
         return False
 
-    def is_blind_spot_whitelisted(self, category: str, item: str, file_path: str = "") -> bool:
+    def is_blind_spot_whitelisted(self, category: str, item: str, file_path: str = "",
+                                  project_path: str = "") -> bool:
         """检查盲区检测条目是否在白名单中"""
-        if category in self._blind_spot_whitelist:
-            entries = self._blind_spot_whitelist[category]
+        state = self._state_for(file_path, project_path)
+        if category in state.blind_spot:
+            entries = state.blind_spot[category]
             fname = os.path.basename(file_path) if file_path else ""
             if (item, fname) in entries:
                 return True
@@ -472,19 +547,23 @@ class CacheManager:
                 return True
         return False
 
-    def is_analysis_whitelisted(self, category: str, file_path: str = "") -> bool:
+    def is_analysis_whitelisted(self, category: str, file_path: str = "",
+                                project_path: str = "") -> bool:
         """检查项目分析条目是否在白名单中"""
-        if category in self._analysis_whitelist:
-            entries = self._analysis_whitelist[category]
+        state = self._state_for(file_path, project_path)
+        if category in state.analysis:
+            entries = state.analysis[category]
             fname = os.path.basename(file_path) if file_path else ""
             if fname in entries or "*" in entries:
                 return True
         return False
 
-    def is_simplify_whitelisted(self, category: str, function_name: str, file_path: str = "") -> bool:
+    def is_simplify_whitelisted(self, category: str, function_name: str, file_path: str = "",
+                                project_path: str = "") -> bool:
         """检查简化建议条目是否在白名单中"""
-        if category in self._simplify_whitelist:
-            entries = self._simplify_whitelist[category]
+        state = self._state_for(file_path, project_path)
+        if category in state.simplify:
+            entries = state.simplify[category]
             fname = os.path.basename(file_path) if file_path else ""
             if (function_name, fname) in entries:
                 return True
@@ -492,35 +571,43 @@ class CacheManager:
                 return True
         return False
 
-    def is_junk_whitelisted(self, category: str, file_path: str = "") -> bool:
+    def is_junk_whitelisted(self, category: str, file_path: str = "",
+                            project_path: str = "") -> bool:
         """检查垃圾文件条目是否在白名单中"""
-        if category in self._junk_whitelist:
-            entries = self._junk_whitelist[category]
+        state = self._state_for(file_path, project_path)
+        if category in state.junk:
+            entries = state.junk[category]
             fname = os.path.basename(file_path) if file_path else ""
             if fname in entries or "*" in entries:
                 return True
         return False
 
-    def is_sca_whitelisted(self, package: str, cve_id: str = "") -> bool:
+    def is_sca_whitelisted(self, package: str, cve_id: str = "",
+                           project_path: str = "") -> bool:
         """检查SCA扫描条目是否在白名单中"""
-        if package in self._sca_whitelist:
-            entries = self._sca_whitelist[package]
+        state = self._state_for(project_path=project_path)
+        if package in state.sca:
+            entries = state.sca[package]
             if cve_id in entries or "*" in entries:
                 return True
         return False
 
-    def is_business_analysis_whitelisted(self, entity_type: str, name: str = "") -> bool:
+    def is_business_analysis_whitelisted(self, entity_type: str, name: str = "",
+                                         project_path: str = "") -> bool:
         """检查业务分析条目是否在白名单中"""
-        if entity_type in self._business_analysis_whitelist:
-            entries = self._business_analysis_whitelist[entity_type]
+        state = self._state_for(project_path=project_path)
+        if entity_type in state.business:
+            entries = state.business[entity_type]
             if name in entries or "*" in entries:
                 return True
         return False
 
-    def is_innovation_gap_whitelisted(self, module: str, pattern: str = "") -> bool:
+    def is_innovation_gap_whitelisted(self, module: str, pattern: str = "",
+                                      project_path: str = "") -> bool:
         """检查创新缺口条目是否在白名单中"""
-        if module in self._innovation_gap_whitelist:
-            entries = self._innovation_gap_whitelist[module]
+        state = self._state_for(project_path=project_path)
+        if module in state.innovation:
+            entries = state.innovation[module]
             if pattern in entries or "*" in entries:
                 return True
         return False
@@ -663,14 +750,24 @@ class CacheManager:
         return result
 
     def clear_project_cache(self, project_path: str):
-        """清除指定项目的缓存"""
+        """清除指定项目的磁盘缓存与内存白名单快照。"""
         h = self.compute_project_hash(project_path)
+        key = project_key(project_path)
         d = self._cache_root / "hardcoded" / h
         if d.exists():
             shutil.rmtree(d)
         d = self._cache_root / "llm_reviews" / h
         if d.exists():
             shutil.rmtree(d)
+        self._states.pop(key, None)
+        self._project_roots.pop(key, None)
+        if self._scope.get() == key:
+            self._scope.set(None)
+        if self._last_project_key == key:
+            self._last_project_key = ""
+        if self._current_hash == h:
+            self._current_hash = None
+            self._publish_legacy_view(_WhitelistState())
 
     def clear_all_cache(self):
         """清除所有缓存（保留 config.json）"""
@@ -683,6 +780,12 @@ class CacheManager:
         if self._cache_root.exists():
             shutil.rmtree(self._cache_root)
         self._ensure_dirs()
+        self._states.clear()
+        self._project_roots.clear()
+        self._last_project_key = ""
+        self._scope.set(None)
+        self._current_hash = None
+        self._publish_legacy_view(_WhitelistState())
 
         if config_data:
             with open(config_path, "w", encoding="utf-8") as f:

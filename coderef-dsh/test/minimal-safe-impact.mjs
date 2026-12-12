@@ -101,6 +101,47 @@ const exec = (session, name, args, extra = {}) => ({
   agent: { session: { id: session }, ...extra },
 })
 
+console.log('\n# roleMap=null 时治理人闸不能因 Object.keys(null) 变成 guard_error')
+
+const noRoleRoot = mkdtempSync(join(tmpdir(), 'coderef-no-role-map-'))
+mkdirSync(join(noRoleRoot, 'intent'), { recursive: true })
+const noRoleExec = {
+  name: 'coderef_gov_transition',
+  arguments: { issue_id: 'G-1', action: 'transition', to_state: 'Confirmed' },
+  agent: { session: { id: 's-no-roles' } },
+}
+
+const autoGuards = []
+await apply(mkCtx(autoGuards), {
+  projectRoot: noRoleRoot,
+  intentDir: join(noRoleRoot, 'intent'),
+  kernel: false,
+  dream: false,
+  confirm: 'auto',
+  govConfirmGate: true,
+})
+await pass('auto + govConfirmGate:true 且无 roles：正常放行，不抛 guard_error', () => {
+  const guard = autoGuards.at(-1)
+  assert.equal(typeof guard, 'function')
+  assert.equal(guard(noRoleExec), undefined)
+})
+
+const reviewGuards = []
+await apply(mkCtx(reviewGuards), {
+  projectRoot: noRoleRoot,
+  intentDir: join(noRoleRoot, 'intent'),
+  kernel: false,
+  dream: false,
+  confirm: 'review',
+})
+await deny('review 且无 roles：返回人审拒绝而不是 guard_error', () => {
+  const guard = reviewGuards.at(-1)
+  const reason = guard(noRoleExec)
+  assert.equal(typeof reason, 'string')
+  assert.match(reason, /无法从可信宿主身份|必须由你（人）决定/)
+  assert.doesNotMatch(reason, /guard_error|Cannot convert undefined or null/)
+})
+
 console.log('\n# 被拦（模板 opt-in 后真实拒绝）')
 
 await deny('auditor 写源码', () => {

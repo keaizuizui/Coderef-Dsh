@@ -191,9 +191,33 @@ def path_hits_excluded_dir(rel_path: str, exclude_dirs: list) -> bool:
             return True
     return False
 
+_DOCS_MAX_FILES = 2000
+_DOCS_MAX_DIRS = 500
+_DOCS_MAX_DEPTH = 12
+_DOCS_READ_OVERHEAD_BYTES = 4096
+
+
+def _docs_limit(name: str, default: int) -> int:
+    """部署可调的枚举上限；非法/非正值回退安全默认。"""
+    try:
+        value = int(os.environ.get(name, str(default)))
+        return value if value > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _within_root(path: str, root: str) -> bool:
+    try:
+        return os.path.commonpath([os.path.abspath(path), os.path.abspath(root)]) \
+            == os.path.abspath(root)
+    except ValueError:  # Windows 跨盘符
+        return False
+
+
 def docs_read(project_path: str, doc: Optional[str] = None,
               output_dir: Optional[str] = None,
-              max_chars: int = 20000) -> dict:
+              max_chars: int = 20000, max_files: Optional[int] = None,
+              max_dirs: Optional[int] = None, max_depth: Optional[int] = None) -> dict:
     """按需读取已生成的 Wiki 文档 —— 解决编程 AI 无法 fs 访问外部文件夹的问题。
 
     docs 生成后正文落在磁盘，而 MCP 返回的只是路径引用，AI 拿不到内容。
@@ -205,10 +229,33 @@ def docs_read(project_path: str, doc: Optional[str] = None,
       3. {project_path}/docs/（docs 根目录）；
       4. {project_path}/txt（MCP 未指定 output_dir 时的回退）。
 
-    doc 为 None 时列出全部文档（相对路径）；否则读取指定文档正文。
-    安全：仅允许读取 .md 且 resolve 后位于输出目录内的文件，防路径穿越。
+    doc 为 None 时列出文档（相对路径）；否则读取指定文档正文。
+    安全：仅允许读取 .md 且 resolve 后位于输出目录内的文件，防路径穿越；
+    枚举有文件/目录/深度上限，正文按 max_chars 有界读取，不先读全量。
+
+    信任边界：默认只探测项目内目录。显式 output_dir 是既有多项目/外置 Wiki
+    调用契约，允许项目外绝对目录；调用方必须信任该目录，本函数不把它伪装成
+    已纳入项目根授权，也不提供跨项目统一授权。
     """
     project_path = os.path.abspath(project_path)
+    limits = {
+        "max_files": max_files if isinstance(max_files, int) and max_files > 0
+        else _docs_limit("CODEREF_DOCS_MAX_FILES", _DOCS_MAX_FILES),
+        "max_dirs": max_dirs if isinstance(max_dirs, int) and max_dirs > 0
+        else _docs_limit("CODEREF_DOCS_MAX_DIRS", _DOCS_MAX_DIRS),
+        "max_depth": max_depth if isinstance(max_depth, int) and max_depth > 0
+        else _docs_limit("CODEREF_DOCS_MAX_DEPTH", _DOCS_MAX_DEPTH),
+    }
+    explicit_output_dir = bool(output_dir)
+    trust = {
+        "trust_boundary": "explicit_output_dir" if explicit_output_dir
+        else "project_auto_detected",
+        "within_project_root": False,
+        "trust_note": ("显式 output_dir 可指向项目外任意绝对目录；"
+                       "调用方需自行信任该目录，当前没有统一 allowed_roots 授权。"
+                       if explicit_output_dir else
+                       "自动探测限于当前 project_path 内的约定 Wiki 目录。"),
+    }
     candidates = []
     if output_dir:
         candidates.append(os.path.abspath(output_dir))
@@ -226,18 +273,66 @@ def docs_read(project_path: str, doc: Optional[str] = None,
         return {"status": "not_found", "error": "未找到 Wiki 文档目录",
                 "searched": candidates}
 
-    # 收集该目录下所有 .md（含 MODULES/ 子目录）
+    # 有界枚举 .md（含 MODULES/ 子目录）；达到任一上限即停止，避免不可信
+    # output_dir 中的海量目录/文件耗尽时间与内存。
     md_files = []
-    for root, _, files in os.walk(base):
-        for f in files:
-            if f.endswith(".md"):
-                rel = os.path.relpath(os.path.join(root, f), base)
-                md_files.append(rel.replace("\\", "/"))
+    dirs_visited = 0
+    dirs_skipped = 0
+    files_seen = 0
+    truncated = False
+    pending = [(base, 0)]
+    while pending:
+        if dirs_visited >= limits["max_dirs"]:
+            truncated = True
+            break
+        root, depth = pending.pop(0)
+        dirs_visited += 1
+        try:
+            entries = os.scandir(root)
+        except OSError:
+            dirs_skipped += 1
+            continue
+        with entries:
+            for entry in entries:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        if depth + 1 > limits["max_depth"]:
+                            dirs_skipped += 1
+                            truncated = True
+                            break
+                        if len(pending) + dirs_visited >= limits["max_dirs"]:
+                            truncated = True
+                            break
+                        pending.append((entry.path, depth + 1))
+                    elif entry.is_file(follow_symlinks=True):
+                        # 所有文件都计入扫描预算，避免海量非 .md 文件绕过限制；
+                        # 多读一个条目用于确认“确实还有未处理文件”。
+                        files_seen += 1
+                        if files_seen > limits["max_files"]:
+                            truncated = True
+                            break
+                        if entry.name.endswith(".md"):
+                            rel = os.path.relpath(entry.path, base)
+                            md_files.append(rel.replace("\\", "/"))
+                except OSError:
+                    dirs_skipped += 1
     md_files.sort()
+    trust["within_project_root"] = _within_root(base, project_path)
+    enum_info = {
+        "limits": limits,
+        "dirs_visited": dirs_visited,
+        "dirs_skipped": dirs_skipped,
+        "files_seen": files_seen,
+        "enumeration_truncated": truncated,
+        # 未继续遍历后无法知道精确剩余数：明确是“至少”而非伪精确计数。
+        "omitted_files": max(0, files_seen - len(md_files)),
+        "omitted_count_is_lower_bound": truncated,
+    }
 
     if not doc:
         return {"status": "ok", "output_dir": base,
-                "documents": md_files, "count": len(md_files)}
+                "documents": md_files, "count": len(md_files),
+                **enum_info, **trust}
 
     # 读取指定文档（含路径穿越防护）
     target = os.path.normpath(os.path.join(base, doc))
@@ -247,18 +342,39 @@ def docs_read(project_path: str, doc: Optional[str] = None,
         return {"status": "error", "error": "非法文档引用（仅允许 .md 且位于输出目录内）"}
     if not os.path.isfile(real_target):
         return {"status": "not_found", "doc": doc, "error": "文档不存在",
-                "available": md_files[:50]}
+                "available": md_files[:50], **trust}
     try:
-        with open(real_target, "r", encoding="utf-8") as f:
-            content = f.read()
+        file_size = os.stat(real_target).st_size
+        if not isinstance(max_chars, int) or max_chars <= 0:
+            return {"status": "error", "doc": doc,
+                    "error": "max_chars 必须为正整数", **trust}
+        # UTF-8 单字符最多 4 字节；按请求字符数限制读取量，绝不先 read() 全量。
+        read_limit = min(file_size, max_chars * 4)
+        with open(real_target, "rb") as f:
+            raw = f.read(read_limit)
+        # 预算边界可能切断最后一个多字节字符；忽略的只是不完整尾字符。
+        text = raw.decode("utf-8", errors="ignore")
+        source_bytes_read = len(raw)
+        source_read_complete = source_bytes_read >= file_size
+        truncated = not source_read_complete or len(text) > max_chars
+        content = text[:max_chars]
     except Exception as e:
-        return {"status": "error", "doc": doc, "error": f"读取失败: {e}"}
-    truncated = len(content) > max_chars
+        return {"status": "error", "doc": doc, "error": f"读取失败: {e}", **trust}
     return {"status": "ok", "doc": doc, "output_dir": base,
             "file_path": real_target,
-            "chars": len(content),
+            "file_size": file_size,
+            "bytes_read": source_bytes_read,
+            "source_bytes_total": file_size,
+            "source_bytes_read": source_bytes_read,
+            # 兼容旧语义：chars 是截断前“已读文本”的长度，不是返回正文长度。
+            # 字节预算未读全时它也不是全文总字符数，由 chars_is_total 明确区分。
+            "chars": len(text),
+            "returned_chars": len(content),
+            "chars_is_total": source_read_complete,
+            "source_chars_read": len(text),
             "truncated": truncated,
-            "content": content[:max_chars]}
+            "content": content,
+            **trust}
 
 def _select_tools(strategy: Optional[str]) -> list:
     """按审计策略选择要运行的工具子集 —— 委托 tool_registry.select_tools

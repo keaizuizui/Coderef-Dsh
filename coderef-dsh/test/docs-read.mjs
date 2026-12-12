@@ -95,6 +95,20 @@ try {
     assert.equal(verdict.ok, true)
     assert.match(verdict.summary, /120 字符/)
   })
+  await check('未读全时不把已读前段字符数谎报为全文长度', () => {
+    const verdict = assertDocsRead({
+      ...readResult,
+      chars: 13,
+      returned_chars: 10,
+      chars_is_total: false,
+      source_bytes_total: 60000,
+      source_bytes_read: 40,
+      truncated: true,
+    })
+    assert.equal(verdict.ok, true)
+    assert.match(verdict.summary, /已读前段 13 字符/)
+    assert.doesNotMatch(verdict.summary, /全文 13 字符/)
+  })
   await check('列表 0 篇文档 = 静默空，被结构化拒绝', async () => {
     const empty = tool({ ...listResult, documents: [], count: 0 })
     const outcome = await empty.call({})

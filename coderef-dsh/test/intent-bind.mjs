@@ -14,6 +14,7 @@ import { createIntentBinding } from '../src/intent/binding.js'
 import { createKernelTool } from '../src/tools/factory.js'
 import { createIntentBindToolDefinition, intentBindToolSpec } from '../src/tools/declarations/intent-bind.js'
 import { createKernelToolDefinitions } from '../src/tools/registry.js'
+import { loadIntents } from '../src/intent/load.js'
 
 const root = mkdtempSync(join(tmpdir(), 'coderef-intent-bind-'))
 const roleRoot = mkdtempSync(join(tmpdir(), 'coderef-role-map-'))
@@ -21,6 +22,17 @@ let passed = 0
 const check = async (label, fn) => { await fn(); passed += 1; console.log(`  ok  ${label}`) }
 
 const binding = createIntentBinding({ dir: root, log: { warn() {} } })
+mkdirSync(join(root, 'intent'), { recursive: true })
+function writeIntent(id, tier, status = 'confirmed') {
+  const record = tier === 'L2'
+    ? { id, tier, status, title: id, statement: 'fixture', skill_hint: 'hint', open_questions: [] }
+    : { id, tier, status, title: id, statement: 'fixture', compiles_to: { kind: 'forbid_paths', patterns: ['never/**'] } }
+  writeFileSync(join(root, 'intent', `${id}.json`), JSON.stringify(record))
+}
+writeIntent('L0-0001', 'L0')
+writeIntent('L1-0002', 'L1')
+writeIntent('L0-X', 'L0', 'proposed')
+const intentSet = await loadIntents(join(root, 'intent'))
 const bindingFile = join(root, '.coderef', 'dsh', 'intent', 's1.json')
 const backendCalls = []
 const backend = {
@@ -31,9 +43,10 @@ const backend = {
   },
 }
 
-const spec = intentBindToolSpec({ projectRoot: root, intentBinding: binding, backend })
+const hostCtx = { intentBinding: binding, intentSet, trustedHost: true }
+const spec = intentBindToolSpec({ projectRoot: root, intentBinding: binding, intentSet, backend, trustedHost: true })
 const tool = createKernelTool(spec)
-const definition = createIntentBindToolDefinition({ projectRoot: root, intentBinding: binding })
+const definition = createIntentBindToolDefinition({ projectRoot: root, intentBinding: binding, intentSet, trustedHost: true })
 const callTool = (args, exec = { agent: { session: { id: 's1' } } }) => tool.call(args, exec)
 
 try {
@@ -57,7 +70,7 @@ try {
   await check('bind 成功：真实落盘，内核未被调用', async () => {
     const raw = await spec.buildArgs(
       { session: 's1', intent_id: 'L0-0001', tier: 'L0', work_item_id: 'WI-1' },
-      { intentBinding: binding },
+      hostCtx,
     )
     assert.equal(raw.ok, true)
     assert.equal(raw.idempotent, false)
@@ -78,7 +91,7 @@ try {
     const before = JSON.parse(readFileSync(bindingFile, 'utf8'))
     const raw = await spec.buildArgs(
       { session: 's1', intent_id: 'L0-0001', tier: 'L0', work_item_id: 'WI-1' },
-      { intentBinding: binding },
+      hostCtx,
     )
     assert.equal(raw.ok, true)
     assert.equal(raw.idempotent, true)
@@ -89,7 +102,7 @@ try {
   await check('冲突返回 B 的 {ok:false, conflict:true, reason}，不覆盖已有绑定', async () => {
     const raw = await spec.buildArgs(
       { session: 's1', intent_id: 'L1-0002', tier: 'L1', work_item_id: 'WI-2' },
-      { intentBinding: binding },
+      hostCtx,
     )
     assert.equal(raw.ok, false)
     assert.equal(raw.conflict, true)
@@ -105,7 +118,7 @@ try {
 
   await check('非法 tier 显式拒绝，不默认 L0，也没有落盘', async () => {
     await assert.rejects(
-      () => spec.buildArgs({ session: 'bad', intent_id: 'L0-X', tier: 'l0' }, { intentBinding: binding }),
+      () => spec.buildArgs({ session: 'bad', intent_id: 'L0-X', tier: 'l0' }, hostCtx),
       /tier 必须显式给出 L0\/L1\/L2 之一（不默认 L0）/,
     )
     await assert.rejects(
@@ -119,7 +132,7 @@ try {
 
   console.log('\n# registry 路径')
   await check('registry 暴露 bind 声明，不靠另一套 schema', () => {
-    const definitions = createKernelToolDefinitions({ backend, projectRoot: root, intentBinding: binding })
+    const definitions = createKernelToolDefinitions({ backend, projectRoot: root, intentBinding: binding, intentSet })
     const registered = definitions.find(d => d.name === 'coderef_intent_bind')
     assert.ok(registered, 'coderef_intent_bind 未注册')
     assert.match(registered.description, /AI 不得替代人发起绑定/)

@@ -112,19 +112,19 @@ console.log('\n# 2. shell 写入 → path 为空，Proxy 不打断 fail-open')
     assert.equal(entry.tool, 'bash')
     assert.equal(entry.path, '', 'shell 命令没有静态路径 → path 为空串')
   })
-  check('Proxy 参数使 guard 抛错 → 仍 fail-open，path 提取被 try/catch 吞掉', () => {
+  check('Proxy 参数使 guard 抛错 → fail-closed，path 提取异常被单独隔离', () => {
     const proxyArgs = () => new Proxy({}, { get() { throw new Error('proxy exploded') } })
     const throwing = () => ({
       arguments: proxyArgs(),
       agent: { session: { id: 's-shell-proxy' } },
     })
-    // shell guard：判定读 command 触发 Proxy 异常 → fail-open
-    assert.equal(shellGuard({ ...throwing(), name: 'bash' }), undefined, 'shell guard 异常仍放行')
+    // shell guard：判定读 command 触发 Proxy 异常 → 拒绝并记录 guard_error
+    assert.match(shellGuard({ ...throwing(), name: 'bash' }), /fail-closed|策略判定失败/)
     let entry = records(guardLog).at(-1)
     assert.equal(entry.kind, 'guard_error')
     assert.equal(entry.path, '', 'touchedPaths 不解析 shell 路径')
     // intent-asset guard：写工具的 path 提取本身触碰 Proxy → 必须被 try/catch 吞掉
-    assert.equal(intentAssetGuard({ ...throwing(), name: 'write' }), undefined, '写 guard 异常仍放行')
+    assert.match(intentAssetGuard({ ...throwing(), name: 'write' }), /fail-closed|策略判定失败/)
     entry = records(guardLog).at(-1)
     assert.equal(entry.kind, 'guard_error')
     assert.equal(entry.tool, 'write')

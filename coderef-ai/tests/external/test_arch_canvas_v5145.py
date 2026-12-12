@@ -56,7 +56,7 @@ class TestArchCanvasGapHighlight(unittest.TestCase):
 
     def setUp(self):
         self.canvas = ArchCanvas()
-        self.project_path = r"D:\__fake_proj__"
+        self.project_path = os.path.abspath(os.sep + "__fake_proj__")
         self.target_arch = {
             "version": "5.0", "project": "fake",
             "tech_roles": [{"id": "r1", "name": "角色1", "target_modules": []}],
@@ -99,7 +99,7 @@ class TestArchCanvasRoleModulesFilter(unittest.TestCase):
 
     def setUp(self):
         self.canvas = ArchCanvas()
-        self.project_path = r"D:\__fake_proj__"
+        self.project_path = os.path.abspath(os.sep + "__fake_proj__")
 
     def test_role_modules_exclude_test_prefix(self):
         target_arch = {
@@ -130,7 +130,7 @@ class TestArchCanvasMetaGaps(unittest.TestCase):
 
     def setUp(self):
         self.canvas = ArchCanvas()
-        self.project_path = r"D:\__fake_proj__"
+        self.project_path = os.path.abspath(os.sep + "__fake_proj__")
 
     def test_each_gap_has_three_fields(self):
         d = self.canvas._build_free_canvas_data(

@@ -63,11 +63,15 @@ class MdToHtmlTest(unittest.TestCase):
         self.assertNotIn("<p><pre", out)      # 不被行级处理包裹进 <p>
         self.assertIn("print(1)", out)
 
-    def test_wiki_href_same_drive_returns_relative(self):
-        rel = _wiki_href("d:/p/docs/wiki/README.md", "d:/p/.coderef")
-        self.assertNotIn("file:///", rel)
-        self.assertIn("/docs/wiki/README.md", rel)
+    def test_wiki_href_same_root_returns_relative(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            wiki = os.path.join(tmp, "p", "docs", "wiki", "README.md")
+            out = os.path.join(tmp, "p", ".coderef")
+            rel = _wiki_href(wiki, out)
+            self.assertNotIn("file:///", rel)
+            self.assertIn("docs/wiki/README.md", rel.replace(os.sep, "/"))
 
+    @unittest.skipUnless(os.name == "nt", "跨盘符 only 存在于 Windows")
     def test_wiki_href_cross_drive_falls_back_to_uri(self):
         rel = _wiki_href("d:/p/docs/wiki/README.md", "c:/tmp")
         self.assertTrue(rel.startswith("file:///"))

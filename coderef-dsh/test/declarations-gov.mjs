@@ -260,13 +260,12 @@ console.log('\n# gov: buildArgs 映射')
 
   const transition = tool(govTransitionToolSpec, TRANSITION_OK)
   await transition.call({ issue_id: 'iss_a', action: 'transition', to_state: 'Confirmed', actor: 'me', detail: 'd' })
-  await check('gov_transition 映射 issue_id 与目标状态', () => {
+  await check('gov_transition 映射 issue_id/目标状态且不采信模型 actor', () => {
     assert.deepEqual(transition.backend.calls[0].args, {
       project_path: '/project',
       issue_id: 'iss_a',
       action: 'transition',
       to_state: 'Confirmed',
-      actor: 'me',
       detail: 'd',
     })
   })

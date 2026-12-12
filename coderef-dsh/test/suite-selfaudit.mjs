@@ -210,7 +210,7 @@ function assertionHelpers(code) {
  * 裸 `return` 都只是记账动作，既不 rethrow 也不改退出码，等于没报。
  * 现在只认：throw / process.exitCode = 非0 / process.exit(非0) / 失败计数器自增。
  */
-const ACCOUNTED = /\bthrow\b|process\.exitCode\s*=\s*1|process\.exit\(\s*1|\b(?:failed|failures|problems)\s*\+=\s*1/
+const ACCOUNTED = /\bthrow\b|process\.exitCode\s*=\s*[1-9]\d*|process\.exit\(\s*[1-9]\d*|\b(?:failed|failures|problems)\s*\+=\s*1/
 /** 声明式跳过：缺权限/缺平台时打印原因，是合法 SKIP，不算吞异常。 */
 const DECLARED_SKIP = /跳过|SKIP|skipped/i
 

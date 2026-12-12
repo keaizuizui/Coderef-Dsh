@@ -14,9 +14,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { apply } from '../src/index.js'
-import { resolveEffectiveRoles } from '../src/roles/index.js'
+import { currentActionFromExec, resolveEffectiveRoles } from '../src/roles/index.js'
 import { createConfirmationGate, createPersistentConfirmation } from '../src/skill/confirmation.js'
-import { buildScheduleArgs, resolveCallerRole } from '../src/tools/declarations/gov-schedule.js'
+import {
+  buildScheduleArgs, resolveCallerRole, resolveScheduleCallerRole,
+} from '../src/tools/declarations/gov-schedule.js'
 
 let passed = 0
 const check = async (label, fn) => {
@@ -30,6 +32,7 @@ const SESSION = 's-r1-human'
 const SUB_SESSION = 's-r1-sub'
 // roles 里的 human 值声明的是人侧身份（answeredBy 取值），不是会话 id。
 const ROLES = { [SESSION]: 'main_ai', [SUB_SESSION]: 'sub', [HUMAN]: 'human' }
+const indexSource = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8')
 const log = { info() {}, warn() {}, debug() {}, error() {} }
 
 const root = mkdtempSync(join(tmpdir(), 'coderef-r1-role-'))
@@ -76,16 +79,53 @@ await check('1. answeredBy + 配置映射 → human 生效、gov_schedule 人会
   assert.equal(mirror.answered_by, HUMAN)
   assert.equal(mirror.confirmed, true)
 
+  const withoutAction = resolveEffectiveRoles({
+    roles: ROLES,
+    answeredBy: persistent.confirmationCredentials(),
+  })
+  assert.equal(withoutAction[SESSION], 'main_ai', '没有当前动作/阶段时不得整会话提升 human')
+
   const effective = resolveEffectiveRoles({
     roles: ROLES,
-    answeredBy: persistent.answeredBySources(),
+    answeredBy: persistent.confirmationCredentials(),
+    currentAction: { stage: 'define-target' },
   })
   assert.equal(effective[SESSION], 'human')
   const exec = { agent: { session: { id: SESSION } } }
-  assert.equal(resolveCallerRole(exec, { roles: effective }), 'human')
+  assert.equal(resolveCallerRole(exec, { roles: effective }), 'human', 'stage 角色仅用于对应 stage 工具')
+  assert.equal(currentActionFromExec({
+    name: 'coderef_gov_schedule', arguments: { action: 'create', issue_id: 'G-1' },
+  }), undefined, 'schedule 不得被伪造出 issue/action 凭据范围')
+  assert.match(indexSource, /roleResolver:\s*exec\s*=>\s*resolveScheduleCallerRole\(exec/,
+    '生产 registry 必须接入 schedule 专用 resolver，不能传 effectiveRoles')
+
+  assert.equal(
+    resolveScheduleCallerRole(exec, { roles: ROLES, answeredBy: persistent.confirmationCredentials() }),
+    'main_ai',
+    'define-target 的短期凭据不能用于 gov_schedule',
+  )
+  assert.throws(() => buildScheduleArgs(
+    { cron_expr: '0 6 * * 1' },
+    { callerRole: 'main_ai', projectRoot: root },
+  ), /人配置调度/)
+
+  const explicitHuman = { [SESSION]: 'human', [HUMAN]: 'human' }
+  assert.equal(resolveScheduleCallerRole(exec, { roles: explicitHuman }), 'human')
+  assert.equal(resolveScheduleCallerRole({
+    ...exec, host: { auth: { actor: HUMAN } },
+  }, {
+    roles: ROLES,
+    getHumanIdentity: hostExec => hostExec?.host?.auth?.actor,
+  }), 'human')
+  assert.equal(resolveScheduleCallerRole({
+    ...exec,
+    agent: { session: { id: SESSION }, role: 'human' },
+    arguments: { confirmedBy: HUMAN, actor: HUMAN },
+  }, { roles: ROLES }), 'main_ai', 'agent.role/模型参数均不能成为 schedule 身份')
+
   const mapped = buildScheduleArgs(
     { cron_expr: '0 6 * * 1', role: 'human' },
-    { callerRole: resolveCallerRole(exec, { roles: effective }), projectRoot: root },
+    { callerRole: 'human', projectRoot: root },
   )
   assert.equal(mapped.project_path, root)
   assert.equal(mapped.cron_expr, '0 6 * * 1')
