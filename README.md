@@ -115,7 +115,7 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 | 主张 | 实测 | 怎么自己验 |
 |---|---|---|
 | **工具面已收敛** | **55 条声明**（5.X 的 59 − 移出 8 + 新增 4），全部经真 Host 的 `ctx.tools.definitions()` 注册成功 | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
-| **测试不是摆设** | **108 个测试文件**、**1662 项断言**；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
+| **测试不是摆设** | 测试文件与断言数以 `run-all` 当次输出为准；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
@@ -496,7 +496,7 @@ fs.watch 监听文件变化
 | **判定层不联网** | 审计与图谱纯本地；只有合成类任务（wiki/报告/review）需要 LLM |
 | **密钥不进 Git** | 内核 LLM key 走环境变量 `CODEREF_API_KEY`，配置在 `config/config.json`（已 gitignore） |
 | **结构化输出** | 报告 Markdown，仪表盘 HTML，知识图谱 SQLite |
-| **项目隔离** | 每个项目独立缓存与图谱，多项目交替不互相覆盖 |
+| **项目隔离** | 图谱、分析缓存与白名单快照按项目区分；这不是远程多租户授权边界，显式 `output_dir/target` 仍应由可信调用方限制在允许目录内 |
 | **空数据不装成结论** | 空数据时给 `verdict` 而不是「健康」；这是 `allowlist.js` 里 9 条 DENIED 的由来 |
 | **缺件显式 SKIP** | 测试缺基线时打 SKIP 并说明缺什么，不伪装 PASS |
 
@@ -548,7 +548,7 @@ fs.watch 监听文件变化
 │   │   ├── skill/       阶段 / 资产 / 梦协议 / 任务队列（10 个文件）
 │   │   └── tools/       55 条声明 + registry（59 个文件）
 │   ├── intent/          意图规则 JSON（L0/L1/L2 分层，人写的）
-│   └── test/            108 个测试文件（含诚实门）
+│   └── test/            测试文件含诚实门与安全绕过回归（数量以 run-all 为准）
 ├── coderef-ui/          Client 侧插件（侧栏）
 ├── patches/             内核补丁
 ├── route/               测试环境分层路由（开发空间 / 测试空间分流）
@@ -575,8 +575,11 @@ fs.watch 监听文件变化
 | **运行时行为层** | 真内核 stdio 实调：合法/非法参数、降级路径、落盘契约 | `test/kernel-bridge.mjs`、`*-real.mjs` |
 | **端到端闭环层** | 真实项目上跑审计 + 图谱 + 报告，断言产物形状 | `test/resident.mjs`、`graph-keeper.mjs` |
 
-**全量基线**：`node test/run-all.mjs` → **108 个测试文件、1662 项断言**（末行给出实时统计）。
+**全量基线**：`node test/run-all.mjs`，文件数、PASS/SKIP/TIMEOUT 与断言数均以末行实时统计为准。
 判定层自成一套测试：`python -m pytest -q`，LLM 全打桩，不联网。
+
+> 本次安全加固后，Python 全量实测为 804 passed / 30 skipped；Node 测试文件已逐个执行验证。
+> 不要把某一次历史断言数当成永久基线，新增用例后以当次输出为准。
 
 **诚实门**（这条是设计出来的，不是碰巧）：
 

@@ -16,7 +16,7 @@ dsh 插件（JS 薄壳，不 import 任何 @deepseek-ai/dsh-*）
                              memory_index / operation_memory
 ```
 
-内核是**同一个 Python 进程、同一份代码**，58 个 handler 一个没重写。插件不复制任何检测器、不复制 dream 的归约逻辑——复制就等于制造第二个事实来源。
+内核是**同一个 Python 进程、同一份代码**，既有 handler 不另写一套。插件不复制任何检测器、不复制 dream 的归约逻辑——复制就等于制造第二个事实来源。
 
 > 5.x 的 MCP server 本来就是 Python 进程 + venv，只是由宿主 spawn；现在改由插件 spawn。同一份负担，没有新增。
 
@@ -113,7 +113,7 @@ MCP 形态的根本缺陷是**拉取式**：模型不调用，什么都不会发
 
 挂在 `tools/execute` 上，**只读不改**。它回答单次调用看不到的三件事：同一意图被拒到第 3 次时升级为「停止重试」；下一轮摘要多一行「上回合改动」；CHANGE-02 触发时能归因到「本回合第 N 次改动同一文件」。
 
-三处兜底，保证它不能变成升级卡点：观测失败不影响调用、注入失败退化为无上下文、守卫抛异常记 warn 后放行。
+观测失败不影响调用、注入失败退化为无上下文；但**意图、写入、角色等强制守卫自身抛异常时一律拒绝**，并记录 `guard_error`，不能因为策略判定坏了就变成放行。只有明确标记为建议性质的检测才允许失败时不阻断。
 
 ## 梦（读端）
 
@@ -248,6 +248,21 @@ dsh plugin --profile web add "file:<此目录绝对路径>"
 | `changeGuard` | `'all'` | `'all'` / `'test-deletion'` / `'off'` |
 | `shellGuard` | `true` | 关掉则不再检查 shell 命令 |
 | `maxDigestBytes` | `4000` | 每轮注入上限 |
+| `getHumanIdentity` | 无 | 可选的宿主可信身份读取函数；不能读取模型自报的 `confirmedBy/actor`。未提供时，需要人身份的签字/调度会明确拒绝或要求宿主确认 |
+| `stateDir` | `projectRoot` | 持久化任务租约的项目状态目录；默认写入 `<stateDir>/.coderef/dsh/task-queue/` |
+| `leaseMs` | `1800000` | 任务领取租约，默认 30 分钟；同 session 幂等续期，其他 session 在有效期内不能接管 |
+
+### 安全使用边界
+
+**本地、单用户、单项目使用：当前修复已覆盖主要的写入绕过路径，不需要继续扩修。** 守卫仍不是 OS 级沙箱；如果模型能执行任意 Shell，仍建议宿主或操作系统对 `intent/`、审计库和治理数据库做只读挂载或权限隔离。
+
+以下场景在开放前还需要部署级加固：
+
+- **远程 MCP、HTTP 或多租户服务**：先统一 `project_path/output_dir/target` 的允许根目录与真实路径校验，不能把调用方给的绝对目录当作已授权目录。
+- **多人或多主机共同领取任务**：当前持久租约使用本地文件锁，适用于同一文件系统上的单主机；不保证 NFS、多主机或多租户强互斥。
+- **多项目线程池/异步并发**：白名单已按项目保存快照，但无文件路径的旧检测调用仍需显式传递项目上下文；不要把这层缓存隔离当成完整的租户隔离。
+- **真实人审签字**：宿主必须提供经过认证的 `getHumanIdentity`。`session_id`、工具参数里的 `actor/confirmedBy` 和模型自述都不是人身份。
+- **崩溃遗留的 `claims.json.lock`**：不会被自动抢占；确认没有发布进程后，由运维人员清理，避免误删仍在使用的锁。
 
 ## 测试
 
@@ -279,7 +294,9 @@ node test/kernel-bridge.mjs      # 真跑 Python 内核（握手 / 版本 / 真�
 ```
 
 每份测试的项数会随批次变化，**不要在文档里写死**——`run-all` 每跑一次就报一次真数。
-最近一次全量实测：**110 个测试文件，PASS 109 / SKIP 1 / FAIL 0 / NOCHECK 0，通过断言 1801 项**。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **55 条工具声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 59 个声明文件），全部经真 Host 的 `ctx.tools.definitions()` 验证注册成功。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
+内核另有一套 pytest 套件（`coderef-ai/tests/`）。工具声明数同样以 `KERNEL_TOOL_SPECS` 或真 Host 的 `ctx.tools.definitions()` 当次结果为准。其中一项**自检**会遍历 `src/`，确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。
+
+本次安全加固新增了 Shell/符号链接/硬链接绕过、动作级人审凭据、跨 session 绑定和持久租约回归。最近一次验证中，Python 全量为 **804 passed / 30 skipped**；Node 测试文件已逐个独立执行，功能断言无 FAIL。`run-all` 在冷缓存、多个真内核连续运行时可能出现单文件超时；超时会单独记为 `TIMEOUT`，应提高 `TEST_TIMEOUT_MS` 或单独复跑，不能当作 PASS。
 
 ### 为什么是 55 条：与 5.x 的 59 个相比收敛了什么
 
@@ -318,7 +335,7 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 ### 测试环境与可移植性
 
 - 需要 Node 24。Windows 下若 `node` 不在 PATH：`export PATH="/d/Tools/node:$PATH"`。
-- 一键跑全量并看每文件耗时：`node test/run-all.mjs`。输出 `文件 | 结果 | 耗时 | 通过数`，末行给出总数/失败数。超时阈值默认 300s，可用 `TEST_TIMEOUT_MS=600000 node test/run-all.mjs` 或 `--timeout-ms=600000` 调整；超时标 `TIMEOUT` 而非 `FAIL`，只有 `FAIL` 才让脚本非零退出。
+- 一键跑全量并看每文件耗时：`node test/run-all.mjs`。输出 `文件 | 结果 | 耗时 | 通过数`，末行给出总数/失败数。超时阈值默认 330s，可用 `TEST_TIMEOUT_MS=600000 node test/run-all.mjs` 或 `--timeout-ms=600000` 调整；`TIMEOUT`、`FAIL`、`NOCHECK` 都会让脚本非零退出，不能只看 PASS 数。
 - 真内核测试（含 `kernel-bridge`、`declarations-*`、`factory`、`graph-keeper`、`resident`、`dream-runner` 等）用 `CODEREF_PYTHON`（Python 解释器）与 `CODEREF_HOME`（内核检出根）定位内核；`pipeline.mjs` 用 `DSH_ROOT`。`CODEREF_PYTHON` 未设置时由 `test/helpers/kernel-python.mjs` 依次探测仓库 `.venv` / `venv` / `yilai/pyenv/{coderef,kev}` 与 PATH 上的 `python3` / `python`（Windows 为 `Scripts/python.exe`）；找不到则明确 SKIP 或失败，不报 PASS。换机器时仍建议显式设置 `CODEREF_PYTHON` / `CODEREF_HOME` 指向该环境的内核。
 - `node test/portability.mjs` 是 CI 自检：扫描 `test/*.mjs` 里的硬编码路径。注释、可覆盖的环境默认值、以及已在脚本内登记理由的纯断言/路径归一化用例不算违规；新增未标注路径或把硬编码路径直接传给外部命令会令其失败。
 - `node test/python-resolver.mjs` 自检内核解释器的可移植性：禁止测试里再写死作者机器的 Windows 解释器路径，并断言 env / `.venv` / `yilai pyenv` / PATH / 全部缺失五种解析场景的行为。
