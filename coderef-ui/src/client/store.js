@@ -262,6 +262,22 @@ export function publishStates(sessionId, states) {
 }
 
 /**
+ * 两份配对表是否等价（浅比较：值都是目录字符串）。
+ * @param {unknown} left
+ * @param {unknown} right
+ */
+function sameMarks(left, right) {
+  const a = left !== null && typeof left === 'object' ? left : {}
+  const b = right !== null && typeof right === 'object' ? right : {}
+  const keys = Object.keys(a)
+  if (keys.length !== Object.keys(b).length) return false
+  for (const key of keys) {
+    if (a[key] !== b[key]) return false
+  }
+  return true
+}
+
+/**
  * 写入测试环境配对表（来自宿主 `/plugin/test-env/marks`）。
  *
  * 与 states 的分工：states 是 Host 每轮注入的自述，这里是从 env 插件的
@@ -275,9 +291,15 @@ export function publishTestEnv(sessionId, payload) {
   if (payload === null || typeof payload !== 'object') return
   const at = Date.now()
   const previous = bySession.get(sessionId) ?? empty()
+  const ok = payload.ok === true
+  const marks = payload.marks ?? {}
+  // 内容没变的重复写入必须变成空操作：不换快照引用、不写盘、不通知。
+  // 否则「读表 → 写 store → 通知 → 重渲染 → 再读表」会一直转下去（真 GUI 上 OOM）。
+  if (previous.testEnv !== null && previous.testEnv !== undefined
+    && previous.testEnv.ok === ok && sameMarks(previous.testEnv.marks, marks)) return
   const next = {
     ...previous,
-    testEnv: { ok: payload.ok === true, marks: payload.marks ?? {}, at },
+    testEnv: { ok, marks, at },
     at,
   }
   bySession.set(sessionId, next)

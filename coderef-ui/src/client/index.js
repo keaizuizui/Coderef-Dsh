@@ -137,8 +137,14 @@ export function apply(ctx) {
    */
   /** 每个会话一个测试环境轮询定时器；重复渲染时清旧的。 */
   const testEnvTimers = new Map()
+  /** 已经启动过观察的会话：重复挂载/重渲染都不再触发一次读表与写库。 */
+  const observing = new Set()
 
   const startObserving = (sessionId) => {
+    // 幂等必须在这里兜住：下面既开事件流、又立刻读一次配对表并写 store，
+    // 重复调用会在「渲染 → 写 store → 通知 → 渲染」里自转（真 GUI 上直接 OOM）。
+    if (observing.has(sessionId)) return
+    observing.add(sessionId)
     // 观察器自身的故障要能被看见，而不是静默什么都不发生。
     const fail = (error) => {
       const message = String(error?.message ?? error)
@@ -199,9 +205,28 @@ export function apply(ctx) {
 
   // ── 常驻侧边助理（M1）：右侧栏一个标签，跨对话不消失 ──────────────────────
   // 数据来自 ./store.js（卡片渲染时写入），不新建 Remote 桥。
+  /**
+   * hooks.assistant 每个会话只建一份。
+   * 宿主按对象身份缓存 hook（bindSnapshotSelector 捕获 subscribe/getSnapshot），
+   * 每次渲染新建一份会让 uSES 反复重绑；getSnapshot 又必须返回缓存对象（store 已按会话缓存）。
+   * @param {string} sessionId
+   */
+  const assistantHooks = new Map()
+  const hooksFor = (sessionId) => {
+    let hooks = assistantHooks.get(sessionId)
+    if (hooks === undefined) {
+      hooks = {
+        getSnapshot: () => snapshotFor(sessionId),
+        subscribe: (listener) => subscribe(() => { listener() }),
+      }
+      assistantHooks.set(sessionId, hooks)
+    }
+    return hooks
+  }
+
   const injectAssistant = (sessionId) => ({
     sessionId,
-    // 侧栏渲染即开始观察（observer 内部按 sessionId 幂等）。
+    // 面板挂载后由 useEffect 调一次（渲染期调用会形成写→通知→渲染的闭环）。
     observe: () => { startObserving(sessionId) },
     openTab: (kind, options) => ctx.sidebarRight.openTab(kind, options),
     // 侧栏自己不能调工具：发一条消息，让模型去调。结果经卡片写回 store。
@@ -227,10 +252,7 @@ export function apply(ctx) {
       }
     },
     hooks: {
-      assistant: {
-        getSnapshot: () => snapshotFor(sessionId),
-        subscribe: (listener) => subscribe(() => { listener() }),
-      },
+      assistant: hooksFor(sessionId),
     },
   })
 

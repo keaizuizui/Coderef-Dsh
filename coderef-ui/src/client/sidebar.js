@@ -14,7 +14,7 @@ import {
   formatWhen, invokeGovConfirm,
 } from './cards.js'
 import { setStateHidden } from './store.js'
-import { SIDEBAR, useState } from '../harness-api.js'
+import { SIDEBAR, useEffect, useRef, useState } from '../harness-api.js'
 import { buildEnvLine, buildEnvNote } from './testenv-bridge.js'
 
 
@@ -182,8 +182,17 @@ export function AssistantBody(props) {
   /** 第二层里哪几行又展开了第三层（具体条目 / 报告页）。 */
   const [deepStates, setDeepStates] = useState([])
 
-  // 侧栏一渲染就开始观察这个会话（observer 内部幂等，重复调用无副作用）。
-  if (typeof props.observe === 'function') props.observe()
+  // 观察只能在挂载后启动一次，绝不能放在渲染期：
+  // 启动观察会读写 store（读配对表、落观察），store 一通知就重渲染，
+  // 于是「渲染 → 写 store → 通知 → 再渲染」在微任务里自转，内存一路涨到
+  // 浏览器被 cgroup 杀掉（真 GUI 实测 anon-rss 7.6GB）。
+  // 用 ref 按 sessionId 记忆：宿主即使每次渲染都换一个新的 observe 函数，也只启动一次。
+  const observedSession = useRef(null)
+  useEffect(() => {
+    if (observedSession.current === props.sessionId) return
+    observedSession.current = props.sessionId
+    if (typeof props.observe === 'function') props.observe()
+  }, [props.observe, props.sessionId])
   const observationsFromStream = snapshot?.observations ?? []
 
   /** 发一条消息给会话；模型调完工具，结果会经卡片写回快照。 */
