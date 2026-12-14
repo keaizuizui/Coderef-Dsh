@@ -1,0 +1,185 @@
+/**
+ * Host version probe.
+ *
+ * The plugin declares `engines.dsh`, but the host only consults that declaration
+ * on the plugin-manager path. A `file:` install, a hand-edited profile, or a
+ * profile migrated from another machine all skip it. The result is a plugin that
+ * runs against a host version nobody checked, and the first symptom is a seam
+ * behaving differently rather than a clear "unsupported".
+ *
+ * So the plugin asks the question itself at load time and says the answer in the
+ * injection. Two rules keep that honest:
+ *   - the range comes from this package's own `package.json`, never a second
+ *     literal that can drift;
+ *   - an unreadable version is reported as unknown, not as supported. "I could
+ *     not tell" and "it fits" are different answers.
+ */
+import { createRequire } from 'node:module'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const MANIFEST = join(HERE, '..', '..', 'package.json')
+
+/**
+ * This package's declared host range. Missing/unreadable manifest yields an
+ * empty string: callers must treat that as "no range", not as "any version".
+ * @returns {string}
+ */
+export function declaredHostRange() {
+  try {
+    const parsed = JSON.parse(readFileSync(MANIFEST, 'utf8'))
+    return typeof parsed?.engines?.dsh === 'string' ? parsed.engines.dsh : ''
+  } catch {
+    return ''
+  }
+}
+
+/** @param {string} text */
+function parseVersion(text) {
+  const matched = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/.exec(String(text).trim())
+  if (!matched) return null
+  return {
+    major: Number(matched[1]),
+    minor: Number(matched[2]),
+    patch: Number(matched[3]),
+    pre: matched[4] === undefined ? [] : matched[4].split('.'),
+  }
+}
+
+/**
+ * semver ordering, prerelease included: a prerelease sorts before the release
+ * with the same numbers, which is exactly why `engines <0.3.0` let 0.3.0-rc.1
+ * through while looking sealed.
+ * @param {string} a @param {string} b @returns {number | null} null when unparsable
+ */
+export function compareVersions(a, b) {
+  const left = parseVersion(a)
+  const right = parseVersion(b)
+  if (left === null || right === null) return null
+  for (const key of ['major', 'minor', 'patch']) {
+    if (left[key] !== right[key]) return left[key] < right[key] ? -1 : 1
+  }
+  if (left.pre.length === 0 && right.pre.length === 0) return 0
+  if (left.pre.length === 0) return 1
+  if (right.pre.length === 0) return -1
+  for (let i = 0; i < Math.max(left.pre.length, right.pre.length); i += 1) {
+    const x = left.pre[i]
+    const y = right.pre[i]
+    if (x === undefined) return -1
+    if (y === undefined) return 1
+    const nx = /^\d+$/.test(x)
+    const ny = /^\d+$/.test(y)
+    if (nx && ny && Number(x) !== Number(y)) return Number(x) < Number(y) ? -1 : 1
+    if (nx !== ny) return nx ? -1 : 1
+    if (x !== y) return x < y ? -1 : 1
+  }
+  return 0
+}
+
+/**
+ * Same comparison the host uses (`semver.satisfies(..., { includePrerelease: true })`).
+ * Only `>= <= > <` with space-separated AND are supported; anything else throws
+ * so a range the host would read differently cannot be silently "verified".
+ * @param {string} version
+ * @param {string} range
+ * @returns {boolean}
+ */
+export function satisfiesRange(version, range) {
+  if (typeof range !== 'string' || range.trim().length === 0) return false
+  for (const token of range.trim().split(/\s+/)) {
+    const matched = /^(>=|<=|>|<)(.+)$/.exec(token)
+    if (matched === null) throw new Error(`unsupported range token: ${token}`)
+    const order = compareVersions(version, matched[2].trim())
+    if (order === null) return false
+    const operator = matched[1]
+    if (operator === '>=' && order < 0) return false
+    if (operator === '<=' && order > 0) return false
+    if (operator === '>' && order <= 0) return false
+    if (operator === '<' && order >= 0) return false
+  }
+  return true
+}
+
+/**
+ * Ask the running host what version it is.
+ *
+ * Order: an explicit `DSH_VERSION` (tests, exotic launchers), then the host's
+ * own manifest resolved from the process entry. Resolution failing is normal for
+ * a source checkout mounted by path, so it degrades to unknown with the reason.
+ * @param {{ env?: Record<string, string | undefined>, resolve?: () => string | null }} [options]
+ * @returns {{ version: string, source: string, error: string }}
+ */
+export function detectHostVersion({ env = process.env, resolve } = {}) {
+  const explicit = String(env?.DSH_VERSION ?? '').trim()
+  if (explicit.length > 0) return { version: explicit, source: 'env', error: '' }
+  const reader = typeof resolve === 'function' ? resolve : defaultResolve
+  try {
+    const version = reader()
+    if (typeof version === 'string' && version.length > 0) {
+      return { version, source: 'manifest', error: '' }
+    }
+    return { version: '', source: 'none', error: '' }
+  } catch (error) {
+    return { version: '', source: 'none', error: String(error?.message ?? error) }
+  }
+}
+
+/** @returns {string} host version as npm published it, or '' when not resolvable */
+function defaultResolve() {
+  const require = createRequire(process.argv[1] ?? join(process.cwd(), 'noop.js'))
+  const manifest = require.resolve('@deepseek-ai/dsh/package.json')
+  const parsed = JSON.parse(readFileSync(manifest, 'utf8'))
+  return typeof parsed?.version === 'string' ? parsed.version : ''
+}
+
+/**
+ * Verdict plus the injection line, if any.
+ *
+ * Supported hosts inject nothing: a line saying "everything is fine" every turn
+ * is noise, and noise is what makes the real warnings ignorable.
+ * @param {{ env?: Record<string, string | undefined>, resolve?: () => string | null, range?: string }} [options]
+ * @returns {{ version: string, source: string, range: string, supported: boolean | null, line: string }}
+ */
+export function probeHost({ env = process.env, resolve, range } = {}) {
+  const declared = typeof range === 'string' && range.length > 0 ? range : declaredHostRange()
+  const detected = detectHostVersion({ env, resolve })
+  const version = detected.version
+  if (version.length === 0 || declared.length === 0) {
+    return {
+      version,
+      source: detected.source,
+      range: declared,
+      supported: null,
+      line: `[宿主] 读不到宿主的版本，无法确认与 engines.dsh（${declared || '未声明'}）是否匹配；本插件的判定照常生效`,
+    }
+  }
+  let supported
+  try {
+    supported = satisfiesRange(version, declared)
+  } catch (error) {
+    return {
+      version,
+      source: detected.source,
+      range: declared,
+      supported: null,
+      line: `[宿主] 版本 ${version} 无法用声明的区间（${declared}）判定：${String(error?.message ?? error)}`,
+    }
+  }
+  if (supported) {
+    return { version, source: detected.source, range: declared, supported: true, line: '' }
+  }
+  return {
+    version,
+    source: detected.source,
+    range: declared,
+    supported: false,
+    line: `[宿主] dsh ${version} 不在实测区间（${declared}）内：宿主接缝可能已变，判定照常执行，但结论的可信度按未验证版本算`,
+  }
+}
+
+/** Whether the plugin's own manifest exists (guards the "no range" verdict). */
+export function hasManifest() {
+  return existsSync(MANIFEST)
+}

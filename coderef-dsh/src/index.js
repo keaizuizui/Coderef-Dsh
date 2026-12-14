@@ -21,6 +21,7 @@ import { sessionKey } from './guards/deny.js'
 import { createPreStepHandler, renderBansFromIntentSet } from './context/index.js'
 import { readDream } from './dream/read.js'
 import { createCapabilityProbe } from './health/capability.js'
+import { probeHost } from './health/host.js'
 import { createMemoryDigest } from './memory/digest.js'
 import {
   createChangeGuard,
@@ -892,6 +893,14 @@ export async function apply(ctx, config = {}) {
   /** Anything that should have been available and is not. Surfaced to the model. */
   const degradations = []
 
+  // 宿主版本探针：engines 只在插件管理器的市场路径上被校验，`file:` 安装、
+  // 手改 profile、从别的机器搬来的 profile 都会绕过它。插件自己问一次，
+  // 读不到版本就如实说「读不到」——不把「没能判断」冒充成「匹配」。
+  // 支持的版本注入空串：每轮都报告「一切正常」只会训练用户忽略真正的告警。
+  const host = probeHost()
+  if (host.supported === false) log.warn?.(`coderef-dsh ${host.line}`)
+  else log.debug?.(`coderef-dsh: host ${host.version || 'unknown'} (${host.source})`)
+
   // 默认关闭的治理开关不是"功能缺失"，而是"看起来有、实际没开"。和工具注册
   // 失败一样进 degradations，让 [能力] 段把它们说出来，不阻断、不抛错。
   const governanceGap = governanceDegradation({ roleGuards: roleGuardsEnabled, governance: governanceEnabled })
@@ -1564,6 +1573,7 @@ export async function apply(ctx, config = {}) {
           if (capability.length > 0) lines.push(capability)
         }
         if (degradations.length > 0) lines.push(`[能力] ${degradations.join('；')}`)
+        if (host.line.length > 0) lines.push(host.line)
         return lines.join('\n')
       },
       readExtra: async () => {
