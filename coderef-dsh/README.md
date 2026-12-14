@@ -287,7 +287,7 @@ node test/kernel-bridge.mjs      # 真跑 Python 内核（握手 / 版本 / 真�
 ```
 
 每份测试的项数会随批次变化，**不要在文档里写死**——`run-all` 每跑一次就报一次真数。
-最近一次全量实测（装好内核后）：**115 个测试文件，PASS 112 / SKIP 2 / FAIL 1 / NOCHECK 0，通过断言 1807 项**；缺内核环境时是 PASS 106 / SKIP 7 / FAIL 2 / 1779 项。唯一的 FAIL 是 `declarations-p0.mjs` 对 `coderef_verify_findings` 的期望过窄：内嵌内核把「符号存在、但缺陷路径没被证实」判为 `partially_confirmed`（`core/verify_findings.py` 里是合法结论），测试只认 `confirmed`；属内嵌快照与宿主测试口径不一致，已列为待决，不是本轮 UI 改动引入。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **58 条内核声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 62 个声明文件），另有默认注册的 **5 条宿主侧工具**，模型可见 **63 条**；开启治理阶段门后 64 条。全部经真 Host 的 `ctx.tools.getAll()` 验证注册成功（0.2 时代的 `definitions()` 已弃用；`test/metrics.mjs`、`test/pipeline.mjs` 两代都认）。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
+最近一次全量实测（装好内核后）：**115 个测试文件，PASS 113 / SKIP 2 / FAIL 0 / NOCHECK 0，通过断言 1868 项**；缺内核环境时是 PASS 106 / SKIP 7 / FAIL 2 / 1779 项。两个 SKIP 都不是失败：`interpret-repro.mjs` 是诊断脚本、默认不做断言（需 `--assert-clean`），`pipeline.mjs` 缺 harness checkout（需 `DSH_ROOT`）。`declarations-p0.mjs` 已按 5.X 语义收口：符号命中接受 `confirmed` / `partially_confirmed`，并新增「`file_exists_only` 不得判为 confirmed」的断言——仅文件存在不等于论断成立。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **58 条内核声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 62 个声明文件），另有默认注册的 **5 条宿主侧工具**，模型可见 **63 条**；开启治理阶段门后 64 条。全部经真 Host 的 `ctx.tools.getAll()` 验证注册成功（0.2 时代的 `definitions()` 已弃用；`test/metrics.mjs`、`test/pipeline.mjs` 两代都认）。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
 
 ### 为什么是 58 条内核声明：与 5.x 的 59 个相比收敛了什么
 
