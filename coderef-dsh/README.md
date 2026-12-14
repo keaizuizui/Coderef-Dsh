@@ -359,6 +359,7 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 | 会话启动 | `headless` 单轮任务退出码 0；`acp` 三轮均 `stopReason: end_turn`；`web` 监听并给出带 token 的入口 URL | 通过 |
 | 侧栏 client | web 启动图里出现 `/plugins/@local/dsh-coderef-ui/client.js&rev=…`，即 Client 半被宿主当作浏览器插件发布 | 通过（发布层面） |
 | 宿主版本探针 | `DSH_VERSION=0.3.0` 跑一轮：注入里出现 `[宿主] dsh 0.3.0 不在实测区间（>=0.2.2-rc.3 <=0.3.0-rc.1）内…`；不设该变量时读真实 manifest 判定为支持、不注入（不制造噪音） | 通过 |
+| **真 GUI（Chromium）** | headful Chrome 1440×1000 打开带 token 的入口，选替身模型发一轮：DOM 里 `.coderef-card` 在、`borderTop 1px`、`data-state=unknown`；右侧边栏挂载 `.coderef-assistant`，四态行渲染；无 pageerror / slot crash | 通过（证据 `.gui-evidence/gui-turn.png`） |
 
 同一套接缝还有可复跑的手工入口，不需要模型：
 
@@ -371,10 +372,25 @@ DSH_030_ROOT=/path/to/dsh-030 node scripts/verify-dsh-030.mjs
 它用发行包里的 `ToolsService` + `NativeToolRegistry` 装出真 registry，断言工具被收下且
 `getAll()` 枚举得到、只读工具能 `execute()`、CHANGE-02 拒绝削弱校验链的重写。
 
+### 真 GUI 实测暴露并修掉的三处问题
+
+1. **工具卡整块不显示**，console 只有 `slot entry crashed`（React #525）。根因：卡片层手搓
+   `$$typeof: react.element` 描述符，0.3 宿主的 React 19 只认 `react.transitional.element`，
+   元素被当成普通对象。改为入口把宿主的 `createElement` 递进来（`setElementFactory`），
+   Node 侧测试环境仍走描述符（`test/element-factory.mjs`）。
+2. **卡片没有样式**：`ASSISTANT_CSS` 只有 `.coderef-assistant*`，`.coderef-card*` 一条都没有，
+   真浏览器里是裸文本。补上，并按 `data-state` 用左边框区分 failed / unknown / pending / ok。
+3. **404 刷屏**：`/plugin/test-env/marks` 在 0.3 默认不存在，却被反复重试，一次实测刷出
+   9300+ 条 console 错误。改为 404 标记 `missing` 并记住，后续调用直接返回、不再发请求。
+
 **没验到的**：
 
-- 真模型驱动的多轮 GUI 交互（沙箱里没有宿主可用的模型凭据），所以侧栏卡片在真浏览器里的**渲染结果**没有看过，只验证到「bundle 被宿主发布」。
+- 真**模型**驱动的多轮 GUI 交互（沙箱里没有宿主可用的模型凭据）：渲染链路用替身模型跑通了，
+  但结论摘要的语义质量不在这次验证范围内。
 - `0.3.0` 正式版与 `0.3.0-rc.2`：没有实测，也不在 `engines` 区间内。
-- Client 半的构建：`npm run bundle` 已改为本地 esbuild（`build/client-bundle.mjs`），不再引用仓库外的 `packages/client/tsdown.client.ts`；`test/client-bundle.mjs` 锁住「产物能被真实 loader 取到 apply/inject、只向宿主借 react」。但它产出的包**没有**在真浏览器里点过，见上一条。
+- `npm run bundle` 已改为本地 esbuild（`build/client-bundle.mjs`），不再引用仓库外的
+  `packages/client/tsdown.client.ts`；`test/client-bundle.mjs` 锁住产物形状与卡片样式。
+  最后一次「404 闸」改动只做了单测（18 项）与重建，没有再跑一遍 GUI：验证环境里的临时目录
+  被清空两次，重建后又因慢机器 CDP 超时中断，未取到该版本的完整 DOM 结论。
 
 
