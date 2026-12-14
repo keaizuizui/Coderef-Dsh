@@ -543,6 +543,8 @@ check('Move 块里顺手删守卫：源文件同样进入退化检查', () => {
   assert.ok(reason, 'Move 同时删除校验，不能因为换了路径就跳过检查')
   // 2 → 0 会先命中 CHANGE-02；无论哪条先命中，关键是「删守卫被看见了」。
   assert.match(reason, /CHANGE-0[235]/)
+  // 拒绝信息要说「源 → 目的」，不能只报已经搬走的源路径。
+  assert.match(reason, /src\/hop\.js → src\/hop-v2\.js/)
 })
 
 seed('src/victim.test.js', 'export const victim = 1\n')
@@ -574,6 +576,142 @@ check('纯搬家（内容不变、目的不存在）放行，不误伤', () => {
       input: '*** Begin Patch\n*** Update File: src/pure-guarded.js\n*** Move to: src/pure-guarded-v2.js\n*** End Patch',
     },
   }), undefined)
+})
+
+seed('src/lex-target.js', [
+  'export function lexHelper(x) {',
+  "  if (!x) throw new Error('x')",
+  '  return x',
+  '}',
+].join('\n'))
+seed('src/lex-tpl.js', 'export const v = `${lexHelper(1)}`\n')
+
+check('模板插值 ${…} 里的调用仍算引用，CHANGE-06 拦截', () => {
+  // 旧的正则整段清空模板字面量，会把插值里的真实调用一起吞掉。
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/lex-target.js',
+        '@@',
+        '-export function lexHelper(x) {',
+        '+export function lexHelperV2(x) {',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.ok(reason)
+  assert.match(reason, /CHANGE-06/)
+  assert.match(reason, /lex-tpl\.js/)
+})
+
+seed('src/fstr_target.py', [
+  'def fstr_helper(x):',
+  '    if not x:',
+  "        raise ValueError('x')",
+  '    return x',
+].join('\n'))
+seed('src/fstr_user.py', 'def use():\n    return f"{fstr_helper(1)}"\n')
+
+check('Python f-string 表达式里的调用仍算引用，CHANGE-06 拦截', () => {
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/fstr_target.py',
+        '@@',
+        '-def fstr_helper(x):',
+        '+def fstr_helper_v2(x):',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.ok(reason)
+  assert.match(reason, /CHANGE-06/)
+  assert.match(reason, /fstr_user\.py/)
+})
+
+seed('src/apos_target.js', [
+  'export function aposHelper(x) {',
+  "  if (!x) throw new Error('x')",
+  '  return x',
+  '}',
+].join('\n'))
+seed('src/apos_user.js', 'const label = "it\'s"; export const v = aposHelper(1); export const other = \'x\'\n')
+
+check('"it\'s" 同行引号错配不再吞掉真实调用', () => {
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/apos_target.js',
+        '@@',
+        '-export function aposHelper(x) {',
+        '+export function aposHelperV2(x) {',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.ok(reason)
+  assert.match(reason, /CHANGE-06/)
+  assert.match(reason, /apos_user\.js/)
+})
+
+seed('src/cmt_target.js', [
+  'export function cmtHelper(x) {',
+  "  if (!x) throw new Error('x')",
+  '  return x',
+  '}',
+].join('\n'))
+seed('src/cmt_user.js', "/* don't */ export const v = cmtHelper(1); export const other = 'x'\n")
+
+check('块注释里的撇号不再吞掉注释后的真实调用', () => {
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/cmt_target.js',
+        '@@',
+        '-export function cmtHelper(x) {',
+        '+export function cmtHelperV2(x) {',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.ok(reason)
+  assert.match(reason, /CHANGE-06/)
+  assert.match(reason, /cmt_user\.js/)
+})
+
+seed('src/floor_target.py', [
+  'def floor_helper(x):',
+  '    if not x:',
+  "        raise ValueError('x')",
+  '    return x',
+].join('\n'))
+seed('src/floor_user.py', 'def use(n):\n    return n // 2 + floor_helper(n)\n')
+
+check('Python // 是整除，不能当注释截断掉后面的调用', () => {
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/floor_target.py',
+        '@@',
+        '-def floor_helper(x):',
+        '+def floor_helper_v2(x):',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.ok(reason)
+  assert.match(reason, /CHANGE-06/)
+  assert.match(reason, /floor_user\.py/)
 })
 
 console.log(`\n${passed} checks passed`)
