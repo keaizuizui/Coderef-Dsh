@@ -1,0 +1,308 @@
+{
+  "_comment": "真内核 core.mcp_server 返回体（Python 样例项目：pkg/app.py 调 pkg/util.py::helper）。用于声明渲染的显式 mock；真集成用例见 parity-tools.mjs。",
+  "query_stats": {
+    "node_count": 4,
+    "edge_count": 4,
+    "node_types": {
+      "function": 2,
+      "module": 2
+    },
+    "edge_types": {
+      "CALLS": 1,
+      "CONTAINS": 2,
+      "IMPORTS": 1
+    },
+    "calls": 1,
+    "built_at": "2026-12-14 18:36:35",
+    "built_by": "mcp_memory_sync",
+    "built_mode": "full",
+    "ast_files": "2",
+    "project_path": "<project>",
+    "db_path": "<project>/cache/kg/91d34fda18c7.db",
+    "constant_scope": {
+      "rule": "全大写命名（len(name)>1 且 name.isupper()，不要求下划线），且值为字面量（str/int/float/bool/None）",
+      "excluded": "容器字面量、函数调用等表达式赋值不计为常量",
+      "counted": 0,
+      "note": "收不束的常量由项目白名单/文档口径治理，不追求 100% 覆盖"
+    },
+    "function_scope": {
+      "rule": "function 节点仅含模块顶层函数；类方法为独立 method 节点；函数体内嵌套与条件内定义不收录",
+      "counted": 2,
+      "note": "存在性判定请用 node 的 file_path + start_line 复核；不要把公有函数计数当作顶层函数数"
+    },
+    "kg_built_at": "2026-12-14 18:36:35",
+    "kg_note": "知识图谱构建于 2026-12-14 18:36:35，仅当本次运行 coderef_audit/coderef_docs/coderef_architecture 后才会重建；若代码有改动，请先重建图谱再查询。",
+    "stale": false,
+    "kg_freshness": {
+      "stale_reason": "",
+      "kg_built_at": "2026-12-14 18:36:35",
+      "latest_code_mtime": "2026-12-14 18:36:33",
+      "changed_files_since_kg": 0,
+      "mode": "warn",
+      "refresh_action": "coderef_memory(action=sync, mode=incr)"
+    },
+    "freshness": {
+      "artifacts_used": [
+        {
+          "key": "kg_db",
+          "name": "知识图谱",
+          "exists": true,
+          "path": "cache/kg/91d34fda18c7.db",
+          "modified_at": "2026-12-14 18:36:35",
+          "age_days": 0,
+          "stale_by_age": false,
+          "code_newer": false,
+          "refresh_hint": "coderef_memory(action=sync) 或重跑 coderef_audit"
+        }
+      ],
+      "code_newer": false,
+      "stale_reason": "",
+      "refresh_action": "",
+      "latest_code_mtime": "2026-12-14 18:36:33"
+    }
+  },
+  "query_call_graph": {
+    "nodes": [
+      {
+        "id": "func:pkg/app:run",
+        "type": "function",
+        "name": "run",
+        "file_path": "<project>/pkg/app.py",
+        "start_line": 4,
+        "end_line": 5,
+        "props": {
+          "params": [],
+          "doc": "",
+          "return_type": ""
+        }
+      },
+      {
+        "id": "func:pkg/util:helper",
+        "type": "function",
+        "name": "helper",
+        "file_path": "<project>/pkg/util.py",
+        "start_line": 1,
+        "end_line": 2,
+        "props": {
+          "params": [
+            "x"
+          ],
+          "doc": "",
+          "return_type": ""
+        }
+      }
+    ],
+    "edges": [
+      {
+        "source": "func:pkg/app:run",
+        "target": "func:pkg/util:helper",
+        "type": "CALLS",
+        "props": {}
+      }
+    ],
+    "total": 1,
+    "kg_built_at": "2026-12-14 18:36:35",
+    "kg_note": "知识图谱构建于 2026-12-14 18:36:35，仅当本次运行 coderef_audit/coderef_docs/coderef_architecture 后才会重建；若代码有改动，请先重建图谱再查询。",
+    "stale": false,
+    "kg_freshness": {
+      "stale_reason": "",
+      "kg_built_at": "2026-12-14 18:36:35",
+      "latest_code_mtime": "2026-12-14 18:36:33",
+      "changed_files_since_kg": 0,
+      "mode": "warn",
+      "refresh_action": "coderef_memory(action=sync, mode=incr)"
+    },
+    "freshness": {
+      "artifacts_used": [
+        {
+          "key": "kg_db",
+          "name": "知识图谱",
+          "exists": true,
+          "path": "cache/kg/91d34fda18c7.db",
+          "modified_at": "2026-12-14 18:36:35",
+          "age_days": 0,
+          "stale_by_age": false,
+          "code_newer": false,
+          "refresh_hint": "coderef_memory(action=sync) 或重跑 coderef_audit"
+        }
+      ],
+      "code_newer": false,
+      "stale_reason": "",
+      "refresh_action": "",
+      "latest_code_mtime": "2026-12-14 18:36:33"
+    }
+  },
+  "query_relations": {
+    "nodes": [
+      {
+        "id": "func:pkg/app:run",
+        "type": "function",
+        "name": "run",
+        "file_path": "<project>/pkg/app.py",
+        "start_line": 4,
+        "end_line": 5,
+        "props": {
+          "params": [],
+          "doc": "",
+          "return_type": ""
+        }
+      },
+      {
+        "id": "func:pkg/util:helper",
+        "type": "function",
+        "name": "helper",
+        "file_path": "<project>/pkg/util.py",
+        "start_line": 1,
+        "end_line": 2,
+        "props": {
+          "params": [
+            "x"
+          ],
+          "doc": "",
+          "return_type": ""
+        }
+      },
+      {
+        "id": "mod:pkg/app",
+        "type": "module",
+        "name": "app",
+        "file_path": "<project>/pkg/app.py",
+        "start_line": 0,
+        "end_line": 0,
+        "props": {
+          "language": "python"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "source": "func:pkg/app:run",
+        "target": "func:pkg/util:helper",
+        "type": "CALLS",
+        "props": {
+          "line": 5,
+          "full_name": "helper",
+          "keyword_args": []
+        }
+      },
+      {
+        "source": "mod:pkg/app",
+        "target": "func:pkg/app:run",
+        "type": "CONTAINS",
+        "props": {}
+      }
+    ],
+    "total": 2,
+    "kg_built_at": "2026-12-14 18:36:35",
+    "kg_note": "知识图谱构建于 2026-12-14 18:36:35，仅当本次运行 coderef_audit/coderef_docs/coderef_architecture 后才会重建；若代码有改动，请先重建图谱再查询。",
+    "stale": false,
+    "kg_freshness": {
+      "stale_reason": "",
+      "kg_built_at": "2026-12-14 18:36:35",
+      "latest_code_mtime": "2026-12-14 18:36:33",
+      "changed_files_since_kg": 0,
+      "mode": "warn",
+      "refresh_action": "coderef_memory(action=sync, mode=incr)"
+    },
+    "freshness": {
+      "artifacts_used": [
+        {
+          "key": "kg_db",
+          "name": "知识图谱",
+          "exists": true,
+          "path": "cache/kg/91d34fda18c7.db",
+          "modified_at": "2026-12-14 18:36:35",
+          "age_days": 0,
+          "stale_by_age": false,
+          "code_newer": false,
+          "refresh_hint": "coderef_memory(action=sync) 或重跑 coderef_audit"
+        }
+      ],
+      "code_newer": false,
+      "stale_reason": "",
+      "refresh_action": "",
+      "latest_code_mtime": "2026-12-14 18:36:33"
+    }
+  },
+  "memory_stats": {
+    "status": "ok",
+    "engine": "graph",
+    "query_type": "stats",
+    "node_count": 4,
+    "edge_count": 4,
+    "node_types": {
+      "function": 2,
+      "module": 2
+    },
+    "edge_types": {
+      "CALLS": 1,
+      "CONTAINS": 2,
+      "IMPORTS": 1
+    },
+    "calls": 1,
+    "built_at": "2026-12-14 18:36:35",
+    "built_by": "mcp_memory_sync",
+    "built_mode": "full",
+    "ast_files": "2",
+    "project_path": "<project>",
+    "db_path": "<project>/cache/kg/91d34fda18c7.db",
+    "constant_scope": {
+      "rule": "全大写命名（len(name)>1 且 name.isupper()，不要求下划线），且值为字面量（str/int/float/bool/None）",
+      "excluded": "容器字面量、函数调用等表达式赋值不计为常量",
+      "counted": 0,
+      "note": "收不束的常量由项目白名单/文档口径治理，不追求 100% 覆盖"
+    },
+    "function_scope": {
+      "rule": "function 节点仅含模块顶层函数；类方法为独立 method 节点；函数体内嵌套与条件内定义不收录",
+      "counted": 2,
+      "note": "存在性判定请用 node 的 file_path + start_line 复核；不要把公有函数计数当作顶层函数数"
+    },
+    "tool": "coderef_memory"
+  },
+  "memory_call_graph": {
+    "status": "ok",
+    "engine": "graph",
+    "query_type": "call_graph",
+    "total": 1,
+    "results": [
+      {
+        "id": "func:pkg/app:run",
+        "type": "function",
+        "name": "run",
+        "file_path": "<project>/pkg/app.py",
+        "start_line": 4,
+        "end_line": 5,
+        "props": {
+          "params": [],
+          "doc": "",
+          "return_type": ""
+        }
+      },
+      {
+        "id": "func:pkg/util:helper",
+        "type": "function",
+        "name": "helper",
+        "file_path": "<project>/pkg/util.py",
+        "start_line": 1,
+        "end_line": 2,
+        "props": {
+          "params": [
+            "x"
+          ],
+          "doc": "",
+          "return_type": ""
+        }
+      }
+    ],
+    "edges": [
+      {
+        "source": "func:pkg/app:run",
+        "target": "func:pkg/util:helper",
+        "type": "CALLS",
+        "props": {}
+      }
+    ],
+    "tool": "coderef_memory",
+    "project_path": "<project>"
+  }
+}

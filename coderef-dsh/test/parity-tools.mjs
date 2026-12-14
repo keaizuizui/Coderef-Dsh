@@ -2,10 +2,22 @@
  * 能力对齐回补：coderef_query / coderef_memory / coderef_dream 的声明面。
  *
  * 这三个工具在 6.X 曾被整体移出工具面，模型侧因此没有图谱查询、语义记忆
- * 检索与梦的草稿/评估入口。本测试只验声明契约（参数映射、内容断言、渲染、
- * 只读边界），不要求真内核；真内核路径由 tool-contract-matrix 的 M9 覆盖。
+ * 检索与梦的草稿/评估入口。
+ *
+ * 两类用例，界限写死在这里，别再混用：
+ *   A. 声明契约（显式 mock）：参数映射、内容断言、渲染、只读边界。
+ *      stats / relations / call_graph 的 mock 直接读
+ *      `test/fixtures/kernel-answers.json`——那是从真内核 core.mcp_server
+ *      捕获的返回体，不是手写的理想形状。旧 fixture 自造 query_type /
+ *      type_counts / from-to，把「内核不回显 query_type」这个真问题盖住了。
+ *   B. 真集成（需内核）：建真图谱，经工厂 call() 打真内核，核对 stats 与
+ *      调用边的模型可见文本。缺内核时如实 skipped，不算 PASS。
  */
 import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { createKernelTool } from '../src/tools/factory.js'
 import { KERNEL_TOOL_SPECS } from '../src/tools/registry.js'
@@ -24,9 +36,18 @@ import {
   shapeDreamResult,
 } from '../src/tools/declarations/dream.js'
 
+const HERE = dirname(fileURLToPath(import.meta.url))
+const REPO = resolve(HERE, '..')
+const FIXTURE = JSON.parse(readFileSync(join(HERE, 'fixtures', 'kernel-answers.json'), 'utf8'))
+
 let passed = 0
 const check = (label, fn) => {
   fn()
+  passed += 1
+  console.log(`  ok  ${label}`)
+}
+const checkAsync = async (label, fn) => {
+  await fn()
   passed += 1
   console.log(`  ok  ${label}`)
 }
@@ -71,7 +92,7 @@ check('宿主侧 5 条工具仍不进内核表（口径分离）', () => {
   }
 })
 
-console.log('\n# coderef_query')
+console.log('\n# coderef_query（声明契约，mock = 真内核捕获体）')
 
 check('九种 5.X 查询类型全部保留，project_path 不来自模型', () => {
   assert.deepEqual([...QUERY_TYPES], ['stats', 'entity', 'callers', 'callees', 'impact', 'relations', 'file_entities', 'search', 'call_graph'])
@@ -92,6 +113,17 @@ check('非法 query_type 在参数映射阶段就拒绝，不发给内核', asyn
   assert.equal(backend.calls.length, 0, '非法参数不该发出内核调用')
 })
 
+check('缺必填参数显式报错，不把空查询的 0 命中当结论', async () => {
+  const { backend, tool } = build(queryToolSpec, { nodes: [], total: 0 })
+  for (const [queryType, missing] of [['callers', /func_name/], ['impact', /file_path/], ['relations', /node_id/], ['search', /keyword/]]) {
+    const outcome = await tool.call({ query_type: queryType })
+    assert.equal(outcome.isError, true, `${queryType} 缺参必须报错`)
+    assert.match(outcome.error.message, missing)
+    assert.match(outcome.error.message, /0 命中/)
+  }
+  assert.equal(backend.calls.length, 0, '缺参不该发出内核调用')
+})
+
 check('缺图谱的错误信封被判否，不渲染成 0 结果', () => {
   const verdict = assertQueryResult({ error: '知识图谱不存在，请先运行 coderef_audit/coderef_docs/coderef_architecture' })
   assert.equal(verdict.ok, false)
@@ -109,33 +141,32 @@ check('callers 的 0 命中是有效答案，但会提示不要读成「项目�
   assert.match(text, /图谱构建于 2026-12-14 10:00/)
 })
 
-check('stats 缺 node_count/edge_count 判否；正常 stats 渲染计数', () => {
-  assert.equal(assertQueryResult({ query_type: 'stats', node_count: 2 }).ok, false)
-  const stats = {
-    query_type: 'stats',
-    node_count: 12,
-    edge_count: 7,
-    type_counts: { function: 9, module: 3 },
-    edge_type_counts: { CALLS: 7 },
-  }
+check('真内核 stats 没有 query_type：按形状识别并渲染 node_types/edge_types', () => {
+  const stats = FIXTURE.query_stats
+  // 这条断言就是 P0-1 的回归闸：真内核不回显 query_type，任何靠它分派
+  // 的实现都会把 stats 判成「缺少 nodes 数组」。
+  assert.equal('query_type' in stats, false, '真内核 stats 返回体不含 query_type')
   assert.equal(assertQueryResult(stats).ok, true)
   const text = shapeQueryResult(stats)
-  assert.match(text, /12 节点 \/ 7 边/)
-  assert.match(text, /function=9/)
+  assert.match(text, new RegExp(`${stats.node_count} 节点 / ${stats.edge_count} 边`))
+  assert.match(text, /function=2/)
+  assert.match(text, /CALLS=1/)
+  assert.equal(assertQueryResult({ query_type: 'stats', node_count: 2 }).ok, false, '缺 edge_count 不能当统计')
 })
 
-check('relations 缺 edges 判否；节点渲染带类型与位置', () => {
+check('relations/call_graph 的边按 source/target 渲染，不被静默丢弃', () => {
   assert.equal(assertQueryResult({ query_type: 'relations', nodes: [], total: 0 }).ok, false)
-  const result = {
-    query_type: 'relations',
-    total: 1,
-    nodes: [{ id: 'n1', type: 'function', name: 'run', file_path: 'src/a.js', start_line: 3 }],
-    edges: [{ from: 'n0', to: 'n1', type: 'CALLS' }],
-  }
-  assert.equal(assertQueryResult(result).ok, true)
-  const text = shapeQueryResult(result)
-  assert.match(text, /\[function\] run — src\/a\.js:3/)
-  assert.match(text, /n0 → n1（CALLS）/)
+  const relations = FIXTURE.query_relations
+  assert.equal('query_type' in relations, false, '真内核 query 返回体不含 query_type')
+  assert.ok(relations.edges.length > 0, 'fixture 必须带真边')
+  assert.equal(assertQueryResult(relations).ok, true)
+  const text = shapeQueryResult(relations)
+  assert.match(text, /\[function\] run — /)
+  assert.match(text, /func:pkg\/app:run → func:pkg\/util:helper（CALLS）/)
+
+  const callGraph = FIXTURE.query_call_graph
+  const graphText = shapeQueryResult(callGraph)
+  assert.match(graphText, /func:pkg\/app:run → func:pkg\/util:helper（CALLS）/)
 })
 
 check('query_type 前置在 buildArgs 校验（不经工厂也不漏）', () => {
@@ -144,7 +175,7 @@ check('query_type 前置在 buildArgs 校验（不经工厂也不漏）', () => 
   assert.throws(() => spec.buildArgs({}, { projectRoot: '/project' }), /query_type 必须是/)
 })
 
-console.log('\n# coderef_memory')
+console.log('\n# coderef_memory（声明契约，mock = 真内核捕获体）')
 
 check('只暴露 query/quality 两个只读动作，不含 sync', () => {
   assert.deepEqual([...MEMORY_ACTIONS], ['query', 'quality'])
@@ -169,7 +200,7 @@ check('quality 强制 auto_fix=false，模型不能借体检改记忆', async ()
 check('query 同样强制同步，拿到可断言的结果而不是 task_id', () => {
   const backend = fakeBackend({ status: 'ok', results: [], total: 0 })
   const spec = memoryToolSpec({ backend, projectRoot: '/project' })
-  assert.equal(spec.buildArgs({ action: 'query' }, { projectRoot: '/p' }).background, false)
+  assert.equal(spec.buildArgs({ action: 'query', keyword: 'run' }, { projectRoot: '/p' }).background, false)
 })
 
 check('relations 把 node_id 映射为内核约定的 keyword', () => {
@@ -181,6 +212,34 @@ check('relations 把 node_id 映射为内核约定的 keyword', () => {
   )
   assert.equal(mapped.keyword, 'n42')
   assert.equal(mapped.query_type, 'relations')
+})
+
+check('结构查询缺必填参数显式报错，不返回「0 条」', () => {
+  const backend = fakeBackend({ status: 'ok', results: [], total: 0 })
+  const spec = memoryToolSpec({ backend, projectRoot: '/project' })
+  for (const queryType of ['semantic', 'search', 'entity', 'callers', 'impact', 'relations', 'call_graph']) {
+    assert.throws(
+      () => spec.buildArgs({ action: 'query', query_type: queryType }, { projectRoot: '/p' }),
+      /缺少必填参数/,
+      `${queryType} 缺参必须报错`,
+    )
+  }
+})
+
+check('真内核 stats 没有 results/total：按形状识别，不渲染成 0 条', () => {
+  const stats = FIXTURE.memory_stats
+  assert.equal('results' in stats, false, '真内核 memory stats 没有 results')
+  assert.equal(assertMemoryResult(stats).ok, true)
+  const text = shapeMemoryResult(stats)
+  assert.match(text, new RegExp(`记忆图谱：${stats.node_count} 节点 / ${stats.edge_count} 边`))
+  assert.match(text, /function=2/)
+})
+
+check('memory 的 relations/call_graph 边也进模型可见文本', () => {
+  const callGraph = FIXTURE.memory_call_graph
+  assert.ok(callGraph.edges.length > 0, 'fixture 必须带真边')
+  const text = shapeMemoryResult(callGraph)
+  assert.match(text, /func:pkg\/app:run → func:pkg\/util:helper（CALLS）/)
 })
 
 check('语义检索缺记忆库时判否；降级会如实说明', () => {
@@ -210,8 +269,8 @@ check('quality 体检渲染覆盖率与发现，并声明不自动修复', () =>
 check('limit 被夹到上限，0/负数回到默认值', () => {
   const backend = fakeBackend({ status: 'ok', results: [], total: 0 })
   const spec = memoryToolSpec({ backend, projectRoot: '/project' })
-  assert.equal(spec.buildArgs({ action: 'query', limit: 9999 }, { projectRoot: '/p' }).limit, 50)
-  assert.equal(spec.buildArgs({ action: 'query', limit: 0 }, { projectRoot: '/p' }).limit, 10)
+  assert.equal(spec.buildArgs({ action: 'query', keyword: 'x', limit: 9999 }, { projectRoot: '/p' }).limit, 50)
+  assert.equal(spec.buildArgs({ action: 'query', keyword: 'x', limit: 0 }, { projectRoot: '/p' }).limit, 10)
 })
 
 console.log('\n# coderef_dream')
@@ -283,5 +342,86 @@ check('非 ok 状态如实判否，不把失败当空结果', () => {
   assert.equal(verdict.ok, false)
   assert.match(verdict.reason, /非法 action/)
 })
+
+console.log('\n# 真内核集成（缺内核则 skipped，不算 PASS）')
+{
+  const { resolveKernelPython } = await import('./helpers/kernel-python.mjs')
+  const python = resolveKernelPython({ repoRoot: REPO }).python
+  const home = process.env.CODEREF_HOME ?? join(REPO, 'mods', 'coderef-ai')
+  if (!python || !existsSync(join(home, 'core', 'mcp_server.py'))) {
+    console.log(`  --  skipped: kernel not installed (${python ?? '请设置 CODEREF_PYTHON'})`)
+  } else {
+    const { createBackend } = await import('../src/backend/client.js')
+    const { createGraphKeeper } = await import('../src/graph/keeper.js')
+    const quiet = { info() {}, warn() {}, error() {}, debug() {} }
+    const backend = createBackend({
+      command: python,
+      args: ['-m', 'core.mcp_server'],
+      cwd: home,
+      env: { CODEREF_TOOL_PROFILE: 'full', CODEREF_AUTO_SETUP: '0', PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
+      timeoutMs: 300_000,
+    })
+    const root = mkdtempSync(join(tmpdir(), 'coderef-parity-real-'))
+    mkdirSync(join(root, 'pkg'), { recursive: true })
+    writeFileSync(join(root, 'pkg', 'util.py'), 'def helper(x):\n    return x + 1\n')
+    writeFileSync(join(root, 'pkg', 'app.py'), 'from pkg.util import helper\n\n\ndef run():\n    return helper(1)\n')
+
+    const keeper = createGraphKeeper({
+      backend,
+      projectRoot: () => root,
+      log: quiet,
+      options: { watch: false, debounceMs: 10, minIntervalMs: 0, deadlineMs: 240_000 },
+    })
+    const built = await keeper.refresh('parity')
+    await checkAsync('真内核建图成功（stats 与边都有真实数据）', async () => {
+      assert.equal(built, true, keeper.status().lastError)
+      const raw = await backend.call('coderef_query', { project_path: root, query_type: 'stats' }, { timeoutMs: 120_000 })
+      assert.ok(raw.node_count > 0 && raw.edge_count > 0, '样例项目应产生节点与边')
+    })
+    keeper.close()
+
+    const exec = { agent: { session: { id: 'parity' } } }
+    const queryTool = createKernelTool(queryToolSpec({ backend, projectRoot: root }))
+    const memoryTool = createKernelTool(memoryToolSpec({ backend, projectRoot: root }))
+
+    await checkAsync('coderef_query(stats) 过真内核：不报断言失败，且带类型计数', async () => {
+      const raw = await backend.call('coderef_query', { project_path: root, query_type: 'stats' }, { timeoutMs: 120_000 })
+      assert.equal('query_type' in raw, false, '内核 stats 仍不回显 query_type（P0-1 的成因）')
+      const outcome = await queryTool.call({ query_type: 'stats' }, exec)
+      assert.equal(outcome.isError, false, outcome.error?.message)
+      const text = textOf(outcome)
+      assert.match(text, new RegExp(`${raw.node_count} 节点 / ${raw.edge_count} 边`))
+      assert.match(text, /function=\d+/)
+    })
+
+    await checkAsync('coderef_query(call_graph) 过真内核：调用边可见', async () => {
+      const outcome = await queryTool.call({ query_type: 'call_graph', func_name: 'run' }, exec)
+      assert.equal(outcome.isError, false, outcome.error?.message)
+      const text = textOf(outcome)
+      assert.match(text, /→/)
+      assert.match(text, /CALLS/)
+    })
+
+    await checkAsync('coderef_memory(stats) 过真内核：不报断言失败', async () => {
+      const outcome = await memoryTool.call({ action: 'query', query_type: 'stats' }, exec)
+      assert.equal(outcome.isError, false, outcome.error?.message)
+      assert.match(textOf(outcome), /记忆图谱：\d+ 节点 \/ \d+ 边/)
+    })
+
+    await checkAsync('coderef_memory(call_graph) 过真内核：调用边可见', async () => {
+      const outcome = await memoryTool.call({ action: 'query', query_type: 'call_graph', func_name: 'run' }, exec)
+      assert.equal(outcome.isError, false, outcome.error?.message)
+      assert.match(textOf(outcome), /→[\s\S]*CALLS/)
+    })
+
+    await checkAsync('缺必填参数在真内核路径上仍然显式报错', async () => {
+      const outcome = await queryTool.call({ query_type: 'callers' }, exec)
+      assert.equal(outcome.isError, true)
+      assert.match(outcome.error.message, /缺少必填参数 func_name/)
+    })
+
+    backend.close()
+  }
+}
 
 console.log(`\n${passed} checks passed`)
