@@ -400,10 +400,10 @@ DSH_030_ROOT=/path/to/dsh-030 node scripts/verify-dsh-030.mjs
   不监听端口）。补上 web-app bundle 后启动正常，卡片与侧栏入口都在（证据
   `.gui-evidence/gui-clean-profile.png`：`.coderef-card` 高 112px、`borderTop 1px`、
   `data-state=unknown`、标题「这次的度量结果」；右侧「开始」页出现「项目助理」入口卡片；
-  console error 0、pageerror 0、`test-env/marks` 请求 0）。助手面板本身在自动化里没被点开
-  （点到了相邻的「工作区文件」入口，面板切成「文件」），`.coderef-assistant` 挂载未取到证据。
+  console error 0、pageerror 0、`test-env/marks` 请求 0）。助手面板的挂载与四态行见下一节
+  （原先在自动化里点到的是相邻「工作区文件」入口，已单独定位并修掉 OOM 后取得证据）。
 
-### 未通过：打开「项目助理」面板会把 Chromium 撑爆
+### 已修复：打开「项目助理」面板会把 Chromium 撑爆
 
 精确定位到入口后（`div._entryCell`，356×66，文本「项目助理」）点下去，**浏览器进程当场被杀**，
 headful / headless、4 个全新 profile、4 次尝试全部复现，堆上限 `--max-old-space-size=384` 也拦不住。
@@ -414,11 +414,34 @@ Memory cgroup out of memory: Killed process … (chrome) total-vm:1518726008kB, 
 ```
 
 即渲染进程涨到 7.6 GB 被容器 OOM 杀。对照实验：同样位置点「工作区文件」打开「文件」面板，
-进程不退出——所以触发点在**我们这一侧的助手面板**，不是宿主面板本身。
+进程不退出——触发点在**我们这一侧的助手面板**。
 
-这条**没有修**：`.coderef-assistant` 与四态行在真 GUI 里没有取到证据，不能算通过。
-按现有信息只能定位到「面板挂载即大量分配」，下一步应在有更足内存的桌面环境里看 DOM 内存快照，
-判断是四态列表的重复订阅（`useSyncExternalStore` 快照每次返回新对象 → 无限重渲染）还是
-observer 在面板挂载时反复重建。这一条是当前最需要作者决策的风险项。
+根因是**渲染期副作用**，不是内存不够：
+
+```
+AssistantBody 渲染 → props.observe() → 读一次 /plugin/test-env/marks
+→ publishTestEnv 写 store → 同步通知所有 listener → useSyncExternalStore 重渲染
+→ 又调 props.observe() → 又读表 → 又写 store → …（微任务里自转）
+```
+
+每圈都新建快照对象、`JSON.stringify` 落 localStorage、重建整棵元素树，堆一路涨到被 cgroup 杀掉。
+jsdom + react-dom 真挂载（`coderef-ui/test/assistant-mount.mjs`）复现：修复前 observe 被调 21 次
+（用例在 20 次熔断）、`getSnapshot` 返回 21 种不同引用；修复后 observe 1 次、快照引用 ≤2
+（首帧 `EMPTY` + 一次真实写入）。
+
+修复四处：
+- `src/client/sidebar.js`：`observe` 移出渲染期，改在 `useEffect` 里执行，并用 `useRef` 按 sessionId 记忆——只启动一次；
+- `src/client/index.js`：`startObserving` 按会话幂等（重复挂载不再读表/写库）；`hooks.assistant` 每个会话只建一份，`getSnapshot`/`subscribe` 身份稳定；
+- `src/client/store.js`：`publishTestEnv` 内容与上次相同则空操作（不换快照引用、不写盘、不通知）；
+- `src/harness-api.js`：补二次导出 `useEffect` / `useRef`（业务源码仍不出现 `react` 字面量）。
+
+回归测试（`node test/assistant-mount.mjs`，4 项，已并入 UI 全量）：挂载渲染 ≤4 次且 observe ≤1 次、
+无写入时 `getSnapshot` 引用稳定、重渲染不新增订阅（活跃订阅恒为 1）、相同配对表重复写入不产生新快照也不通知。
+
+真 GUI 复验（dsh 0.3.0-rc.1、全新 Chrome profile、900×700、未加内存限制参数）：点开面板后
+`.coderef-assistant` 在 DOM，四态行「常驻审计 / 人话报告 / 屎山治理 / 创新传播」全部渲染，
+`JSHeapUsedSize` 29MB → 8 秒后 29MB → 再发一轮消息后 30MB（不再增长），`test-env/marks` 只请求 1 次，
+console 仅剩该路由的 404（0.3 默认不带 ui-test-env 的 node 半，已知项），pageerror 0。
+证据 `.gui-evidence/gui-assistant-pane.png`。
 
 
