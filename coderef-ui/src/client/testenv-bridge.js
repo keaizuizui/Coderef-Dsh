@@ -22,9 +22,19 @@ export const TEST_ENV_ROUTE = '/plugin/test-env'
  */
 let routeMissing = false
 
+/**
+ * 同一个 404 只该发一次请求。
+ *
+ * 侧栏是多会话同时挂载的：三个会话同时进 `fetchMarks()` 时，谁都还没拿到 404，
+ * `routeMissing` 就还是 false——实测一次面板打开会并发发出 3 条请求、3 条 404。
+ * 所以除了「记住 404」，还要把**进行中的那一次**共享出去。
+ */
+let inFlight = null
+
 /** 仅供测试：清掉 404 记忆，避免用例之间互相污染。 */
 export function __resetTestEnvRoute() {
   routeMissing = false
+  inFlight = null
 }
 
 /**
@@ -36,6 +46,22 @@ export function __resetTestEnvRoute() {
 export async function fetchMarks(fetchImpl = globalThis.fetch) {
   if (typeof fetchImpl !== 'function') return { ok: false, marks: {} }
   if (routeMissing) return { ok: false, marks: {}, missing: true }
+  // 并发进来的调用共享同一次请求，避免「还没记住 404，先各发一条」。
+  if (inFlight !== null) return inFlight
+  inFlight = readMarks(fetchImpl)
+  try {
+    return await inFlight
+  } finally {
+    inFlight = null
+  }
+}
+
+/**
+ * 真正发请求的那一段，只由 fetchMarks 的共享逻辑调用。
+ * @param {typeof fetch} fetchImpl
+ * @returns {Promise<{ok: boolean, marks: Record<string, string>, missing?: boolean}>}
+ */
+async function readMarks(fetchImpl) {
   try {
     const response = await fetchImpl(`${TEST_ENV_ROUTE}/marks`, { credentials: 'same-origin' })
     // 404 = 这条路由在宿主里根本不存在（0.3 默认不带 ui-test-env 的 node 半）。

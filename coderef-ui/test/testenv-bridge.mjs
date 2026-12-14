@@ -126,3 +126,20 @@ test('配对表读不到：回退注入并标注读不到', () => {
 test('两者都没有：空串，不编造环境', () => {
   assert.equal(buildEnvLine(null, null, 's1'), '')
 })
+
+test('并发读表只发一次请求（面板多会话同时挂载）', async () => {
+  __resetTestEnvRoute()
+  let calls = 0
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const fetchImpl = async () => {
+    calls += 1
+    await gate
+    return { ok: false, status: 404 }
+  }
+  const pending = [fetchMarks(fetchImpl), fetchMarks(fetchImpl), fetchMarks(fetchImpl)]
+  release()
+  const results = await Promise.all(pending)
+  assert.equal(calls, 1, '三个并发调用只应发出一次请求')
+  assert.equal(results.every(result => result.missing === true), true)
+})
