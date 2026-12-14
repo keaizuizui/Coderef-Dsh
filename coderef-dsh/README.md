@@ -403,4 +403,22 @@ DSH_030_ROOT=/path/to/dsh-030 node scripts/verify-dsh-030.mjs
   console error 0、pageerror 0、`test-env/marks` 请求 0）。助手面板本身在自动化里没被点开
   （点到了相邻的「工作区文件」入口，面板切成「文件」），`.coderef-assistant` 挂载未取到证据。
 
+### 未通过：打开「项目助理」面板会把 Chromium 撑爆
+
+精确定位到入口后（`div._entryCell`，356×66，文本「项目助理」）点下去，**浏览器进程当场被杀**，
+headful / headless、4 个全新 profile、4 次尝试全部复现，堆上限 `--max-old-space-size=384` 也拦不住。
+`dmesg` 给出直接证据：
+
+```
+Memory cgroup out of memory: Killed process … (chrome) total-vm:1518726008kB, anon-rss:7607644kB
+```
+
+即渲染进程涨到 7.6 GB 被容器 OOM 杀。对照实验：同样位置点「工作区文件」打开「文件」面板，
+进程不退出——所以触发点在**我们这一侧的助手面板**，不是宿主面板本身。
+
+这条**没有修**：`.coderef-assistant` 与四态行在真 GUI 里没有取到证据，不能算通过。
+按现有信息只能定位到「面板挂载即大量分配」，下一步应在有更足内存的桌面环境里看 DOM 内存快照，
+判断是四态列表的重复订阅（`useSyncExternalStore` 快照每次返回新对象 → 无限重渲染）还是
+observer 在面板挂载时反复重建。这一条是当前最需要作者决策的风险项。
+
 
