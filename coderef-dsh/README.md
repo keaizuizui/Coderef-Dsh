@@ -242,7 +242,7 @@ dsh plugin --profile web add "file:<此目录绝对路径>"
 | `proposalPatterns` | `['intent/.proposals/**']` | 允许 AI 起草本的例外 |
 | `kernelCommand` | `env CODEREF_PYTHON` 或 `python` | 内核解释器 |
 | `kernelCwd` | `env CODEREF_HOME` 或 `projectRoot` | 内核检出根（`-m core.mcp_server` 要能 import） |
-| `kernelProfile` | `'lite'` | 内核工具面（`lite` 12 / `full` 58） |
+| `kernelProfile` | `'lite'` | 内核工具面（`lite` 12 / `full` 59） |
 | `kernel` | `true` | 关掉则完全不启动内核 |
 | `auditTool` | `true` | 是否注册 `coderef_audit` |
 | `changeGuard` | `'all'` | `'all'` / `'test-deletion'` / `'off'` |
@@ -279,23 +279,26 @@ node test/kernel-bridge.mjs      # 真跑 Python 内核（握手 / 版本 / 真�
 ```
 
 每份测试的项数会随批次变化，**不要在文档里写死**——`run-all` 每跑一次就报一次真数。
-最近一次全量实测：**110 个测试文件，PASS 109 / SKIP 1 / FAIL 0 / NOCHECK 0，通过断言 1801 项**。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **55 条工具声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 59 个声明文件），全部经真 Host 的 `ctx.tools.definitions()` 验证注册成功。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
+最近一次全量实测：**112 个测试文件，PASS 103 / SKIP 7 / FAIL 2 / NOCHECK 0，通过断言 1742 项**（2 个 FAIL 均为缺内核环境的诚实降级，不是 PASS）。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **58 条内核声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 62 个声明文件），另有默认注册的 **5 条宿主侧工具**，模型可见 **63 条**；开启治理阶段门后 64 条。全部经真 Host 的 `ctx.tools.definitions()` 验证注册成功。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
 
-### 为什么是 55 条：与 5.x 的 59 个相比收敛了什么
+### 为什么是 58 条内核声明：与 5.x 的 59 个相比收敛了什么
 
-算式：**5.x 的 59 个 − 移出工具面的 8 个 + 6.x 新增的 4 个 = 55**。
+算式：**5.x 的 59 个 − 仍不原样暴露的 8 个 + 6.x 新增的 4 个 + 回补的只读入口 3 个 = 58**；
+再加 5 条宿主侧工具，模型可见 **63** 条（治理阶段门开启时 64 条）。
 
-先说清「收敛」不等于「删功能」。那 8 个里，多数能力还在，只是**换了交付形态**——原来是模型随时能调的工具，现在是插件自己在内部调用的实现细节，或者干脆变成了一道护栏。理由是同一个：**能被模型随意调用的工具，必须有能力对自己的答案负责**；负不起的，就该收回到调用方手里。
+先说清「收敛」不等于「删功能」。那 8 个里，多数能力还在，只是**换了交付形态**——原来是模型随时能调的工具，现在是插件自己在内部调用的实现细节，或者干脆变成了一道护栏。理由是同一个：**能被模型随意调用的工具，必须有能力对自己的答案负责**；负不起的，就该收回到调用方手里。本轮复查发现 `query` / `memory` / `dream` 三个收得过头、模型侧连只读入口都没了，已按只读边界补回（`dream` 不含 `run`/`seed`）。
 
 逐个去向（`coderef_architecture` / `change_guard` / `query` / `memory` / `dream` / `version` /
 `gov_board` / `gov_pipeline` 分别换成了什么）与新增的 4 个（`intent_bind` / `intent_card` / `task_list` / `probe`），
-见根 README 的「55 条工具是怎么来的」一节，那里有两张对照表。
+见根 README 的「63 条模型可见工具是怎么来的」一节，那里有三张对照表。
 
 #### 口径提醒（别混读）
 
-- **55** = 模型面可见的声明条数（`KERNEL_TOOL_SPECS` 实测）。
+- **58** = 模型面可见的**内核声明**条数（`KERNEL_TOOL_SPECS` 实测）。
 - **59** = 5.x 内核声明的工具数（`coderef-ai/core/tools_manifest.py` 实测）。
-- 插件还会注册**宿主侧工具**（`coderef_retrofit_sign` / `coderef_gov_confirm` / `coderef_asset_chain`），它们**不进** `KERNEL_TOOL_SPECS`——因为签字是人做的动作，不该混进「模型能调」的内核工具表。所以「模型能看见几个」与「总共注册了几个」是两回事，混读会得出错误结论。
+- **5** = **宿主侧工具**（`coderef_metrics_report` / `coderef_metrics_snapshot` / `coderef_retrofit_sign` / `coderef_gov_confirm` / `coderef_asset_chain`），它们**不进** `KERNEL_TOOL_SPECS`——签字与度量聚合是宿主侧动作，不该混进「模型能调」的内核工具表。
+- **63** = 默认模型可见数（58 + 5）；**64** = 开启 `governance: true` 后多一个 `coderef_stage`。
+- 所以「内核声明几个」「宿主侧几个」「模型能看见几个」是三件事，混读会得出错误结论。
 
 #### 这个数怎么自己验（别信文档，信命令）
 
