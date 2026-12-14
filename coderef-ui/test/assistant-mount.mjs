@@ -191,3 +191,30 @@ test('同样的配对表重复写入不产生新快照、不通知订阅者', ()
   assert.equal(notified, 0, '内容没变的写入仍然通知了订阅者，会引发无意义的重渲染')
   assert.equal(store.snapshotFor(sessionId), settled, '内容没变的写入换掉了快照引用')
 })
+
+test('同样的四态注入重复写入不产生新快照、不通知订阅者', () => {
+  store.__reset()
+  const sessionId = 'repeat-states'
+  const states = {
+    audit: '常驻审计｜注意：40 条里 22 条要处理',
+    report: '人话报告｜注意：看了 2 个文件，40 个地方能改进',
+    governance: '屎山治理｜不适用：还没查过代码里的老问题',
+    innovation: '创新传播｜正常：这项目整体挺整齐',
+  }
+  store.publishStates(sessionId, states)
+  const settled = store.snapshotFor(sessionId)
+  let notified = 0
+  const off = store.subscribe(() => { notified += 1 })
+
+  // 同一份注入再解析一次（store 自己补的 at 每次不同，也必须算「没变」）。
+  store.publishStates(sessionId, { ...states })
+  assert.equal(notified, 0, '四态没变仍然通知了订阅者')
+  assert.equal(store.snapshotFor(sessionId), settled, '四态没变却换掉了快照引用')
+
+  // 真变了要照常写、照常通知。
+  store.publishStates(sessionId, { ...states, report: '人话报告｜正常：看了 2 个文件，没发现问题' })
+  off()
+  assert.equal(notified, 1, '四态变化没有通知订阅者')
+  assert.notEqual(store.snapshotFor(sessionId), settled, '四态变化没有换快照引用')
+  assert.equal(store.snapshotFor(sessionId).states.report, '人话报告｜正常：看了 2 个文件，没发现问题')
+})

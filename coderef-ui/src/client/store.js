@@ -253,12 +253,39 @@ export function publishStates(sessionId, states) {
   if (states === null || typeof states !== 'object' || Array.isArray(states)) return
   const at = Date.now()
   const previous = bySession.get(sessionId) ?? empty()
+  // 同一份注入被重复解析（重放、多步注入、面板重挂载）时不得再换一次引用：
+  // 换引用就会通知订阅者重渲染，面板因此白转一轮。内容真变了才写。
+  if (previous.states !== null && previous.states !== undefined && sameStates(previous.states, states)) return
   const next = { ...previous, states: { ...states, at }, at }
   bySession.set(sessionId, next)
   persist(sessionId, next)
   for (const listener of listeners) {
     try { listener(sessionId) } catch { /* 侧栏渲染错误不影响主对话 */ }
   }
+}
+
+/**
+ * 两份四态是否等价（浅比较，忽略 store 自己写进去的 `at`）。
+ * @param {unknown} left
+ * @param {unknown} right
+ */
+function sameStates(left, right) {
+  const strip = value => {
+    const out = {}
+    if (value === null || typeof value !== 'object') return out
+    for (const [key, item] of Object.entries(value)) {
+      if (key !== 'at') out[key] = item
+    }
+    return out
+  }
+  const a = strip(left)
+  const b = strip(right)
+  const keys = Object.keys(a)
+  if (keys.length !== Object.keys(b).length) return false
+  for (const key of keys) {
+    if (a[key] !== b[key]) return false
+  }
+  return true
 }
 
 /**
