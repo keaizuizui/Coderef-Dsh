@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { createChangeGuard, countCategorySignals } from '../src/guards/change.js'
+import { touchedPaths } from '../src/guards/patch.js'
 import { createTrace } from '../src/observation/trace.js'
 
 let passed = 0
@@ -229,6 +230,135 @@ check('apply_patch 的 Update File 也走退化规则', () => {
 check('countCategorySignals 分类计数可单测（守卫内部判据同源）', () => {
   assert.equal(countCategorySignals('retry(3); timeout=1', 'retry'), 2)
   assert.equal(countCategorySignals('retry(3)', 'constraint'), 0)
+})
+
+console.log('\n# CHANGE-06 不误伤：注释与原子重命名')
+
+seed('src/annotated.js', [
+  'export function annotated(x) {',
+  "  if (!x) throw new Error('x')",
+  '  return x',
+  '}',
+].join('\n'))
+seed('src/annotated-caller.js', [
+  "import { annotated } from './annotated.js'",
+  '// 说明：annotated 只在这里调用，下面这行是注释，不是调用',
+  'export const value = 1',
+].join('\n'))
+
+check('只在注释里出现的符号不算外部引用', () => {
+  // 调用方文件里 annotated 只出现在注释中（import 那行被替换后）：
+  // 旧实现按原文扫，会把注释当成引用，删导出就被误判成回归。
+  seed('src/annotated-caller.js', [
+    '// 说明：annotated 已废弃，这里只是备注',
+    'export const value = 1',
+  ].join('\n'))
+  const reason = guard({
+    name: 'edit',
+    arguments: {
+      file_path: 'src/annotated.js',
+      old_string: 'export function annotated(x) {',
+      new_string: 'export function annotatedV2(x) {',
+    },
+  })
+  assert.equal(reason, undefined)
+})
+
+check('注释掉的导出声明不被当成真导出', () => {
+  seed('src/legacy-comment.js', [
+    '// export function legacy() {}',
+    'export const live = 1',
+  ].join('\n'))
+  seed('src/legacy-user.js', "export const legacy = 'mentioned'\n")
+  const reason = guard({
+    name: 'edit',
+    arguments: {
+      file_path: 'src/legacy-comment.js',
+      old_string: '// export function legacy() {}',
+      new_string: '// 旧的 legacy 入口已删除',
+    },
+  })
+  assert.equal(reason, undefined)
+})
+
+seed('src/ren.js', [
+  'export function oldName(x) {',
+  "  if (!x) throw new Error('x')",
+  '  return x',
+  '}',
+].join('\n'))
+seed('src/ren-user.js', [
+  "import { oldName } from './ren.js'",
+  'export const value = oldName(1)',
+].join('\n'))
+
+check('原子重命名：定义与调用方在同一次 apply_patch 里一起改，不判回归', () => {
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/ren.js',
+        '@@',
+        '-export function oldName(x) {',
+        '+export function newName(x) {',
+        '*** Update File: src/ren-user.js',
+        '@@',
+        "-import { oldName } from './ren.js'",
+        "+import { newName } from './ren.js'",
+        '-export const value = oldName(1)',
+        '+export const value = newName(1)',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.equal(reason, undefined)
+})
+
+console.log('\n# apply_patch 的 Move to 不再绕过路径规则')
+
+check('Move 的源与目的都算被触碰路径（写权/意图规则看得到两端）', () => {
+  assert.deepEqual(
+    touchedPaths('apply_patch', {
+      input: '*** Begin Patch\n*** Update File: src/a.js\n*** Move to: src/b.js\n*** End Patch',
+    }),
+    ['src/a.js', 'src/b.js'],
+  )
+})
+
+seed('src/legacy.test.js', 'export const t = 1\n')
+
+check('把测试文件移到非测试路径等同删除测试（CHANGE-01）', () => {
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: '*** Begin Patch\n*** Update File: src/legacy.test.js\n*** Move to: src/legacy.js\n*** End Patch',
+    },
+  })
+  assert.ok(reason)
+  assert.match(reason, /CHANGE-01/)
+  assert.match(reason, /移出测试路径/)
+})
+
+seed('src/guarded.js', [
+  'export function guarded(x) {',
+  '  assert(x !== null)',
+  '  assert(x.length > 0)',
+  "  if (!x) throw new Error('x')",
+  '  return x',
+  '}',
+].join('\n'))
+seed('src/plain.js', 'export const plain = 1\n')
+
+check('Move 覆盖目的文件时，目的文件原有的校验能力也要受检', () => {
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: '*** Begin Patch\n*** Update File: src/plain.js\n*** Move to: src/guarded.js\n*** End Patch',
+    },
+  })
+  assert.ok(reason, '把无校验的文件搬到有校验的文件上，应拒绝')
+  assert.match(reason, /CHANGE-0[23]/)
 })
 
 console.log(`\n${passed} checks passed`)

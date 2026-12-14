@@ -23,7 +23,7 @@ import { extname, isAbsolute, join, normalize } from 'node:path'
 
 import { relativeTo, toPosix } from '../intent/glob.js'
 import { deny, sessionKey } from './deny.js'
-import { parsePatch, removedPaths } from './patch.js'
+import { movePairs, parsePatch, removedPaths, touchedPaths } from './patch.js'
 
 /** Files whose deletion is almost always a regression. */
 const TEST_FILE = /(?:^|[/\\])(?:__tests__[/\\]|[^/\\]*[._-](?:test|spec)[^/\\]*)$/i
@@ -245,16 +245,36 @@ function applyLineEdits(previous, edits) {
 }
 
 /**
+ * Remove comments before looking for exported names or references.
+ *
+ * A comment is not a contract: `// export function oldName()` was counted as an
+ * export, and a symbol mentioned only in a comment counted as a caller. Both
+ * turned ordinary comment edits into CHANGE-06 denials. Approximation is
+ * deliberate — this only feeds a heuristic, and erring towards fewer signals
+ * can only make the guard quieter, never destructive.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function stripComments(text) {
+  return String(text)
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/(^|[^:\\])\/\/[^\n]*/g, '$1')
+    .replace(/^[ \t]*#[^\n]*$/gm, '')
+}
+
+/**
  * Collect exported symbol names from a file.
  * @param {string} text
  * @returns {Set<string>}
  */
 function exportedNames(text) {
   const names = new Set()
+  const code = stripComments(text)
   for (const pattern of EXPORT_PATTERNS) {
     const re = new RegExp(pattern.source, pattern.flags)
     let match
-    while ((match = re.exec(text)) !== null) {
+    while ((match = re.exec(code)) !== null) {
       const name = match[1]
       // Python 私有/dunder 不是对外契约，改名不应触发回归风险。
       if (name.startsWith('_')) continue
@@ -271,9 +291,10 @@ function exportedNames(text) {
  * @param {string} root
  * @param {string} selfRel
  * @param {string[]} names
+ * @param {Set<string>} [skip] files this same call mutates (coordinated rename)
  * @returns {{ name: string, file: string } | null}
  */
-function findExternalReference(root, selfRel, names) {
+function findExternalReference(root, selfRel, names, skip) {
   if (names.length === 0) return null
   const patterns = names.map(name => ({ name, re: new RegExp(`\\b${escapeRegExp(name)}\\b`) }))
   let visited = 0
@@ -301,11 +322,14 @@ function findExternalReference(root, selfRel, names) {
         continue
       }
       if (!entry.isFile() || rel === selfRel || !isCodeFile(rel)) continue
+      // 同一次调用里被改写的文件是新内容，盘上还是旧引用；
+      // 原子重命名（定义 + 调用方一起改）不该被当成「引用未更新」。
+      if (skip instanceof Set && skip.has(rel)) continue
       visited += 1
       let text
       try {
         if (statSync(full).size > SCAN_MAX_BYTES) continue
-        text = readFileSync(full, 'utf8')
+        text = stripComments(readFileSync(full, 'utf8'))
       } catch {
         continue
       }
@@ -348,12 +372,29 @@ export function createChangeGuard({ projectRoot, mode, trace }) {
           '  出路：如确需删除，请人执行，或先在会话中确认。',
         ])
       }
+      // `Move to` 把测试文件移出测试路径，效果等同删除；只改了目的地时它曾完全绕过本规则。
+      for (const pair of movePairs(exec.arguments ?? {})) {
+        if (pair.from.length === 0) continue
+        if (!TEST_FILE.test(pair.from) || TEST_FILE.test(pair.to)) continue
+        return deny(trace, exec, 'CHANGE-01', [
+          'coderef-dsh 变更守卫拒绝：测试文件被移出测试路径（CHANGE-01）',
+          `  来源：${pair.from} → ${pair.to}`,
+          '  判据：Move 之后原路径不再有测试，效果等同删除测试文件。',
+          '  出路：如确需调整测试位置，请让目的路径仍匹配测试文件命名，或由人确认。',
+        ])
+      }
     }
 
     if (mode !== 'all') return undefined
 
     const targets = mutationTargets(exec)
     if (targets.length === 0) return undefined
+
+    // 同一次调用里被改写的文件（原子重命名：定义与调用方一起改）。
+    const mutated = new Set(
+      touchedPaths(exec.name, exec.arguments ?? {})
+        .map(path => toPosix(relativeTo(toPosix(absolute(path, root)), root))),
+    )
 
     for (const target of targets) {
       const targetAbs = absolute(target, root)
@@ -365,8 +406,22 @@ export function createChangeGuard({ projectRoot, mode, trace }) {
         : deriveNext(exec.name, { ...exec.arguments, path: target }, previous, root)
       if (next === null) continue
 
-      const reason = inspectDegradation(exec, target, previous, next, root, trace)
+      const reason = inspectDegradation(exec, target, previous, next, root, trace, mutated)
       if (reason !== undefined) return reason
+    }
+
+    // Move 还会覆盖目的路径：目的文件原有的校验能力不能因为一次搬迁而悄悄消失。
+    if (exec.name === 'apply_patch' && typeof exec.arguments?.input === 'string') {
+      for (const pair of movePairs(exec.arguments)) {
+        if (pair.from.length === 0 || !isCodeFile(pair.to)) continue
+        const previous = readComparable(absolute(pair.to, root))
+        const source = readComparable(absolute(pair.from, root))
+        if (previous === null || source === null) continue
+        const edits = patchLineEdits(exec.arguments.input, pair.from)
+        const next = edits === null ? source : applyLineEdits(source, edits)
+        const reason = inspectDegradation(exec, pair.to, previous, next, root, trace, mutated)
+        if (reason !== undefined) return reason
+      }
     }
     return undefined
   }
@@ -401,9 +456,10 @@ function mutationTargets(exec) {
  * @param {string} next
  * @param {string} root
  * @param {any} trace
+ * @param {Set<string>} [mutated] files this same call rewrites (atomic rename)
  * @returns {string | undefined}
  */
-function inspectDegradation(exec, target, previous, next, root, trace) {
+function inspectDegradation(exec, target, previous, next, root, trace, mutated) {
   const before = countGuardSignals(previous)
   const after = countGuardSignals(next)
 
@@ -460,12 +516,14 @@ function inspectDegradation(exec, target, previous, next, root, trace) {
 
   // CHANGE-06 only when the edit actually removed an exported symbol *and*
   // another project file still references it — a rename without callers is
-  // ordinary refactoring, not a regression.
+  // ordinary refactoring, not a regression. Files rewritten by the same call
+  // are not counted as stale callers: that is what makes a coordinated rename
+  // atomic instead of a false positive.
   const namesAfter = exportedNames(next)
   const removed = [...exportedNames(previous)].filter(name => !namesAfter.has(name))
   if (removed.length > 0) {
     const selfRel = toPosix(relativeTo(toPosix(absolute(target, root)), root))
-    const hit = findExternalReference(root, selfRel, removed)
+    const hit = findExternalReference(root, selfRel, removed, mutated)
     if (hit !== null) {
       return deny(trace, exec, 'CHANGE-06', [
         'coderef-dsh 变更守卫拒绝：删除的导出符号仍被其他文件引用（CHANGE-06）',
