@@ -34,6 +34,36 @@ export const QUERY_TYPES = Object.freeze([
 const GRAPH_TYPES = new Set(['relations', 'call_graph'])
 
 /**
+ * 每种查询真正需要的入参（内核 core/pr_kg.py:22-61）。
+ *
+ * 内核把缺省参数当空字符串查，返回 0 命中——模型会读成「项目里没有调用者」。
+ * 所以在映射阶段就拒绝，而不是把空查询的 0 结果渲染成结论。
+ */
+const REQUIRED_BY_TYPE = Object.freeze({
+  entity: ['name'],
+  callers: ['func_name'],
+  callees: ['func_name'],
+  impact: ['file_path'],
+  relations: ['node_id'],
+  file_entities: ['file_path'],
+  search: ['keyword'],
+  call_graph: ['func_name'],
+})
+
+/**
+ * 内核 `kg_query` 的返回体不回显 `query_type`（core/pr_kg.py:85-112：handler
+ * 结果与图谱元信息直接合并）。因此 stats 只能按字段形状识别，不能看
+ * `result.query_type`——那会让每个 stats 调用都掉进 nodes 分支判否。
+ *
+ * @param {any} result
+ * @returns {boolean}
+ */
+export function isStatsAnswer(result) {
+  if (result === null || typeof result !== 'object' || Array.isArray(result)) return false
+  return typeof result.node_count === 'number' && typeof result.edge_count === 'number'
+}
+
+/**
  * The declaration, in the shape the registry collects.
  *
  * @param {object} options
@@ -82,6 +112,16 @@ export function queryToolSpec({ backend, projectRoot, timeoutMs = 60_000 }) {
       if (!QUERY_TYPES.includes(queryType)) {
         throw new Error(`coderef_query: query_type 必须是 ${QUERY_TYPES.join('/')} 之一`)
       }
+      const missing = (REQUIRED_BY_TYPE[queryType] ?? []).filter(key => {
+        const value = args?.[key]
+        return typeof value !== 'string' || value.trim().length === 0
+      })
+      if (missing.length > 0) {
+        throw new Error(
+          `coderef_query: query_type=${queryType} 缺少必填参数 ${missing.join('/')}；`
+          + '空值查询会被内核当成 0 命中，不能当作「项目里没有」的结论',
+        )
+      }
       const mapped = { project_path: ctx.projectRoot, query_type: queryType }
       for (const key of ['name', 'func_name', 'file_path', 'node_id', 'keyword', 'type']) {
         const value = args?.[key]
@@ -118,10 +158,7 @@ export function assertQueryResult(result) {
     return { ok: false, reason: `图谱查询失败：${String(result.message ?? '内核报告错误')}` }
   }
 
-  if (result.query_type === 'stats') {
-    if (typeof result.node_count !== 'number' || typeof result.edge_count !== 'number') {
-      return { ok: false, reason: 'stats 返回缺少 node_count/edge_count，不能当作图谱统计' }
-    }
+  if (isStatsAnswer(result)) {
     return { ok: true, summary: `图谱 ${result.node_count} 节点 / ${result.edge_count} 边` }
   }
 
@@ -131,10 +168,12 @@ export function assertQueryResult(result) {
   if (typeof result.total !== 'number') {
     return { ok: false, reason: '查询返回缺少 total，无法判断是否真有结果' }
   }
-  if (GRAPH_TYPES.has(result.query_type) && !Array.isArray(result.edges)) {
-    return { ok: false, reason: `${result.query_type} 返回缺少 edges 数组，关系图不完整` }
+  // 内核不回显 query_type；只有它主动给了图类型时才据此要求 edges。
+  const declaredType = typeof result.query_type === 'string' ? result.query_type : ''
+  if (GRAPH_TYPES.has(declaredType) && !Array.isArray(result.edges)) {
+    return { ok: false, reason: `${declaredType} 返回缺少 edges 数组，关系图不完整` }
   }
-  return { ok: true, summary: `${result.query_type} 命中 ${result.nodes.length} 个节点` }
+  return { ok: true, summary: `${declaredType || '图谱查询'} 命中 ${result.nodes.length} 个节点` }
 }
 
 /**
@@ -152,21 +191,24 @@ export function shapeQueryResult(result) {
     return `图谱查询失败：${String(result.message ?? '内核报告错误')}`
   }
 
-  if (result.query_type === 'stats') {
+  if (isStatsAnswer(result)) {
     const lines = [`知识图谱：${result.node_count} 节点 / ${result.edge_count} 边。`]
-    const nodeTypes = formatCounts(result.type_counts)
+    const nodeTypes = formatCounts(pickCounts(result, 'node_types', 'type_counts'))
     if (nodeTypes.length > 0) lines.push(`节点类型：${nodeTypes}。`)
-    const edgeTypes = formatCounts(result.edge_type_counts)
+    const edgeTypes = formatCounts(pickCounts(result, 'edge_types', 'edge_type_counts'))
     if (edgeTypes.length > 0) lines.push(`关系类型：${edgeTypes}。`)
     appendFreshness(lines, result)
     return lines.join('\n')
   }
 
   const nodes = Array.isArray(result.nodes) ? result.nodes : []
-  const header = `图谱查询 ${result.query_type ?? ''}：${result.total ?? nodes.length} 个结果。`
+  const declaredType = typeof result.query_type === 'string' ? result.query_type : ''
+  const header = `图谱查询${declaredType.length > 0 ? ` ${declaredType}` : ''}：${result.total ?? nodes.length} 个结果。`
   const lines = [header]
   for (const node of nodes) lines.push(renderNode(node))
-  if (GRAPH_TYPES.has(result.query_type) && Array.isArray(result.edges)) {
+  // 边是否存在由返回体决定，不看 query_type：内核不回显 query_type，
+  // 旧写法 `GRAPH_TYPES.has(result.query_type)` 会把真边整段静默丢掉。
+  if (Array.isArray(result.edges)) {
     for (const edge of result.edges.slice(0, 40)) lines.push(renderEdge(edge))
     if (result.edges.length > 40) lines.push(`…另有 ${result.edges.length - 40} 条边未展开`)
   }
@@ -196,7 +238,22 @@ function renderNode(node) {
  */
 function renderEdge(edge) {
   if (edge === null || typeof edge !== 'object') return '- （无法识别的关系）'
-  return `  · ${String(edge.from ?? '?')} → ${String(edge.to ?? '?')}（${String(edge.type ?? '?')}）`
+  // 内核 KGEdge.to_dict 用 source/target（core/code_knowledge_graph.py:217-219）；
+  // 旧写法只读 from/to，真边会渲染成「? → ?」，看起来像没有关系。
+  const from = edge.source ?? edge.from ?? '?'
+  const to = edge.target ?? edge.to ?? '?'
+  return `  · ${String(from)} → ${String(to)}（${String(edge.type ?? '?')}）`
+}
+
+/**
+ * 节点/关系类型计数的两种键名：内核 stats 用 node_types/edge_types。
+ * @param {any} result
+ * @param {string} primary
+ * @param {string} legacy
+ * @returns {any}
+ */
+function pickCounts(result, primary, legacy) {
+  return result[primary] ?? result[legacy] ?? null
 }
 
 /**

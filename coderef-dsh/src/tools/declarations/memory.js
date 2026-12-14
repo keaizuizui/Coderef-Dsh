@@ -40,6 +40,36 @@ const DEFAULT_LIMIT = 10
 const MAX_LIMIT = 50
 
 /**
+ * 每种结构查询真正需要的入参（内核 core/memory_layer.py:776-836）。
+ *
+ * 内核把缺省参数当空字符串查，返回 0 条——模型会读成「记忆里没有」。
+ * 所以在映射阶段就拒绝，而不是把空查询的 0 结果渲染成结论。
+ */
+const REQUIRED_BY_QUERY_TYPE = Object.freeze({
+  semantic: ['keyword'],
+  search: ['keyword'],
+  entity: ['name'],
+  callers: ['func_name'],
+  callees: ['func_name'],
+  impact: ['file_path'],
+  relations: ['node_id'],
+  file_entities: ['file_path'],
+  call_graph: ['func_name'],
+})
+
+/**
+ * 内核 stats 返回体直接展开 `kg.get_stats()`，没有 results/total
+ * （core/memory_layer.py:792-794）。只能按形状识别。
+ *
+ * @param {any} result
+ * @returns {boolean}
+ */
+export function isMemoryStatsAnswer(result) {
+  if (result === null || typeof result !== 'object' || Array.isArray(result)) return false
+  return typeof result.node_count === 'number' && typeof result.edge_count === 'number'
+}
+
+/**
  * @param {object} options
  * @param {{ call: (name: string, args?: any, options?: any) => Promise<any> }} options.backend
  * @param {() => string} options.projectRoot
@@ -98,6 +128,16 @@ export function memoryToolSpec({ backend, projectRoot, timeoutMs = 120_000 }) {
       if (!MEMORY_QUERY_TYPES.includes(queryType)) {
         throw new Error(`coderef_memory: query_type 必须是 ${MEMORY_QUERY_TYPES.join('/')} 之一`)
       }
+      const missing = (REQUIRED_BY_QUERY_TYPE[queryType] ?? []).filter(key => {
+        const value = key === 'node_id' && queryType === 'relations' ? args?.node_id : args?.[key]
+        return typeof value !== 'string' || value.trim().length === 0
+      })
+      if (missing.length > 0) {
+        throw new Error(
+          `coderef_memory: query_type=${queryType} 缺少必填参数 ${missing.join('/')}；`
+          + '空值查询会被内核当成 0 条命中，不能当作「记忆里没有」的结论',
+        )
+      }
       const mapped = { project_path: ctx.projectRoot, action: 'query', query_type: queryType, background: false }
       for (const key of ['keyword', 'name', 'func_name', 'file_path']) {
         const value = args?.[key]
@@ -131,6 +171,10 @@ export function assertMemoryResult(result) {
   }
   if (result.status === 'error') {
     return { ok: false, reason: `记忆查询失败：${String(result.message ?? '内核报告错误')}` }
+  }
+
+  if (isMemoryStatsAnswer(result)) {
+    return { ok: true, summary: `记忆图谱 ${result.node_count} 节点 / ${result.edge_count} 边` }
   }
 
   if (result.action === 'quality' || (Array.isArray(result.findings) && result.coverage !== undefined)) {
@@ -168,6 +212,19 @@ export function shapeMemoryResult(result) {
     return `记忆查询失败：${String(result.message ?? '内核报告错误')}`
   }
 
+  if (isMemoryStatsAnswer(result)) {
+    // stats 是结构计数，没有 results/total；不能按检索结果渲染成 0 条。
+    const lines = [`记忆图谱：${result.node_count} 节点 / ${result.edge_count} 边。`]
+    const nodeTypes = formatCounts(result.node_types)
+    if (nodeTypes.length > 0) lines.push(`节点类型：${nodeTypes}。`)
+    const edgeTypes = formatCounts(result.edge_types)
+    if (edgeTypes.length > 0) lines.push(`关系类型：${edgeTypes}。`)
+    if (typeof result.built_at === 'string' && result.built_at.length > 0) {
+      lines.push(`图谱构建于 ${result.built_at}，代码改动后需重新同步再查询。`)
+    }
+    return lines.join('\n')
+  }
+
   if (result.action === 'quality' || Array.isArray(result.findings)) {
     const findings = Array.isArray(result.findings) ? result.findings : []
     const coverage = result.coverage && typeof result.coverage === 'object' ? result.coverage : {}
@@ -190,10 +247,28 @@ export function shapeMemoryResult(result) {
   const lines = [`记忆检索 ${result.query_type ?? ''}：${result.total ?? results.length} 条。`]
   if (result.degraded === true) lines.push('（语义检索已降级为关键词匹配：本机没有可用的向量模型。）')
   for (const item of results) lines.push(renderMemoryItem(item))
+  // relations / call_graph 的边由内核 KGEdge.to_dict 给出 source/target；
+  // 旧渲染只读 results，整段边被静默丢弃，关系查询看起来「有关系却没有边」。
+  if (Array.isArray(result.edges) && result.edges.length > 0) {
+    lines.push(`关系边 ${result.edges.length} 条：`)
+    for (const edge of result.edges.slice(0, 40)) lines.push(renderEdge(edge))
+    if (result.edges.length > 40) lines.push(`…另有 ${result.edges.length - 40} 条边未展开`)
+  }
   if (results.length === 0) {
     lines.push('没有命中。记忆库为空、或关键词与已记忆内容不一致；不要据此断定项目里没有相关代码。')
   }
   return lines.join('\n')
+}
+
+/**
+ * @param {any} edge
+ * @returns {string}
+ */
+function renderEdge(edge) {
+  if (edge === null || typeof edge !== 'object') return '- （无法识别的关系）'
+  const from = edge.source ?? edge.from ?? '?'
+  const to = edge.target ?? edge.to ?? '?'
+  return `  · ${String(from)} → ${String(to)}（${String(edge.type ?? '?')}）`
 }
 
 /**
@@ -222,4 +297,15 @@ function formatRatio(ratio) {
   const value = Number(ratio)
   if (!Number.isFinite(value)) return '不可算'
   return `${Math.round(value * 100)}%`
+}
+
+/**
+ * @param {any} counts
+ * @returns {string}
+ */
+function formatCounts(counts) {
+  if (counts === null || typeof counts !== 'object') return ''
+  return Object.entries(counts)
+    .map(([key, value]) => `${key}=${value}`)
+    .join('、')
 }
