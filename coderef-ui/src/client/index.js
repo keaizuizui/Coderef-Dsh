@@ -4,8 +4,8 @@
  * 硬纪律：本文件不出现任何上游包名字面量；所需的上游 API 一律经
  * ../harness-api.js 二次导出取得。卡片实现见 ./cards.js。
  */
-import { slots, SLOT, SIDEBAR, sidebar, sendPrompt, createElement } from '../harness-api.js'
-import { MetricsCard, GovCard, OperationMemoryCard, DreamCard, setElementFactory } from './cards.js'
+import { slots, SLOT, SIDEBAR, sidebar, sendPrompt, createElement, useEffect } from '../harness-api.js'
+import { MetricsCard, GovCard, OperationMemoryCard, DreamCard, setElementFactory, setCardHooks } from './cards.js'
 import { AssistantBody, AssistantTitle, AssistantGuide } from './sidebar.js'
 import { snapshotFor, subscribe, recordObservation, publishStates, publishTestEnv } from './store.js'
 import { observe } from './observer.js'
@@ -32,6 +32,8 @@ const TOOL_CARDS = [
 // 先把宿主的 createElement 递给卡片层：React 18 与 19 的元素形状不同，
 // 手搓描述符在 19 上会被当成普通对象（真 GUI 上工具卡整块消失）。
 setElementFactory(createElement)
+// 快照写入放在 effect：渲染期写 store 会形成「写 → 通知 → 渲染」的闭环。
+setCardHooks({ useEffect })
 
 /** 侧栏助理的样式：一次注入，不依赖构建期的 CSS modules。 */
 const ASSISTANT_CSS = `

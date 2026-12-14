@@ -26,10 +26,16 @@ const ELEMENT = Symbol.for('react.element')
 import { publish } from './store.js'
 
 let createElementImpl = null
+let useEffectImpl = null
 
 /** 由 client 入口在注册 slot 之前调用；传 null 恢复描述符模式（测试用）。 */
 export function setElementFactory(factory) {
   createElementImpl = typeof factory === 'function' ? factory : null
+}
+
+/** 由 client 入口注入 useEffect；不注入时卡片只渲染、不写 store（测试用）。 */
+export function setCardHooks(hooks) {
+  useEffectImpl = typeof hooks?.useEffect === 'function' ? hooks.useEffect : null
 }
 
 export function h(type, props, ...children) {
@@ -126,16 +132,26 @@ function makeT(propsT) {
 
 /**
  * 把这次渲染的结果写进侧栏快照。
- * 延迟到微任务再通知：卡片是在 React 渲染中调用的，渲染期间同步通知会撞
- * "cannot update during render"。侧栏晚一帧拿到数据没有体验代价。
+ *
+ * 必须走 effect：卡片是在 React 渲染中调用的，渲染期同步写 store 会形成
+ * 「写 → 通知 → 渲染」的闭环（真 GUI 上表现为 OOM / cannot update during
+ * render）。effect 只在提交后跑，依赖变化才重发，侧栏晚一帧没有体验代价。
+ *
+ * hooks 由入口注入（与 createElement 同样的理由：本文件不直接依赖 react，
+ * node 侧测试可以直接 import）。没注入时只渲染、不发布。
+ *
  * @param {any} props 卡片 props（含 inject 注入的 sessionId）
- * @param {'metrics'|'gov'|'memory'} kind 结果种类
+ * @param {'metrics'|'gov'|'memory'|'dream'} kind 结果种类
  * @param {{ text: string, isError: boolean, state: string }} payload 快照内容
  */
-function publishSnapshot(props, kind, payload) {
-  const sessionId = props?.sessionId
-  if (typeof sessionId !== 'string' || sessionId.length === 0) return
-  queueMicrotask(() => { publish(sessionId, kind, payload) })
+function usePublish(props, kind, payload) {
+  const { text, isError, state } = payload
+  const sessionId = typeof props?.sessionId === 'string' ? props.sessionId : ''
+  if (useEffectImpl === null) return
+  useEffectImpl(() => {
+    if (sessionId.length === 0) return
+    publish(sessionId, kind, { text, isError, state })
+  }, [sessionId, kind, text, isError, state])
 }
 
 /** ToolResultNode.content 的 text 块逐字拼接；非文本块忽略。 */
@@ -213,7 +229,7 @@ function allUncomputable(text) {
 
 export function MetricsCard(props) {
   const { text, isError, error, settled } = readResult(props)
-  publishSnapshot(props, 'metrics', { text, isError, state: isError ? 'failed' : 'ok' })
+  usePublish(props, 'metrics', { text, isError, state: isError ? 'failed' : 'ok' })
   const t = makeT(props.t)
   let state = 'ok'
   let summary
@@ -243,7 +259,7 @@ export function MetricsCard(props) {
 
 export function GovCard(props) {
   const { text, isError, error, settled } = readResult(props)
-  publishSnapshot(props, 'gov', { text, isError, state: isError ? 'failed' : 'ok' })
+  usePublish(props, 'gov', { text, isError, state: isError ? 'failed' : 'ok' })
   const t = makeT(props.t)
   let state = 'ok'
   let summary
@@ -314,7 +330,7 @@ function memoryBody(text, error, t) {
  */
 export function DreamCard(props) {
   const { text, isError, error, settled } = readResult(props)
-  publishSnapshot(props, 'dream', { text, isError, state: isError ? 'failed' : 'ok' })
+  usePublish(props, 'dream', { text, isError, state: isError ? 'failed' : 'ok' })
   const t = makeT(props.t)
   let state = 'ok'
   let summary
@@ -333,7 +349,7 @@ export function DreamCard(props) {
 
 export function OperationMemoryCard(props) {
   const { text, isError, error, settled } = readResult(props)
-  publishSnapshot(props, 'memory', { text, isError, state: isError ? 'failed' : 'ok' })
+  usePublish(props, 'memory', { text, isError, state: isError ? 'failed' : 'ok' })
   const t = makeT(props.t)
   let state = 'ok'
   let summary
