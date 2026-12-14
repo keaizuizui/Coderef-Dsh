@@ -287,7 +287,7 @@ node test/kernel-bridge.mjs      # 真跑 Python 内核（握手 / 版本 / 真�
 ```
 
 每份测试的项数会随批次变化，**不要在文档里写死**——`run-all` 每跑一次就报一次真数。
-最近一次全量实测：**115 个测试文件，PASS 106 / SKIP 7 / FAIL 2 / NOCHECK 0，通过断言 1779 项**（2 个 FAIL 均为缺内核环境的诚实降级，不是 PASS）。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **58 条内核声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 62 个声明文件），另有默认注册的 **5 条宿主侧工具**，模型可见 **63 条**；开启治理阶段门后 64 条。全部经真 Host 的 `ctx.tools.getAll()` 验证注册成功（0.2 时代的 `definitions()` 已弃用；`test/metrics.mjs`、`test/pipeline.mjs` 两代都认）。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
+最近一次全量实测（装好内核后）：**115 个测试文件，PASS 112 / SKIP 2 / FAIL 1 / NOCHECK 0，通过断言 1807 项**；缺内核环境时是 PASS 106 / SKIP 7 / FAIL 2 / 1779 项。唯一的 FAIL 是 `declarations-p0.mjs` 对 `coderef_verify_findings` 的期望过窄：内嵌内核把「符号存在、但缺陷路径没被证实」判为 `partially_confirmed`（`core/verify_findings.py` 里是合法结论），测试只认 `confirmed`；属内嵌快照与宿主测试口径不一致，已列为待决，不是本轮 UI 改动引入。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **58 条内核声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 62 个声明文件），另有默认注册的 **5 条宿主侧工具**，模型可见 **63 条**；开启治理阶段门后 64 条。全部经真 Host 的 `ctx.tools.getAll()` 验证注册成功（0.2 时代的 `definitions()` 已弃用；`test/metrics.mjs`、`test/pipeline.mjs` 两代都认）。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
 
 ### 为什么是 58 条内核声明：与 5.x 的 59 个相比收敛了什么
 
@@ -432,16 +432,22 @@ jsdom + react-dom 真挂载（`coderef-ui/test/assistant-mount.mjs`）复现：�
 修复四处：
 - `src/client/sidebar.js`：`observe` 移出渲染期，改在 `useEffect` 里执行，并用 `useRef` 按 sessionId 记忆——只启动一次；
 - `src/client/index.js`：`startObserving` 按会话幂等（重复挂载不再读表/写库）；`hooks.assistant` 每个会话只建一份，`getSnapshot`/`subscribe` 身份稳定；
-- `src/client/store.js`：`publishTestEnv` 内容与上次相同则空操作（不换快照引用、不写盘、不通知）；
+- `src/client/store.js`：`publishTestEnv` / `publishStates` 内容与上次相同则空操作（不换快照引用、不写盘、不通知）；
 - `src/harness-api.js`：补二次导出 `useEffect` / `useRef`（业务源码仍不出现 `react` 字面量）。
 
-回归测试（`node test/assistant-mount.mjs`，4 项，已并入 UI 全量）：挂载渲染 ≤4 次且 observe ≤1 次、
-无写入时 `getSnapshot` 引用稳定、重渲染不新增订阅（活跃订阅恒为 1）、相同配对表重复写入不产生新快照也不通知。
+回归测试（`node test/assistant-mount.mjs`，5 项，已并入 UI 全量）：挂载渲染 ≤4 次且 observe ≤1 次、
+无写入时 `getSnapshot` 引用稳定、重渲染不新增订阅（活跃订阅恒为 1）、相同配对表/相同四态重复写入不产生新快照也不通知。
 
 真 GUI 复验（dsh 0.3.0-rc.1、全新 Chrome profile、900×700、未加内存限制参数）：点开面板后
 `.coderef-assistant` 在 DOM，四态行「常驻审计 / 人话报告 / 屎山治理 / 创新传播」全部渲染，
 `JSHeapUsedSize` 29MB → 8 秒后 29MB → 再发一轮消息后 30MB（不再增长），`test-env/marks` 只请求 1 次，
 console 仅剩该路由的 404（0.3 默认不带 ui-test-env 的 node 半，已知项），pageerror 0。
 证据 `.gui-evidence/gui-assistant-pane.png`。
+
+装好内核后的四态真值复验：venv（`coderef-ai/requirements.txt`）+ `CODEREF_PYTHON` / `CODEREF_HOME`，
+profile 去掉 `kernel: false`，替身模型首轮调 `coderef_audit`（strategy=full）跑真审计。面板四行拿到的是
+真实状态词——常驻审计「注意」、人话报告「注意：看了 2 个文件，40 个地方能改进」、屎山治理「不适用」、
+创新传播「正常」，不再是「这次注入里没有这一态」；审计产物落在 `.coderef/`（audit_findings、report、
+governance.db、scorecard.json）。证据 `.gui-evidence/gui-assistant-states.png`。
 
 
