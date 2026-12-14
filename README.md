@@ -575,7 +575,7 @@ fs.watch 监听文件变化
 │   │   ├── skill/       阶段 / 资产 / 梦协议 / 任务队列（10 个文件）
 │   │   └── tools/       58 条内核声明 + registry（declarations/ 共 62 个文件）
 │   ├── intent/          意图规则 JSON（L0/L1/L2 分层，人写的）
-│   └── test/            112 个测试文件（含诚实门）
+│   └── test/            115 个测试文件（含诚实门）
 ├── coderef-ui/          Client 侧插件（侧栏）
 ├── patches/             内核补丁
 ├── route/               测试环境分层路由（开发空间 / 测试空间分流）
@@ -602,7 +602,7 @@ fs.watch 监听文件变化
 | **运行时行为层** | 真内核 stdio 实调：合法/非法参数、降级路径、落盘契约 | `test/kernel-bridge.mjs`、`*-real.mjs` |
 | **端到端闭环层** | 真实项目上跑审计 + 图谱 + 报告，断言产物形状 | `test/resident.mjs`、`graph-keeper.mjs` |
 
-**全量基线**：`node test/run-all.mjs` → **112 个测试文件、1742 项断言**（末行给出实时统计；
+**全量基线**：`node test/run-all.mjs` → **115 个测试文件、1779 项断言**（末行给出实时统计；
 其中 2 个文件因缺内核环境判 FAIL、7 个 SKIP，不伪装 PASS）。
 判定层自成一套测试：`python -m pytest -q`，LLM 全打桩，不联网。
 
