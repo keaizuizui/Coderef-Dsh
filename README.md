@@ -115,7 +115,7 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 | 主张 | 实测 | 怎么自己验 |
 |---|---|---|
 | **工具面已收敛** | **58 条内核声明 + 默认注册的 5 条宿主侧 = 模型可见 63 条**（5.X 的 59 − 仍移出 8 + 新增 4 + 回补只读入口 3；治理阶段门开启时 64 条） | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
-| **测试不是摆设** | **115 个测试文件**、**1868 项断言**（装好内核后的当前值，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
+| **测试不是摆设** | **115 个测试文件**、**1879 项断言**（装好内核 + `DSH_ROOT` 的当前值，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
@@ -282,6 +282,11 @@ dsh plugin --profile web add "file:/你的路径/coderef-ui"
 
 > **坑**：`file:` 安装是**复制**，不是链接。改完源码必须 `remove` 再 `add`，
 > 否则跑的是旧副本。（`sync-profile.mjs` 就是为省这一步写的）
+>
+> **全新环境建议直接跑** `scripts/setup-dev-env.sh`：建内核 venv、装 dsh `0.3.0-rc.1`、
+> 装两个插件并**补上 `@deepseek-ai/dsh-web-app` bundle**、起 web 并验证真的监听。
+> 只装两个插件时，全新 profile 缺 web-app 这一层，`dsh web` 会**不报错也不监听**（静默挂起）；
+> 脚本会在 60 秒内检测到并给出明确报错，不会让你对着空端口等。
 
 ### 3. 指定判定层
 
@@ -302,8 +307,12 @@ export CODEREF_PYTHON=/你的路径/python.exe        # 装了内核依赖的解
 ```bash
 # 想单独验证插件（不需要宿主）
 cd coderef-dsh && node test/run-all.mjs        # 115 个文件，输出 文件|结果|耗时|通过数
-cd coderef-ui  && node test/four-states-panel.mjs
+cd coderef-ui  && for f in test/*.mjs; do node "$f"; done   # 含 bundle-fresh：提交的产物不能漂移
 cd coderef-ai  && python -m pytest -q          # 判定层（LLM 打桩）
+
+# 想让全量里连宿主管线测试也真跑（否则 pipeline.mjs 按设计 SKIP）
+scripts/setup-dsh-030.sh                      # 只装 host 管线要的 cordis + testkit，打印 DSH_ROOT
+export DSH_ROOT=$HOME/.dsh-root-030
 ```
 
 ### 后续：按需深入
@@ -602,9 +611,16 @@ fs.watch 监听文件变化
 | **运行时行为层** | 真内核 stdio 实调：合法/非法参数、降级路径、落盘契约 | `test/kernel-bridge.mjs`、`*-real.mjs` |
 | **端到端闭环层** | 真实项目上跑审计 + 图谱 + 报告，断言产物形状 | `test/resident.mjs`、`graph-keeper.mjs` |
 
-**全量基线**：`node test/run-all.mjs` → **115 个测试文件、1868 项断言**（末行给出实时统计，以当次输出为准；
-装好内核时 FAIL 0，2 个 SKIP 分别是诊断脚本默认不断言与缺 harness checkout；缺内核环境时是 1779 项、2 FAIL / 7 SKIP，两者都不伪装 PASS）。
+**全量基线**：`node test/run-all.mjs` → **115 个测试文件、1879 项断言**（末行给出实时统计，以当次输出为准；
+装好内核 **且** `DSH_ROOT` 就绪时 PASS 115 / FAIL 0 / **SKIP 0**）。
+两个此前靠 SKIP 略过的文件现在都有明确归属：`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言；
+`pipeline.mjs` 需要宿主管线，`scripts/setup-dsh-030.sh` 会装好 `DSH_ROOT`（只缺它时该文件 SKIP，不算失败）。
+缺内核环境时是 1779 项、2 FAIL / 7 SKIP；两者都不伪装 PASS。
 判定层自成一套测试：`python -m pytest -q`，LLM 全打桩，不联网。
+
+**UI 产物不能漂移**：`coderef-ui/lib/client.js` 是提交进仓库的发布产物，宿主直接加载。
+`coderef-ui/test/bundle-fresh.mjs` 用同一份打包实现（`build/bundle-lib.mjs`）在内存里重打一遍，
+与磁盘上的产物逐字比对——改了 `src/` 忘了 `npm run bundle` 会直接 FAIL，不靠人记得。
 
 **诚实门**（这条是设计出来的，不是碰巧）：
 
@@ -623,6 +639,9 @@ fs.watch 监听文件变化
 | 你能验什么 | 命令 |
 |---|---|
 | 全部测试 | `cd coderef-dsh && node test/run-all.mjs` |
+| 开发/真 GUI 环境一键准备 | `scripts/setup-dev-env.sh`（venv + dsh `0.3.0-rc.1` + web-app bundle + 起 web 并验监听） |
+| 宿主管线测试用的 `DSH_ROOT` | `scripts/setup-dsh-030.sh`，然后 `export DSH_ROOT=...` |
+| UI 产物是否新鲜 | `cd coderef-ui && node test/bundle-fresh.mjs` |
 | 判定层（不联网、LLM 全打桩） | `cd coderef-ai && python -m pytest -q` |
 | 工具声明条数 | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
 | 版本一致性 | `node coderef-dsh/test/version-consistency.mjs` |
