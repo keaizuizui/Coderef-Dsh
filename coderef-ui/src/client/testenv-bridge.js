@@ -16,14 +16,35 @@
 export const TEST_ENV_ROUTE = '/plugin/test-env'
 
 /**
+ * 路由一旦 404 就记住：宿主里没有 ui-test-env 的 node 半时，这条路由是**不存在**，
+ * 不是「暂时不可达」。实测中侧栏会反复触发读表，只靠调用方停轮询不够——
+ * 每次调用都发请求会刷出上万条 404，把真正的错误埋掉。
+ */
+let routeMissing = false
+
+/** 仅供测试：清掉 404 记忆，避免用例之间互相污染。 */
+export function __resetTestEnvRoute() {
+  routeMissing = false
+}
+
+/**
  * 读配对表。
  * @param {typeof fetch} [fetchImpl] 可注入，便于测试
- * @returns {Promise<{ok: boolean, marks: Record<string, string>}>}
+ * @returns {Promise<{ok: boolean, marks: Record<string, string>, missing?: boolean}>}
+ *   missing 表示路由本身不存在（404），调用方应当停止轮询而不是继续重试。
  */
 export async function fetchMarks(fetchImpl = globalThis.fetch) {
   if (typeof fetchImpl !== 'function') return { ok: false, marks: {} }
+  if (routeMissing) return { ok: false, marks: {}, missing: true }
   try {
     const response = await fetchImpl(`${TEST_ENV_ROUTE}/marks`, { credentials: 'same-origin' })
+    // 404 = 这条路由在宿主里根本不存在（0.3 默认不带 ui-test-env 的 node 半）。
+    // 必须与「暂时读失败」分开：对 404 继续每 60 秒重试只会刷屏 console，
+    // 真 GUI 上实测 404 能刷到上万条，把真正的错误埋掉。
+    if (response?.status === 404) {
+      routeMissing = true
+      return { ok: false, marks: {}, missing: true }
+    }
     if (!response || typeof response.ok !== 'boolean' || !response.ok) {
       return { ok: false, marks: {} }
     }

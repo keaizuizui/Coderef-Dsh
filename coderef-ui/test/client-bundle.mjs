@@ -58,6 +58,15 @@ console.log('\n# B1 构建链不依赖仓库外文件')
 
 console.log('\n# B2 产物外壳与包名一致')
 {
+  check('产物注入了工具卡样式（真 GUI 里曾只剩裸文本）', () => {
+    assert.ok(bundle.includes('.coderef-card{'), '产物里没有 .coderef-card 样式，卡片会裸奔')
+  })
+  check('产物用宿主的 createElement 造元素（React 18/19 元素形状差异）', () => {
+    // 压缩会把内部函数名改掉，所以看的是对外行为留下的痕迹：
+    // 必须从宿主 react 取 createElement，而不是只靠手搓 $$typeof 描述符。
+    assert.ok(bundle.includes('createElement'), '产物没有用宿主的 createElement，React 19 上会 #525')
+    assert.ok(/require\(["']react["']\)/.test(bundle), '产物没有向宿主 require react')
+  })
   check('外壳是 ModuleLoader.load({id, factory})', () => {
     assert.ok(bundle.startsWith('window.__ModuleLoader__.load('), '产物不是 ModuleLoader 格式')
     assert.match(bundle, /id:`[^`]+`,factory:require=>/)

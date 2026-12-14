@@ -11,14 +11,34 @@
  *  - M0 拿不到结构化字段；只展示结果原文，并逐字保留原文里的「不可算」等限定。
  */
 
-// 最小 React 元素描述符。浏览器运行时 React 由模块表提供，这里刻意不 import
-// react：node 对 ./client/index.js 的冒烟检查需要本包可被直接 import。
-// 形状与 createElement 的输出一致（$$typeof / type / key / ref / props）。
+// React 元素工厂：默认用宿主注入的真 createElement，拿不到时才退回描述符。
+//
+// 为什么不能只写死描述符：React 19 的 isValidElement 认的是
+// Symbol.for('react.transitional.element')，而 18 认的是 react.element。
+// 手搓一个 18 形状的对象喂给 19，就是 React #525「Objects are not valid as a
+// React child」——真 GUI 上工具卡整块消失，控制台只留一句 slot entry crashed。
+//
+// 为什么不能直接 import react：node 侧的单元测试直接 import 本文件，而本包
+// 不自带 react（它是宿主注入的）。所以由入口在挂载时把 createElement 递进来，
+// 测试环境不递，退回描述符即可（测试只断言结构，不渲染）。
 const ELEMENT = Symbol.for('react.element')
 
 import { publish } from './store.js'
 
+let createElementImpl = null
+
+/** 由 client 入口在注册 slot 之前调用；传 null 恢复描述符模式（测试用）。 */
+export function setElementFactory(factory) {
+  createElementImpl = typeof factory === 'function' ? factory : null
+}
+
 export function h(type, props, ...children) {
+  if (createElementImpl !== null) {
+    // 真 createElement 自己处理 key/ref/children，不用我们猜 React 版本的形状。
+    return children.length === 0
+      ? createElementImpl(type, props ?? null)
+      : createElementImpl(type, props ?? null, ...children)
+  }
   const { key = null, ref = null, ...rest } = props || {}
   const merged = children.length === 0
     ? rest
