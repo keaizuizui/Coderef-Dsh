@@ -315,6 +315,45 @@ check('原子重命名：定义与调用方在同一次 apply_patch 里一起改
   assert.equal(reason, undefined)
 })
 
+seed('src/keep-alive.js', [
+  'export function keepAlive(x) {',
+  "  if (!x) throw new Error('x')",
+  '  return x',
+  '}',
+].join('\n'))
+seed('src/keep-alive-user.js', [
+  "import { keepAlive } from './keep-alive.js'",
+  'export const value = keepAlive(1)',
+].join('\n'))
+
+check('同一补丁只给调用方加无关注释，仍按 CHANGE-06 拦截', () => {
+  // 负向：调用方被 touch 但引用没改。按 touched 列表整体豁免会让这种
+  // 「删导出 + 顺手加一行注释」直接放行，等于规则失效。
+  seed('src/keep-alive-user.js', [
+    "import { keepAlive } from './keep-alive.js'",
+    'export const value = keepAlive(1)',
+  ].join('\n'))
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/keep-alive.js',
+        '@@',
+        '-export function keepAlive(x) {',
+        '+export function keepAliveV2(x) {',
+        '*** Update File: src/keep-alive-user.js',
+        '@@',
+        '+// 顺手加一行无关注释',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.ok(reason, '调用方仍引用被删符号，必须拒绝')
+  assert.match(reason, /CHANGE-06/)
+  assert.match(reason, /keep-alive-user\.js/)
+})
+
 console.log('\n# apply_patch 的 Move to 不再绕过路径规则')
 
 check('Move 的源与目的都算被触碰路径（写权/意图规则看得到两端）', () => {
@@ -359,6 +398,65 @@ check('Move 覆盖目的文件时，目的文件原有的校验能力也要受�
   })
   assert.ok(reason, '把无校验的文件搬到有校验的文件上，应拒绝')
   assert.match(reason, /CHANGE-0[23]/)
+})
+
+seed('src/hop.js', [
+  'export function hop(x) {',
+  '  assert(x !== null)',
+  '  assert(x.length > 0)',
+  '  return x',
+  '}',
+].join('\n'))
+
+check('Move 块里顺手删守卫：源文件同样进入退化检查', () => {
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/hop.js',
+        '*** Move to: src/hop-v2.js',
+        '@@',
+        '-  assert(x !== null)',
+        '-  assert(x.length > 0)',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.ok(reason, 'Move 同时删除校验，不能因为换了路径就跳过检查')
+  // 2 → 0 会先命中 CHANGE-02；无论哪条先命中，关键是「删守卫被看见了」。
+  assert.match(reason, /CHANGE-0[235]/)
+})
+
+seed('src/victim.test.js', 'export const victim = 1\n')
+seed('src/payload.js', 'export const payload = 1\n')
+
+check('Move 覆盖已有测试文件也按 CHANGE-01 拒绝', () => {
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: '*** Begin Patch\n*** Update File: src/payload.js\n*** Move to: src/victim.test.js\n*** End Patch',
+    },
+  })
+  assert.ok(reason)
+  assert.match(reason, /CHANGE-01/)
+  assert.match(reason, /覆盖了已有测试文件/)
+})
+
+seed('src/pure-guarded.js', [
+  'export function pureGuarded(x) {',
+  '  assert(x !== null)',
+  '  return x',
+  '}',
+].join('\n'))
+
+check('纯搬家（内容不变、目的不存在）放行，不误伤', () => {
+  assert.equal(guard({
+    name: 'apply_patch',
+    arguments: {
+      input: '*** Begin Patch\n*** Update File: src/pure-guarded.js\n*** Move to: src/pure-guarded-v2.js\n*** End Patch',
+    },
+  }), undefined)
 })
 
 console.log(`\n${passed} checks passed`)

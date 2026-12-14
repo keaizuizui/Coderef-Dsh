@@ -23,7 +23,7 @@ import { extname, isAbsolute, join, normalize } from 'node:path'
 
 import { relativeTo, toPosix } from '../intent/glob.js'
 import { deny, sessionKey } from './deny.js'
-import { movePairs, parsePatch, removedPaths, touchedPaths } from './patch.js'
+import { movePairs, parsePatch, removedPaths } from './patch.js'
 
 /** Files whose deletion is almost always a regression. */
 const TEST_FILE = /(?:^|[/\\])(?:__tests__[/\\]|[^/\\]*[._-](?:test|spec)[^/\\]*)$/i
@@ -205,14 +205,24 @@ function deriveNext(toolName, args, previous, root) {
  */
 function patchLineEdits(input, wanted) {
   const lines = input.split(/\r?\n/)
-  let current = ''
+  let lastUpdate = ''
   let inFile = false
   const result = { deleted: [], added: [] }
   for (const line of lines) {
     const header = /^\*\*\* (Add File|Update File|Delete File|Move to): (.+)$/.exec(line)
     if (header) {
-      current = header[2].trim()
-      inFile = header[1] === 'Update File' && current === wanted
+      const path = header[2].trim()
+      if (header[1] === 'Update File') {
+        lastUpdate = path
+        inFile = path === wanted
+      } else if (header[1] === 'Move to') {
+        // Move 块里的增删行属于被搬动的那份内容：源和目的看同一组编辑。
+        // 旧实现遇到 Move 头就退出 inFile，同一个补丁里「搬家顺手删守卫」完全不被检查。
+        inFile = lastUpdate.length > 0 && (lastUpdate === wanted || path === wanted)
+      } else {
+        lastUpdate = ''
+        inFile = false
+      }
       continue
     }
     if (!inFile) continue
@@ -242,6 +252,65 @@ function applyLineEdits(previous, edits) {
     text = text.slice(0, at) + text.slice(at + removedLine.length)
   }
   return `${text}\n${edits.added.join('\n')}`
+}
+
+/**
+ * 同一次调用会把这些文件改成什么（相对路径 → 改后文本）。
+ *
+ * 只收「能确定改后内容」的文件：write / edit / str_replace_editor，
+ * apply_patch 的 Update、Move 目的与 Delete。推导不出来的（新增文件、无基线）
+ * 不进表，调用方会回落到磁盘扫描。
+ *
+ * 这份表是 CHANGE-06 判断「同批改写是否真的更新了引用」的唯一依据；
+ * 不能退回按 touched 列表整体豁免。
+ *
+ * @param {any} exec
+ * @param {string} root
+ * @returns {Map<string, string>}
+ */
+function postEditContents(exec, root) {
+  const map = new Map()
+  const put = (path, text) => {
+    if (typeof path !== 'string' || path.length === 0 || typeof text !== 'string') return
+    const rel = toPosix(relativeTo(toPosix(absolute(path, root)), root))
+    map.set(rel, text)
+  }
+  const args = exec.arguments ?? {}
+
+  if (exec.name === 'write') {
+    if (typeof args.file_path === 'string' && typeof args.content === 'string') put(args.file_path, args.content)
+    return map
+  }
+
+  if (exec.name === 'edit' || exec.name === 'str_replace_editor') {
+    const target = typeof args.file_path === 'string' ? args.file_path : args.path
+    if (typeof target !== 'string' || target.length === 0) return map
+    const previous = readComparable(absolute(target, root))
+    if (previous === null) return map
+    const next = deriveNext(exec.name, { ...args, path: target }, previous, root)
+    if (next !== null) put(target, next)
+    return map
+  }
+
+  if (exec.name === 'apply_patch' && typeof args.input === 'string') {
+    const parsed = parsePatch(args.input)
+    for (const path of parsed.updates) {
+      const previous = readComparable(absolute(path, root))
+      if (previous === null) continue
+      const edits = patchLineEdits(args.input, path)
+      put(path, edits === null ? previous : applyLineEdits(previous, edits))
+    }
+    for (const pair of movePairs(args)) {
+      if (pair.from.length === 0 || pair.to.length === 0) continue
+      const previous = readComparable(absolute(pair.from, root))
+      if (previous === null) continue
+      const edits = patchLineEdits(args.input, pair.from)
+      put(pair.to, edits === null ? previous : applyLineEdits(previous, edits))
+    }
+    // 被删除的文件不再引用任何符号。
+    for (const path of parsed.deletes) put(path, '')
+  }
+  return map
 }
 
 /**
@@ -291,10 +360,10 @@ function exportedNames(text) {
  * @param {string} root
  * @param {string} selfRel
  * @param {string[]} names
- * @param {Set<string>} [skip] files this same call mutates (coordinated rename)
+ * @param {Map<string, string>} [postEdit] 同一次调用里这些文件改完后的内容
  * @returns {{ name: string, file: string } | null}
  */
-function findExternalReference(root, selfRel, names, skip) {
+function findExternalReference(root, selfRel, names, postEdit) {
   if (names.length === 0) return null
   const patterns = names.map(name => ({ name, re: new RegExp(`\\b${escapeRegExp(name)}\\b`) }))
   let visited = 0
@@ -322,9 +391,15 @@ function findExternalReference(root, selfRel, names, skip) {
         continue
       }
       if (!entry.isFile() || rel === selfRel || !isCodeFile(rel)) continue
-      // 同一次调用里被改写的文件是新内容，盘上还是旧引用；
-      // 原子重命名（定义 + 调用方一起改）不该被当成「引用未更新」。
-      if (skip instanceof Set && skip.has(rel)) continue
+      // 同一次调用改写的文件：只跳过「改完后确实不再引用」的，
+      // 不能按 touched 列表整体豁免——否则给调用方加一行无关注释就能绕过。
+      if (postEdit instanceof Map && postEdit.has(rel)) {
+        const after = stripComments(postEdit.get(rel))
+        for (const { name, re } of patterns) {
+          if (re.test(after)) return { name, file: rel }
+        }
+        continue
+      }
       visited += 1
       let text
       try {
@@ -375,13 +450,24 @@ export function createChangeGuard({ projectRoot, mode, trace }) {
       // `Move to` 把测试文件移出测试路径，效果等同删除；只改了目的地时它曾完全绕过本规则。
       for (const pair of movePairs(exec.arguments ?? {})) {
         if (pair.from.length === 0) continue
-        if (!TEST_FILE.test(pair.from) || TEST_FILE.test(pair.to)) continue
-        return deny(trace, exec, 'CHANGE-01', [
-          'coderef-dsh 变更守卫拒绝：测试文件被移出测试路径（CHANGE-01）',
-          `  来源：${pair.from} → ${pair.to}`,
-          '  判据：Move 之后原路径不再有测试，效果等同删除测试文件。',
-          '  出路：如确需调整测试位置，请让目的路径仍匹配测试文件命名，或由人确认。',
-        ])
+        if (TEST_FILE.test(pair.from) && !TEST_FILE.test(pair.to)) {
+          return deny(trace, exec, 'CHANGE-01', [
+            'coderef-dsh 变更守卫拒绝：测试文件被移出测试路径（CHANGE-01）',
+            `  来源：${pair.from} → ${pair.to}`,
+            '  判据：Move 之后原路径不再有测试，效果等同删除测试文件。',
+            '  出路：如确需调整测试位置，请让目的路径仍匹配测试文件命名，或由人确认。',
+          ])
+        }
+        // 目的路径已有测试文件时，Move 会把它覆盖掉——同样是删除测试。
+        if (pair.from !== pair.to && TEST_FILE.test(pair.to)
+          && readComparable(absolute(pair.to, root)) !== null) {
+          return deny(trace, exec, 'CHANGE-01', [
+            'coderef-dsh 变更守卫拒绝：Move 覆盖了已有测试文件（CHANGE-01）',
+            `  来源：${pair.from} → ${pair.to}`,
+            '  判据：目的路径上已存在测试文件，Move 会把它的内容整份覆盖掉，效果等同删除测试。',
+            '  出路：换一个不存在的目的路径，或由人确认后手工处理。',
+          ])
+        }
       }
     }
 
@@ -390,11 +476,8 @@ export function createChangeGuard({ projectRoot, mode, trace }) {
     const targets = mutationTargets(exec)
     if (targets.length === 0) return undefined
 
-    // 同一次调用里被改写的文件（原子重命名：定义与调用方一起改）。
-    const mutated = new Set(
-      touchedPaths(exec.name, exec.arguments ?? {})
-        .map(path => toPosix(relativeTo(toPosix(absolute(path, root)), root))),
-    )
+    // 同一次调用会改成什么：CHANGE-06 只跳过「改完后确实不再引用」的调用方。
+    const postEdit = postEditContents(exec, root)
 
     for (const target of targets) {
       const targetAbs = absolute(target, root)
@@ -406,7 +489,7 @@ export function createChangeGuard({ projectRoot, mode, trace }) {
         : deriveNext(exec.name, { ...exec.arguments, path: target }, previous, root)
       if (next === null) continue
 
-      const reason = inspectDegradation(exec, target, previous, next, root, trace, mutated)
+      const reason = inspectDegradation(exec, target, previous, next, root, trace, postEdit)
       if (reason !== undefined) return reason
     }
 
@@ -417,9 +500,11 @@ export function createChangeGuard({ projectRoot, mode, trace }) {
         const previous = readComparable(absolute(pair.to, root))
         const source = readComparable(absolute(pair.from, root))
         if (previous === null || source === null) continue
+        // Move 块里的增删行同时属于源与目的（见 patchLineEdits）：
+        // 「搬家顺手删守卫」既要在源上被看见，也要按目的文件的基线再判一次。
         const edits = patchLineEdits(exec.arguments.input, pair.from)
         const next = edits === null ? source : applyLineEdits(source, edits)
-        const reason = inspectDegradation(exec, pair.to, previous, next, root, trace, mutated)
+        const reason = inspectDegradation(exec, pair.to, previous, next, root, trace, postEdit)
         if (reason !== undefined) return reason
       }
     }
@@ -456,10 +541,10 @@ function mutationTargets(exec) {
  * @param {string} next
  * @param {string} root
  * @param {any} trace
- * @param {Set<string>} [mutated] files this same call rewrites (atomic rename)
+ * @param {Map<string, string>} [postEdit] files this same call rewrites, and their post-edit text
  * @returns {string | undefined}
  */
-function inspectDegradation(exec, target, previous, next, root, trace, mutated) {
+function inspectDegradation(exec, target, previous, next, root, trace, postEdit) {
   const before = countGuardSignals(previous)
   const after = countGuardSignals(next)
 
@@ -516,14 +601,15 @@ function inspectDegradation(exec, target, previous, next, root, trace, mutated) 
 
   // CHANGE-06 only when the edit actually removed an exported symbol *and*
   // another project file still references it — a rename without callers is
-  // ordinary refactoring, not a regression. Files rewritten by the same call
-  // are not counted as stale callers: that is what makes a coordinated rename
-  // atomic instead of a false positive.
+  // ordinary refactoring, not a regression. A file rewritten by the same call
+  // only stops counting when its post-edit text no longer references the name:
+  // that is what makes a coordinated rename atomic without letting an unrelated
+  // touch exempt a caller that still uses the removed symbol.
   const namesAfter = exportedNames(next)
   const removed = [...exportedNames(previous)].filter(name => !namesAfter.has(name))
   if (removed.length > 0) {
     const selfRel = toPosix(relativeTo(toPosix(absolute(target, root)), root))
-    const hit = findExternalReference(root, selfRel, removed, mutated)
+    const hit = findExternalReference(root, selfRel, removed, postEdit)
     if (hit !== null) {
       return deny(trace, exec, 'CHANGE-06', [
         'coderef-dsh 变更守卫拒绝：删除的导出符号仍被其他文件引用（CHANGE-06）',
