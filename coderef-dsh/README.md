@@ -390,7 +390,10 @@ DSH_030_ROOT=/path/to/dsh-030 node scripts/verify-dsh-030.mjs
 - `0.3.0` 正式版与 `0.3.0-rc.2`：没有实测，也不在 `engines` 区间内。
 - `npm run bundle` 已改为本地 esbuild（`build/client-bundle.mjs`），不再引用仓库外的
   `packages/client/tsdown.client.ts`；`test/client-bundle.mjs` 锁住产物形状与卡片样式。
-  最后一次「404 闸」改动只做了单测（18 项）与重建，没有再跑一遍 GUI：验证环境里的临时目录
-  被清空两次，重建后又因慢机器 CDP 超时中断，未取到该版本的完整 DOM 结论。
+  「404 闸」已补真 GUI 复验（证据 `.gui-evidence/gui-404-gate.png`）：0.3.0-rc.1 web profile 下
+  静置 12 秒 + 跑完一轮，`/plugin/test-env/marks` 请求 **0 次**、404 **0 次**、console error **0 条**
+  （修前同一场景一次刷出 9300+ 条）。该次复验用的是新建 profile，UI bundle 没有被宿主发布
+  （`/plugins/@local/dsh-coderef-ui/client.js` 返回 404），所以卡片与侧栏的渲染结论仍以
+  `.gui-evidence/gui-turn.png` 那次为准，没有在这一版上重复取到 DOM 证据。
 
 
