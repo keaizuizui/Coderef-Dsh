@@ -29,6 +29,8 @@ if (!existsSync(join(hostModules, 'cordis', 'lib', 'index.js'))) {
 }
 
 const url = p => pathToFileURL(join(hostModules, p)).href
+// 0.3 的宿主把 `definitions()` 换成了 `getAll()`；两代都认，避免换版本就整段跳过。
+const toolNames = registry => (typeof registry.getAll === 'function' ? registry.getAll() : registry.definitions()).map(t => t.name)
 const { Context } = await import(url('cordis/lib/index.js'))
 const kit = await import(url('dsh-agent-loop-testkit/lib/index.js'))
 const { apply } = await import('../src/index.js')
@@ -144,7 +146,7 @@ check('every declared kernel tool registers on the real host', () => {
   // refusal was swallowed into a log line and the tool silently never existed.
   // Derive the expected set from the registry so adding a declaration extends
   // this check automatically instead of leaving a stale hard-coded list.
-  const names = toolApp.tools.definitions().map(t => t.name)
+  const names = toolNames(toolApp.tools)
   const definitions = createKernelToolDefinitions({ backend: null, projectRoot: here })
   assert.equal(definitions.length, KERNEL_TOOL_SPECS.length)
   const expected = definitions.map(d => d.name)
@@ -159,7 +161,7 @@ const govApp = await boot(undefined, { governance: true, auditTool: true })
 check('the stage tool registers with a schema the real host accepts', () => {
   // A fake ctx does not validate output schemas. This is the check that would
   // have caught the illegal `properties.report.required` before acceptance.
-  const names = govApp.tools.definitions().map(t => t.name)
+  const names = toolNames(govApp.tools)
   assert.ok(names.includes('coderef_stage'), `coderef_stage missing from ${names.join(',')}`)
 })
 

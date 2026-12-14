@@ -268,6 +268,8 @@ console.log('\n# 9. 工具接线')
   const dshRoot = process.env.DSH_ROOT ?? resolve(here, '..', '..')
   const hostModules = join(dshRoot, 'packages', 'core', 'tools', 'node_modules', '@deepseek-ai')
   const hasHarness = existsSync(join(hostModules, 'cordis', 'lib', 'index.js'))
+  // 0.3 的宿主把 `definitions()` 换成了 `getAll()`；两代都认，免得换版本就整段跳过。
+  const toolNames = registry => (typeof registry.getAll === 'function' ? registry.getAll() : registry.definitions()).map(t => t.name)
   // D43：副本没有 cordis/lib，真 Host 那一段整段不跑。若只是静默跳过，
   // 台账会把本文件记成 PASS，看的人以为「真 Host 已被验证」——覆盖归零却不可见。
   // 这里显式报出缺口：本文件其余断言仍然有效，所以不整文件 SKIP，但必须说出来。
@@ -302,7 +304,7 @@ console.log('\n# 9. 工具接线')
     await apply(app, { projectRoot: here, intentDir: join(here, 'intent'), kernel: false })
 
     await checkAsync('真 Host 接受工具 schema 并可执行（action=indicators）', async () => {
-      const names = app.tools.definitions().map(definition => definition.name)
+      const names = toolNames(app.tools)
       assert.ok(names.includes('coderef_metrics_report'), `未注册：${names.join(',')}`)
       const output = await app.tools.execute({
         calls: [{ id: 'm1', name: 'coderef_metrics_report', arguments: { action: 'indicators' } }],
