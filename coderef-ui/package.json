@@ -23,7 +23,7 @@
     "bundle": "tsdown --config-loader native"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.3 <0.3.0"
+    "dsh": ">=0.2.2-rc.3 <=0.3.0-rc.1"
   },
   "dsh": {
     "bundle": {
