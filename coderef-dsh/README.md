@@ -64,10 +64,20 @@ dsh 插件（JS 薄壳，不 import 任何 @deepseek-ai/dsh-*）
 | `intent-asset` | AI 改写 `intent/**` | 内建：意图属于人 |
 | `intent-paths` | 写入命中 L0/L1 的 `forbid_paths` | 意图资产 |
 | `intent-imports` | 新增依赖命中 L0/L1 的 `forbid_imports` | 意图资产 |
-| `change` | 删除测试文件（CHANGE-01）；整文件重写砍掉一半以上校验/异常处理（CHANGE-02） | 内建回归判据 |
+| `change` | 删除测试文件（CHANGE-01）；整文件重写砍掉一半以上校验/异常处理（CHANGE-02）；校验链 / 重试保护 / 输入约束被移除（CHANGE-03~05）；删除的导出仍被引用（CHANGE-06） | 内建回归判据 |
 | `shell` | `bash`/`pwsh` 里的写入动作指向禁止路径 | 意图资产（启发式，双条件） |
 
 内建判据自带 `CHANGE-0n` 编号，拒绝时绝不冒充人的决定。
+
+**CHANGE-03~06 的口径**：三条能力退化规则都只在「改前有、改后一处不剩」时触发——
+CHANGE-03 校验/防御信号（validate / sanitize / assert / raise / try-catch 等）清零；
+CHANGE-04 重试/退避/超时信号清零；CHANGE-05 输入约束（assert / len / limit / range 等）清零。
+CHANGE-06 在「本次改动移除了导出符号、且其他文件改完后仍在引用它」时触发：同一次调用一起改写的调用方，
+只有改后确实不再引用才豁免（协调重命名）；只被 touch、引用没改的调用方照常计数。
+`apply_patch` 的 `Move to` 两端都进检查：块内增删行同时属于源与目的，目的文件原有内容按同一套规则判退化，
+测试文件被移出测试路径或被覆盖按 CHANGE-01 拦。已知限制（本轮不扩规则）：CHANGE-03/04 按原文计数，
+注释或字符串里出现 `retry` / `timeout` 等词也会计入，删说明文字可能被当成能力退化；
+删除非测试源码文件不拦（没有等价基线可比）。
 
 守卫挂在 `tools/execute` 上，覆盖 `write` / `edit` / `apply_patch` / `str_replace_editor` / `bash` / `pwsh` 这几类工具调用；不在这几类里的调用照常放行。
 
@@ -287,7 +297,7 @@ node test/kernel-bridge.mjs      # 真跑 Python 内核（握手 / 版本 / 真�
 ```
 
 每份测试的项数会随批次变化，**不要在文档里写死**——`run-all` 每跑一次就报一次真数。
-最近一次全量实测（装好内核 `CODEREF_PYTHON` + `CODEREF_HOME` + `DSH_ROOT`）：**116 个测试文件，PASS 116 / SKIP 0 / FAIL 0 / NOCHECK 0，通过断言 2000 项**；只装内核、未设 `DSH_ROOT` 时是 PASS 115 / SKIP 1 / 1992 项（唯一 SKIP 是 `pipeline.mjs`，`scripts/setup-dsh-030.sh` 会备好它要求的目录形状）。缺内核的裸环境是 **PASS 107 / SKIP 6 / FAIL 3**（三个 FAIL：`audit-real` / `declarations-arch` / `interpret-repro`，如实失败）；未装 `coderef-ui` 依赖时 `ui-suite.mjs` 会再 SKIP 一个。`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言（缺内核时会如实 FAIL）。`declarations-p0.mjs` 已按 5.X 语义收口：符号命中接受 `confirmed` / `partially_confirmed`，并要求「`file_exists_only` 不得判为 confirmed」。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **58 条内核声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 62 个声明文件），另有默认注册的 **5 条宿主侧工具**，模型可见 **63 条**；开启治理阶段门后 64 条。全部经真 Host 的 `ctx.tools.getAll()` 验证注册成功（0.2 时代的 `definitions()` 已弃用；`test/metrics.mjs`、`test/pipeline.mjs` 两代都认）。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
+最近一次全量实测（装好内核 `CODEREF_PYTHON` + `CODEREF_HOME` + `DSH_ROOT`）：**116 个测试文件，PASS 116 / SKIP 0 / FAIL 0 / NOCHECK 0，通过断言 2004 项**；只装内核、未设 `DSH_ROOT` 时是 PASS 115 / SKIP 1 / 1992 项（唯一 SKIP 是 `pipeline.mjs`，`scripts/setup-dsh-030.sh` 会备好它要求的目录形状）。缺内核的裸环境是 **PASS 107 / SKIP 6 / FAIL 3**（三个 FAIL：`audit-real` / `declarations-arch` / `interpret-repro`，如实失败）；未装 `coderef-ui` 依赖时 `ui-suite.mjs` 会再 SKIP 一个。`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言（缺内核时会如实 FAIL）。`declarations-p0.mjs` 已按 5.X 语义收口：符号命中接受 `confirmed` / `partially_confirmed`，并要求「`file_exists_only` 不得判为 confirmed」。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **58 条内核声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 62 个声明文件），另有默认注册的 **5 条宿主侧工具**，模型可见 **63 条**；开启治理阶段门后 64 条。全部经真 Host 的 `ctx.tools.getAll()` 验证注册成功（0.2 时代的 `definitions()` 已弃用；`test/metrics.mjs`、`test/pipeline.mjs` 两代都认）。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
 
 ### 为什么是 58 条内核声明：与 5.x 的 59 个相比收敛了什么
 
