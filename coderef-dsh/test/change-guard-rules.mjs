@@ -354,6 +354,123 @@ check('同一补丁只给调用方加无关注释，仍按 CHANGE-06 拦截', ()
   assert.match(reason, /keep-alive-user\.js/)
 })
 
+seed('src/rename-case/uniqueHelper.js', [
+  'export function uniqueHelper(x) {',
+  "  if (!x) throw new Error('x')",
+  '  return x',
+  '}',
+].join('\n'))
+seed('src/rename-case/uniqueHelperUser.js', [
+  "import { uniqueHelper } from './uniqueHelper.js'",
+  "console.log('uniqueHelper was renamed')",
+  'export const value = uniqueHelper(1)',
+].join('\n'))
+
+check('协调重命名：同名模块路径与日志字符串不算符号引用', () => {
+  // 反向误伤：'./uniqueHelper.js' 与 'uniqueHelper was renamed' 只是文本，
+  // 调用方已经改用 uniqueHelperV2，不能因为字符串里出现旧名就拒绝。
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/rename-case/uniqueHelper.js',
+        '@@',
+        '-export function uniqueHelper(x) {',
+        '+export function uniqueHelperV2(x) {',
+        '*** Update File: src/rename-case/uniqueHelperUser.js',
+        '@@',
+        "-import { uniqueHelper } from './uniqueHelper.js'",
+        "+import { uniqueHelperV2 } from './uniqueHelper.js'",
+        '-export const value = uniqueHelper(1)',
+        '+export const value = uniqueHelperV2(1)',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.equal(reason, undefined)
+})
+
+check('剥字符串不放宽：字符串外的真实引用仍按 CHANGE-06 拦截', () => {
+  seed('src/rename-case/uniqueHelperUser.js', [
+    "import { uniqueHelperV2 } from './uniqueHelper.js'",
+    "console.log('uniqueHelper was renamed')",
+    'export const value = uniqueHelper(1)',
+  ].join('\n'))
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/rename-case/uniqueHelper.js',
+        '@@',
+        '-export function uniqueHelper(x) {',
+        '+export function uniqueHelperV2(x) {',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.ok(reason)
+  assert.match(reason, /CHANGE-06/)
+  assert.match(reason, /uniqueHelperUser\.js/)
+})
+
+seed('src/rename-case/addTarget.js', [
+  'export function addTarget(x) {',
+  "  if (!x) throw new Error('x')",
+  '  return x',
+  '}',
+].join('\n'))
+
+check('同批 Add File 引用被删导出：CHANGE-06 拦截', () => {
+  // 新文件还没落盘，目录扫描看不到；不把 Add File 正文纳入检查就能绕过。
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/rename-case/addTarget.js',
+        '@@',
+        '-export function addTarget(x) {',
+        '+export function addTargetV2(x) {',
+        '*** Add File: src/rename-case/addedCaller.js',
+        "+import { addTarget } from './addTarget.js'",
+        '+export const v = addTarget(1)',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.ok(reason)
+  assert.match(reason, /CHANGE-06/)
+  assert.match(reason, /addedCaller\.js/)
+})
+
+seed('src/rename-case/stringOnlyTarget.js', [
+  'export function stringOnlyTarget(x) {',
+  "  if (!x) throw new Error('x')",
+  '  return x',
+  '}',
+].join('\n'))
+
+check('Add File 里只出现同名字符串不算引用（放行）', () => {
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/rename-case/stringOnlyTarget.js',
+        '@@',
+        '-export function stringOnlyTarget(x) {',
+        '+export function stringOnlyTargetV2(x) {',
+        '*** Add File: src/rename-case/notes.js',
+        "+console.log('stringOnlyTarget was renamed')",
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.equal(reason, undefined)
+})
+
 console.log('\n# apply_patch 的 Move to 不再绕过路径规则')
 
 check('Move 的源与目的都算被触碰路径（写权/意图规则看得到两端）', () => {

@@ -255,6 +255,39 @@ function applyLineEdits(previous, edits) {
 }
 
 /**
+ * 取出 `*** Add File:` 块的新增行（相对路径 → 内容）。
+ *
+ * 新增文件不在磁盘上，CHANGE-06 的目录扫描看不到；同批新增的文件如果
+ * 引用了被删符号，必须在写之前拦住，否则「删导出 + 新建一个调用方」能绕过。
+ *
+ * @param {string} input patch body
+ * @returns {Map<string, string>}
+ */
+function patchAddedContents(input) {
+  const map = new Map()
+  const lines = input.split(/\r?\n/)
+  let current = null
+  let body = []
+  const flush = () => {
+    if (current !== null && body.length > 0) map.set(current, body.join('\n'))
+    current = null
+    body = []
+  }
+  for (const line of lines) {
+    const header = /^\*\*\* (Add File|Update File|Delete File|Move to): (.+)$/.exec(line)
+    if (header) {
+      flush()
+      if (header[1] === 'Add File') current = header[2].trim()
+      continue
+    }
+    if (current === null) continue
+    if (line.startsWith('+')) body.push(line.slice(1))
+  }
+  flush()
+  return map
+}
+
+/**
  * 同一次调用会把这些文件改成什么（相对路径 → 改后文本）。
  *
  * 只收「能确定改后内容」的文件：write / edit / str_replace_editor，
@@ -309,6 +342,8 @@ function postEditContents(exec, root) {
     }
     // 被删除的文件不再引用任何符号。
     for (const path of parsed.deletes) put(path, '')
+    // 同批新增的文件还没落盘，目录扫描看不到，必须用 patch 里的正文参与检查。
+    for (const [path, text] of patchAddedContents(args.input)) put(path, text)
   }
   return map
 }
@@ -333,13 +368,39 @@ export function stripComments(text) {
 }
 
 /**
+ * 清空字符串字面量，只留下代码里的标识符。
+ *
+ * 模块路径 './helper.js' 与日志文案 'helper was renamed' 都只是文本，
+ * 不是对 helper 这个符号的引用。按原文扫会把「同名路径 + 日志字符串」
+ * 的协调重命名误判成调用方没改。先剥字符串再找引用。
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function stripStrings(text) {
+  return String(text)
+    .replace(/'(?:\\.|[^'\\\n])*'/g, "''")
+    .replace(/"(?:\\.|[^"\\\n])*"/g, '""')
+    .replace(/`(?:\\.|[^`\\])*`/g, '``')
+}
+
+/**
+ * 只保留代码语义：去字符串、去注释。导出名与外部引用都用它。
+ * @param {string} text
+ * @returns {string}
+ */
+function referenceText(text) {
+  return stripComments(stripStrings(text))
+}
+
+/**
  * Collect exported symbol names from a file.
  * @param {string} text
  * @returns {Set<string>}
  */
 function exportedNames(text) {
   const names = new Set()
-  const code = stripComments(text)
+  const code = referenceText(text)
   for (const pattern of EXPORT_PATTERNS) {
     const re = new RegExp(pattern.source, pattern.flags)
     let match
@@ -366,6 +427,19 @@ function exportedNames(text) {
 function findExternalReference(root, selfRel, names, postEdit) {
   if (names.length === 0) return null
   const patterns = names.map(name => ({ name, re: new RegExp(`\\b${escapeRegExp(name)}\\b`) }))
+
+  // 同批改写/新增的文件先查。新增文件还没落盘，walk 看不到它；
+  // 改写文件也只认「改后文本」，不能按 touched 列表整体豁免。
+  if (postEdit instanceof Map) {
+    for (const [rel, text] of postEdit) {
+      if (rel === selfRel || !isCodeFile(rel)) continue
+      const after = referenceText(text)
+      for (const { name, re } of patterns) {
+        if (re.test(after)) return { name, file: rel }
+      }
+    }
+  }
+
   let visited = 0
   /**
    * @param {string} dir
@@ -391,20 +465,13 @@ function findExternalReference(root, selfRel, names, postEdit) {
         continue
       }
       if (!entry.isFile() || rel === selfRel || !isCodeFile(rel)) continue
-      // 同一次调用改写的文件：只跳过「改完后确实不再引用」的，
-      // 不能按 touched 列表整体豁免——否则给调用方加一行无关注释就能绕过。
-      if (postEdit instanceof Map && postEdit.has(rel)) {
-        const after = stripComments(postEdit.get(rel))
-        for (const { name, re } of patterns) {
-          if (re.test(after)) return { name, file: rel }
-        }
-        continue
-      }
+      // 已在 postEdit 里按改后文本判过，磁盘上的旧内容不再重复计数。
+      if (postEdit instanceof Map && postEdit.has(rel)) continue
       visited += 1
       let text
       try {
         if (statSync(full).size > SCAN_MAX_BYTES) continue
-        text = stripComments(readFileSync(full, 'utf8'))
+        text = referenceText(readFileSync(full, 'utf8'))
       } catch {
         continue
       }
