@@ -232,6 +232,14 @@ dsh plugin --profile web add "file:<此目录绝对路径>"
         kernelCwd: <CodeRef 检出根>
 ```
 
+### 宿主版本：区间是实测出来的，不是猜的
+
+`engines.dsh = ">=0.2.2-rc.3 <=0.3.0-rc.1"`（`coderef-dsh` 与 `coderef-ui` 一致）。
+
+- 宿主用 `semver.satisfies(version, range, { includePrerelease: true })` 判定。预发布版在 semver 里**小于**同名正式版，所以旧写法 `<0.3.0` 会把 `0.3.0-rc.1` 静默放行——声明看起来封了板，实际没封。上界收到 `<=0.3.0-rc.1` 之后，`0.3.0-rc.2`、`0.3.0` 都进不来，直到它们各自被实测。
+- `test/host-range.mjs` 把这条区间变成判据：用与宿主同口径的比较逐条断言哪些版本进得来、哪些进不来，并核对两个包与 README 的声明没有漂移。
+- **`dsh plugin add` 不校验 engines**。CLI 这条路只是把参数转给 pnpm；校验发生在插件管理器的市场/升级路径上（带「同版本对」的豁免）。所以「装上了」不等于「被支持」，别拿安装成功当兼容性证据。
+
 ## 配置
 
 | 字段 | 默认 | 含义 |
@@ -333,4 +341,28 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 `test/pipeline.mjs` 用官方 `mountAgentLoopTestHarness` 装起**真实**的 `ToolExecutionPipeline`，直接 `app.tools.execute()`：禁止路径被拒、普通路径放行、第三次拒绝升级、shell 重定向被拦。全程零模型请求。
 
 `test/kernel-bridge.mjs` 真 spawn Python，跑一次真实审计并断言报告返回。这两个测试合起来覆盖了"模型会踩到的路径"，不依赖模型配不配合、也不受配额影响。
+
+> 这套 testkit 只存在于 0.2 时代的 dsh **检出**（`DSH_ROOT/packages/core/tools/node_modules`）。0.3 的 npm 发行里没有 `dsh-agent-loop-testkit`，所以在该布局下 `pipeline.mjs` 与 `metrics.mjs` 的真 Host 段会显式 SKIP 并说明缺口，不记 PASS——0.3 的等效验证见下节。
+
+## 在 dsh 0.3.0-rc.1 上的实测
+
+环境：`@deepseek-ai/dsh@0.3.0-rc.1`（npm 发行，非检出）+ Node 24.22.3；两个插件以 `file:` 装进 profile；判定层用 CodeRef 5.21 的 `core.mcp_server`（默认 `lite` 工具面）。宿主本身没有可用的离线模型，所以用一个进程内**替身 adapter**（按剧本产 chunk、不发网络请求）把真实回合跑起来——验证的是宿主接缝，不是模型质量。
+
+| 接缝 | 怎么验的 | 结果 |
+|---|---|---|
+| 插件加载 | `--dump-config` 里出现 `coderef-dsh` 与 `@local/dsh-coderef-ui` 两行；`dsh plugin add` 装两包无报错 | 通过（`coderef-dsh` 不声明 `dsh.bundle`，按上面的 `insert` 手工挂；UI 作为 bundle 自动挂上） |
+| 工具注册 | 真实回合里模型侧收到 **86** 条工具声明，含全部 `coderef_*` 与 `apply_patch` | 通过 |
+| 工具执行 | 替身调 `coderef_metrics_report(action=indicators)`，回包里出现「四个本名指标」正文 | 通过 |
+| pre-step 注入 | 模型请求里能看到 `[能力]` / `[治理]` / `[coderef-dsh · 项目意图]` / `[摸底]` 等注入行 | 通过 |
+| CHANGE-02 | 替身整文件重写带 12 处校验的文件：调用被拒（`校验信号 12 → 0，下降超过一半`），理由进模型上下文，并落 `.coderef/audit_log/dsh-guard.jsonl`（`rule_id: CHANGE-02`） | 通过 |
+| 常驻（跨回合） | `acp` profile 同一进程跑三轮：第二轮回合结束后台调 `coderef_change_guard`，第三轮注入 `[常驻] 深检通过：未发现变更退化（31s 前，回合结束后自动执行）` 与 `[常驻] 记忆复核：跳过（没有可复核的笔记）` | 通过 |
+| 会话启动 | `headless` 单轮任务退出码 0；`acp` 三轮均 `stopReason: end_turn`；`web` 监听并给出带 token 的入口 URL | 通过 |
+| 侧栏 client | web 启动图里出现 `/plugins/@local/dsh-coderef-ui/client.js&rev=…`，即 Client 半被宿主当作浏览器插件发布 | 通过（发布层面） |
+
+**没验到的**：
+
+- 真模型驱动的多轮 GUI 交互（沙箱里没有宿主可用的模型凭据），所以侧栏卡片在真浏览器里的**渲染结果**没有看过，只验证到「bundle 被宿主发布」。
+- `0.3.0` 正式版与 `0.3.0-rc.2`：没有实测，也不在 `engines` 区间内。
+- `npm run bundle`（coderef-ui）：`tsdown.config.ts` 仍引用仓库外的 `../../packages/client/tsdown.client.ts`，没有 dsh 检出的机器上重建 Client 半会失败；已发布的 `lib/client.js` 是构建产物，安装与运行不受影响。
+
 

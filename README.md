@@ -115,7 +115,7 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 | 主张 | 实测 | 怎么自己验 |
 |---|---|---|
 | **工具面已收敛** | **58 条内核声明 + 默认注册的 5 条宿主侧 = 模型可见 63 条**（5.X 的 59 − 仍移出 8 + 新增 4 + 回补只读入口 3；治理阶段门开启时 64 条） | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
-| **测试不是摆设** | **112 个测试文件**、**1742 项断言**；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
+| **测试不是摆设** | **113 个测试文件**、**1755 项断言**；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
@@ -267,7 +267,10 @@ coderef-dsh 变更守卫拒绝：删除测试文件（CHANGE-01）
 
 ### 1. 准备 dsh 宿主
 
-本仓不含宿主。另需一份 dsh 检出（`apps/cli/src/bin.ts` 可运行）。
+本仓不含宿主。另需一份 dsh（`apps/cli/src/bin.ts` 可运行，或 npm 发行版）。
+
+**实测版本：`0.3.0-rc.1`**，`engines.dsh = ">=0.2.2-rc.3 <=0.3.0-rc.1"`（两个包一致）。上界就是实测过的版本：`0.3.0` 正式版与 `0.3.0-rc.2` 尚未实测，被区间挡住而不是被放行。区间判定由 `coderef-dsh/test/host-range.mjs` 守着（与宿主同口径的 `includePrerelease: true`）。
+
 
 ### 2. 装两个插件进 profile
 
@@ -298,7 +301,7 @@ export CODEREF_PYTHON=/你的路径/python.exe        # 装了内核依赖的解
 
 ```bash
 # 想单独验证插件（不需要宿主）
-cd coderef-dsh && node test/run-all.mjs        # 112 个文件，输出 文件|结果|耗时|通过数
+cd coderef-dsh && node test/run-all.mjs        # 113 个文件，输出 文件|结果|耗时|通过数
 cd coderef-ui  && node test/four-states-panel.mjs
 cd coderef-ai  && python -m pytest -q          # 判定层（LLM 打桩）
 ```
