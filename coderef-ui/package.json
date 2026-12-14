@@ -20,7 +20,7 @@
     "package.json"
   ],
   "scripts": {
-    "bundle": "tsdown --config-loader native"
+    "bundle": "node build/client-bundle.mjs"
   },
   "engines": {
     "dsh": ">=0.2.2-rc.3 <=0.3.0-rc.1"
@@ -32,7 +32,12 @@
     "client": {
       "platform": "web",
       "immediately": false,
-      "inject": ["slots"]
+      "inject": [
+        "slots"
+      ]
     }
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
   }
 }
