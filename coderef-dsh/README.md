@@ -358,11 +358,23 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 | 常驻（跨回合） | `acp` profile 同一进程跑三轮：第二轮回合结束后台调 `coderef_change_guard`，第三轮注入 `[常驻] 深检通过：未发现变更退化（31s 前，回合结束后自动执行）` 与 `[常驻] 记忆复核：跳过（没有可复核的笔记）` | 通过 |
 | 会话启动 | `headless` 单轮任务退出码 0；`acp` 三轮均 `stopReason: end_turn`；`web` 监听并给出带 token 的入口 URL | 通过 |
 | 侧栏 client | web 启动图里出现 `/plugins/@local/dsh-coderef-ui/client.js&rev=…`，即 Client 半被宿主当作浏览器插件发布 | 通过（发布层面） |
+| 宿主版本探针 | `DSH_VERSION=0.3.0` 跑一轮：注入里出现 `[宿主] dsh 0.3.0 不在实测区间（>=0.2.2-rc.3 <=0.3.0-rc.1）内…`；不设该变量时读真实 manifest 判定为支持、不注入（不制造噪音） | 通过 |
+
+同一套接缝还有可复跑的手工入口，不需要模型：
+
+```sh
+# 需要一份 dsh 0.3 发行（不是检出）：指向含 node_modules 的根目录
+DSH_030_ROOT=/path/to/dsh-030 node scripts/verify-dsh-030.mjs
+# 没有该目录时输出 skipped 并以 0 退出——那是 SKIP，不是 PASS；由 test/verify-script-honesty.mjs 守着
+```
+
+它用发行包里的 `ToolsService` + `NativeToolRegistry` 装出真 registry，断言工具被收下且
+`getAll()` 枚举得到、只读工具能 `execute()`、CHANGE-02 拒绝削弱校验链的重写。
 
 **没验到的**：
 
 - 真模型驱动的多轮 GUI 交互（沙箱里没有宿主可用的模型凭据），所以侧栏卡片在真浏览器里的**渲染结果**没有看过，只验证到「bundle 被宿主发布」。
 - `0.3.0` 正式版与 `0.3.0-rc.2`：没有实测，也不在 `engines` 区间内。
-- `npm run bundle`（coderef-ui）：`tsdown.config.ts` 仍引用仓库外的 `../../packages/client/tsdown.client.ts`，没有 dsh 检出的机器上重建 Client 半会失败；已发布的 `lib/client.js` 是构建产物，安装与运行不受影响。
+- Client 半的构建：`npm run bundle` 已改为本地 esbuild（`build/client-bundle.mjs`），不再引用仓库外的 `packages/client/tsdown.client.ts`；`test/client-bundle.mjs` 锁住「产物能被真实 loader 取到 apply/inject、只向宿主借 react」。但它产出的包**没有**在真浏览器里点过，见上一条。
 
 
