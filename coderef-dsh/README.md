@@ -392,8 +392,15 @@ DSH_030_ROOT=/path/to/dsh-030 node scripts/verify-dsh-030.mjs
   `packages/client/tsdown.client.ts`；`test/client-bundle.mjs` 锁住产物形状与卡片样式。
   「404 闸」已补真 GUI 复验（证据 `.gui-evidence/gui-404-gate.png`）：0.3.0-rc.1 web profile 下
   静置 12 秒 + 跑完一轮，`/plugin/test-env/marks` 请求 **0 次**、404 **0 次**、console error **0 条**
-  （修前同一场景一次刷出 9300+ 条）。该次复验用的是新建 profile，UI bundle 没有被宿主发布
-  （`/plugins/@local/dsh-coderef-ui/client.js` 返回 404），所以卡片与侧栏的渲染结论仍以
-  `.gui-evidence/gui-turn.png` 那次为准，没有在这一版上重复取到 DOM 证据。
+  （修前同一场景一次刷出 9300+ 条）。客户端的 404 是**路由形状**问题，不是没发布：0.3 的宿主用 combo 形式加载
+  `/plugins/??<pkg>/client.js,<pkg>/client.js,…`，该请求返回 200；单包路径
+  `/plugins/@local/dsh-coderef-ui/client.js` 本身就会 404。全新 profile 只跑
+  `dsh plugin add` 时，`plugin add` 只会把包写进 `dsh.profile.bundles`，**不会补
+  `@deepseek-ai/dsh-web-app`**——缺这一层的 profile 里 `dsh web` 会静默挂起（无输出、
+  不监听端口）。补上 web-app bundle 后启动正常，卡片与侧栏入口都在（证据
+  `.gui-evidence/gui-clean-profile.png`：`.coderef-card` 高 112px、`borderTop 1px`、
+  `data-state=unknown`、标题「这次的度量结果」；右侧「开始」页出现「项目助理」入口卡片；
+  console error 0、pageerror 0、`test-env/marks` 请求 0）。助手面板本身在自动化里没被点开
+  （点到了相邻的「工作区文件」入口，面板切成「文件」），`.coderef-assistant` 挂载未取到证据。
 
 
