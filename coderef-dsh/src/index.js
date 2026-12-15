@@ -20,7 +20,7 @@ import { createBackend } from './backend/client.js'
 import { sessionKey } from './guards/deny.js'
 import { createPreStepHandler, renderBansFromIntentSet } from './context/index.js'
 import { readDream } from './dream/read.js'
-import { createDreamProducer } from './resident/dream-producer.js'
+import { createDreamProducer, producerGates } from './resident/dream-producer.js'
 import { createCapabilityProbe } from './health/capability.js'
 import { probeHost } from './health/host.js'
 import { createMemoryDigest } from './memory/digest.js'
@@ -789,21 +789,12 @@ export async function apply(ctx, config = {}) {
     if (typeof ctx.effect === 'function') ctx.effect(() => () => { dreamRunner.dispose?.() })
   }
 
-  // 梦的生产侧：草稿链（P2）与评估回放（P3）。只在 dreamAutoRun 下构造——
-  // `dreamAutoDraft` 单独为 true 不生效，它不是「绕过自动梦」的旁路。
-  const dreamProducer = backend === null || options.dreamAutoRun !== true
+  // 梦的生产侧：草稿链（P2）与评估回放（P3）。门控收在 `producerGates` 一处：
+  // `dreamAutoRun` 没开就不构造生产器；`dreamAutoDraft` 只在它开着时才有效果。
+  const dreamGates = backend === null ? null : producerGates(options)
+  const dreamProducer = dreamGates === null
     ? null
-    : createDreamProducer({
-      backend,
-      projectRoot: () => projectRoot,
-      log,
-      options: {
-        // 草稿要花 LLM 且必须人确认，所以默认关；eval_replay 是确定性指标，
-        // 有 Key 也只是多一段软摘要，跟着 dreamAutoRun 走即可。
-        drafts: options.dreamAutoDraft === true,
-        evalReplay: options.dreamAutoReplay !== false,
-      },
-    })
+    : createDreamProducer({ backend, projectRoot: () => projectRoot, log, options: dreamGates })
   if (dreamProducer !== null) {
     const started = dreamProducer.startBackground?.()
     if (started?.started === true) log.info?.('coderef-dsh: 梦生产已启动（草稿 / 评估回放按预算轮转）')

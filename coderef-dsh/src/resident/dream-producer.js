@@ -85,6 +85,24 @@ function parse(value) {
 }
 
 /**
+ * 梦生产的两个开关怎么落到生产器上——宿主只调这一个函数决定「要不要构造生产器」。
+ *
+ * 三条口径（顺序不能换）：
+ *   1. `dreamAutoRun` 不是 true → 返回 null，生产器根本不构造（草稿与评估都不跑）；
+ *   2. 总开关开、`dreamAutoDraft` 不是 true → 只跑评估回放（确定性指标），不生产草稿；
+ *   3. 两个都 true → 草稿 + 评估回放。
+ *
+ * `dreamAutoDraft: true` 而没有 `dreamAutoRun` 时**不生效**：它不是绕过总开关的旁路。
+ *
+ * @param {{ dreamAutoRun?: boolean, dreamAutoDraft?: boolean, dreamAutoReplay?: boolean }} [options]
+ * @returns {{ drafts: boolean, evalReplay: boolean } | null}
+ */
+export function producerGates({ dreamAutoRun, dreamAutoDraft, dreamAutoReplay } = {}) {
+  if (dreamAutoRun !== true) return null
+  return { drafts: dreamAutoDraft === true, evalReplay: dreamAutoReplay !== false }
+}
+
+/**
  * @typedef {object} DreamProducerOptions
  * @property {boolean} [drafts] 是否生产草稿（`dreamAutoDraft`；只在 dreamAutoRun 下才可能为 true）
  * @property {boolean} [evalReplay] 是否跑评估回放（默认 true：它不依赖 LLM）

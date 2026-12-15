@@ -13,6 +13,7 @@
  * 零新依赖：node 内置 + 本仓模块。
  */
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -85,6 +86,20 @@ check('清单字节稳定：序列化回去与文件完全一致（无 BOM、无
   const raw = readFileSync(manifestPath, 'utf8')
   const normalized = `${JSON.stringify(JSON.parse(raw), null, 2)}\n`
   assert.equal(raw, normalized, '清单必须能被 --write-manifest 原样重现')
+})
+
+check('npm pack 真的把安装器与技能包打进发布物（不是只写进 package.json）', () => {
+  const result = spawnSync('npm', ['pack', '--dry-run', '--json'], {
+    cwd: join(SKILL_PACKAGE_DIR, '..'),
+    encoding: 'utf8',
+    env: process.env,
+  })
+  assert.equal(result.status, 0, `npm pack 失败：${result.stderr ?? ''}`)
+  const [pkg] = JSON.parse(result.stdout)
+  const packed = new Set((pkg.files ?? []).map(file => file.path))
+  for (const required of ['scripts/install-skills.mjs', 'skills/manifest.json', 'skills/coderef/SKILL.md']) {
+    assert.ok(packed.has(required), `发布物里没有 ${required}（package.json 的 files 需要包含它）`)
+  }
 })
 
 console.log('\n# 清单校验：坏清单必须报错，不能被当成「全是 drift」')
