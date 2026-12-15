@@ -125,6 +125,7 @@ MCP 形态的根本缺陷是**拉取式**：模型不调用，什么都不会发
 |---|---|---|
 | **图谱刷新** | `node:fs.watch` 命中源码扩展名 → 去抖 5s → 限频 120s | 内核做**文件级增量**（mtime+size 快照），只重建依赖方，很便宜，默认开 |
 | **梦** | `due` 为真（内核判定该补）→ 限频 2h → 每进程最多 1 次 | 一次 LLM 调用，**要花钱，默认关**（`dreamAutoRun: true` 才开） |
+| **梦·生产** | 草稿四 job 轮转（6h / 每会话 1 / 当日 2）与 `eval_replay`（24h 1 次） | 草稿要 LLM（`dreamAutoDraft: true` 才开）；评估回放是确定性指标。两条路径共用 `.coderef/dsh/dream.lock`，不会双跑 |
 
 图谱这条值得记一笔：内核本来就有 `coderef_memory(action="sync", mode="incr")`，5.x 的"图谱无法常驻"其实是**没人调**，不是没有能力。
 
@@ -148,6 +149,18 @@ MCP 形态的根本缺陷是**拉取式**：模型不调用，什么都不会发
 - 没有梦就什么都不说，不即兴补一段；
 - 读取失败只丢梦，不牵连意图摘要；
 - 注入上限 `maxDigestBytes`，超出显式标注截断。
+
+生产侧（`src/resident/dream-producer.js`）只决定**跑哪个 job、什么时候跑**：
+
+- 草稿四 job 轮转（`review_draft` → `refactor_draft` → `asset_candidate` → `noise_proposal`），
+  6 小时间隔 / 每会话 1 份 / 当日 2 份（跨重启也算）；`dreamAutoDraft` 只在 `dreamAutoRun: true` 下生效；
+- `eval_replay` 是确定性指标，24 小时最多 1 次，不占草稿预算；
+- 连续失败 2 次退避 2 个间隔；`SKIP`（无 LLM Key）不算失败；
+- 草稿超过 50 份暂停生成，**一份都不删**（那是用户的待办）；
+- 与 runner 共用 `.coderef/dsh/dream.lock`，谁先拿到谁跑。
+
+模型侧只能读（`coderef_dream` 的 `status`/`read`/`drafts`/`evals`）：草稿与评估读得到，
+但不能叫醒梦，也不能应用草稿。
 
 ## 审计工具
 
@@ -310,7 +323,7 @@ node test/kernel-bridge.mjs      # 真跑 Python 内核（握手 / 版本 / 真�
 ```
 
 每份测试的项数会随批次变化，**不要在文档里写死**——`run-all` 每跑一次就报一次真数。
-最近一次全量实测（装好内核 `CODEREF_PYTHON` + `CODEREF_HOME` + `DSH_ROOT`）：**116 个测试文件，PASS 116 / SKIP 0 / FAIL 0 / NOCHECK 0，通过断言 2019 项**；只装内核、未设 `DSH_ROOT` 时是 PASS 115 / SKIP 1 / 2011 项（唯一 SKIP 是 `pipeline.mjs`，`scripts/setup-dsh-030.sh` 会备好它要求的目录形状）。缺内核的裸环境是 **PASS 107 / SKIP 6 / FAIL 3**（三个 FAIL：`audit-real` / `declarations-arch` / `interpret-repro`，如实失败）；未装 `coderef-ui` 依赖时 `ui-suite.mjs` 会再 SKIP 一个。`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言（缺内核时会如实 FAIL）。`declarations-p0.mjs` 已按 5.X 语义收口：符号命中接受 `confirmed` / `partially_confirmed`，并要求「`file_exists_only` 不得判为 confirmed」。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **58 条内核声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 62 个声明文件），另有默认注册的 **5 条宿主侧工具**，模型可见 **63 条**；开启治理阶段门后 64 条。全部经真 Host 的 `ctx.tools.getAll()` 验证注册成功（0.2 时代的 `definitions()` 已弃用；`test/metrics.mjs`、`test/pipeline.mjs` 两代都认）。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
+最近一次全量实测（装好内核 `CODEREF_PYTHON` + `CODEREF_HOME` + `DSH_ROOT`）：**121 个测试文件，PASS 121 / SKIP 0 / FAIL 0 / NOCHECK 0，通过断言 2101 项**；只装内核、未设 `DSH_ROOT` 时唯一 SKIP 是 `pipeline.mjs`（`scripts/setup-dsh-030.sh` 会备好它要求的目录形状）。缺内核的裸环境是 **PASS 112 / SKIP 6 / FAIL 3 / 1995 项**（三个 FAIL：`audit-real` / `declarations-arch` / `interpret-repro`，如实失败）；未装 `coderef-ui` 依赖时 `ui-suite.mjs` 会再 SKIP 一个。`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言（缺内核时会如实 FAIL）。`declarations-p0.mjs` 已按 5.X 语义收口：符号命中接受 `confirmed` / `partially_confirmed`，并要求「`file_exists_only` 不得判为 confirmed」。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **58 条内核声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 62 个声明文件），另有默认注册的 **5 条宿主侧工具**，模型可见 **63 条**；开启治理阶段门后 64 条。全部经真 Host 的 `ctx.tools.getAll()` 验证注册成功（0.2 时代的 `definitions()` 已弃用；`test/metrics.mjs`、`test/pipeline.mjs` 两代都认）。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
 
 ### 为什么是 58 条内核声明：与 5.x 的 59 个相比收敛了什么
 

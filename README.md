@@ -115,7 +115,7 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 | 主张 | 实测 | 怎么自己验 |
 |---|---|---|
 | **工具面已收敛** | **58 条内核声明 + 默认注册的 5 条宿主侧 = 模型可见 63 条**（5.X 的 59 − 仍移出 8 + 新增 4 + 回补只读入口 3；治理阶段门开启时 64 条） | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
-| **测试不是摆设** | **116 个测试文件**、**2019 项断言**（装好内核 + `DSH_ROOT` 的当前值，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
+| **测试不是摆设** | **121 个测试文件**、**2101 项断言**（装好内核 + `DSH_ROOT` 的当前值，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
@@ -306,7 +306,7 @@ export CODEREF_PYTHON=/你的路径/python.exe        # 装了内核依赖的解
 
 ```bash
 # 想单独验证插件（不需要宿主）
-cd coderef-dsh && node test/run-all.mjs        # 115 个文件，输出 文件|结果|耗时|通过数
+cd coderef-dsh && node test/run-all.mjs        # 121 个文件，输出 文件|结果|耗时|通过数
 cd coderef-ui  && for f in test/*.mjs; do node "$f"; done   # 含 bundle-fresh：提交的产物不能漂移
 cd coderef-ai  && python -m pytest -q          # 判定层（LLM 打桩）
 
@@ -314,6 +314,39 @@ cd coderef-ai  && python -m pytest -q          # 判定层（LLM 打桩）
 scripts/setup-dsh-030.sh                      # 只装 host 管线要的 cordis + testkit，打印 DSH_ROOT
 export DSH_ROOT=$HOME/.dsh-root-030
 ```
+
+### 5. 技能包：装一次，之后只体检
+
+插件的说明书（`skills/coderef/SKILL.md`）不会自动出现在 dsh 眼里：dsh 只扫它
+自己的根（项目 `.dsh/skills` 排第一，用户 `<dshHome>/skills` 排第四）。所以装完
+插件还要把技能包装进**被观察的项目**：
+
+```bash
+cd coderef-dsh
+node scripts/install-skills.mjs                 # 装/更新到当前项目（向上找最近的 .git）
+node scripts/install-skills.mjs --check         # 只体检，零写入（CI 用；退出码即状态）
+node scripts/install-skills.mjs --update        # 只覆盖未改动文件；本地改过的跳过
+node scripts/install-skills.mjs --force         # 覆盖本地改动，先备份成 *.bak.<sha8>
+node scripts/install-skills.mjs --target user --dest ~/.dsh/skills   # 用户级
+```
+
+六个状态与退出码，一条命令就能问清楚：
+
+| 状态 | 退出码 | 意思 | 怎么处理 |
+|---|---|---|---|
+| `clean` | 0 | 装的就是这一版 | 什么都不用做 |
+| `missing` | 2 | 还没装 | 再跑一次安装 |
+| `outdated` | 3 | 是我们装的、没改过，但插件往前走了 | `--update` |
+| `drift` | 4 | 本地改过（或来历不明） | 确认后 `--force`（会先备份），或把改动提回仓库 |
+| `unmanaged` | 5 | 包目录里有既不在清单、也不在安装记录里的文件 | 归你管，工具永远不碰 |
+| `extra` | 5 | 上一版留下、这一版不再发布的旧文件 | `--update` 清掉 |
+
+> `--target user` 必须显式给 `--dest`：dsh 0.3 文档给了 `<dshHome>/skills` 的
+> 位置，但**没有给 `dshHome` 的默认值**。猜一个默认路径等于把技能装到没人读的
+> 地方，所以这里报 64 让你指定。
+>
+> 装好之后不用手管：插件每轮只在「落后 / 被改过」时往上下文里加一行 `[技能] …`
+> （10 分钟节流，没装则完全静默）。
 
 ### 后续：按需深入
 
@@ -335,7 +368,6 @@ coderef-dsh:
   confirm: auto       # 要不要人点头
   auditAuto: auto     # 后台要不要自己扫（auto / manual）
 ```
-
 ### 一、`confirm`：治理结论要不要你点头
 
 | 值 | 含义 | 谁适合 |
@@ -368,6 +400,34 @@ coderef-dsh:
 3. **限频 5 分钟** —— 两次自动扫描至少隔这么久，来回改文件也不会把 CPU 占满
 
 真实链路（实机验证过）：改一个文件 → 15 秒后调 `coderef_audit`（后台）→ 落盘 → 侧栏四态与报告页读到新数据。
+
+---
+
+### 三、梦：默认全关，开了才花钱
+
+```yaml
+coderef-dsh:
+  dreamAutoRun: true            # 总开关：没有它，下面几项一律不生效
+  dreamAutoRuns: 1              # 每进程最多补几轮梦
+  dreamAutoIntervalMs: 7200000  # 两轮之间至少隔 2 小时
+  dreamAutoDraft: false         # 草稿链（默认关，见下）
+  dreamAutoReplay: true         # 评估回放（确定性指标，跟着总开关走）
+```
+
+**为什么草稿默认关**：草稿（`review_draft` / `refactor_draft` / `asset_candidate`
+/ `noise_proposal`）要花一次 LLM，产出的文件还必须由人确认才能落地。默认打开等于
+替用户决定「先花一笔钱，再给他攒一堆待办」。打开后有四条硬预算：
+
+| 预算 | 值 | 为什么是它 |
+|---|---|---|
+| 间隔 | 6 小时一份 | 半天一份已经超过大多数人的消化速度 |
+| 每会话 | 1 份 | 一次对话只值得生产一次 |
+| 当日 | 2 份 | **跨重启**也算（状态落盘），重启不能重置账单 |
+| 堆积上限 | 50 份 | 超过就暂停生成，**一份都不删**——那是用户的待办 |
+
+失败与跳过分开算：连续失败 2 次退避 2 个间隔（即 12 小时）；`SKIP`（没有 LLM Key）
+不是失败，不触发退避。评估回放（`eval_replay`）是确定性指标，24 小时最多一次。
+梦的 runner 与生产器共用一把文件锁（`.coderef/dsh/dream.lock`），不会同时跑两份。
 
 ---
 
@@ -483,7 +543,7 @@ fs.watch 监听文件变化
 | `coderef_dream` | **回补只读入口**（status / read / drafts / evals） | 补梦由常驻层决定；草稿与评估回放必须能被模型读到，但 `run`/`seed` 不开放 | `src/tools/declarations/dream.js` |
 | `coderef_version` | 不暴露 | 只读探针，插件自己的健康检查 | `src/resident/allowlist.js:38` |
 | `coderef_gov_board` | 不暴露 | 空数据会给「很健康」的正面结论 | `src/resident/allowlist.js:33` |
-| `coderef_gov_pipeline` | 不暴露 | 自动改状态，与「状态变更必须人签字」直接冲突 | — |
+| `coderef_gov_pipeline` | 不暴露 | 批量自动化超出模型可见工具职责；默认 `confirm=auto` 本就不拦单步推进 | — |
 
 ### 新增（4 个，5.X 没有）
 
@@ -549,6 +609,11 @@ fs.watch 监听文件变化
 | **侧栏「项目助理」** | `coderef-ui` 的 Client 插件 | 四态卡片（审计/报告/治理/创新）/ 流程展示 / 环境标记。**不开浏览器也能看** |
 | **人话报告页** | `src/report/plain-page.js` 渲染 | 架构 / 技术 / 流程 / 创新四类，规则→人话靠确定性映射，**不靠模型编** |
 
+> 两种页面，两个读者：`.coderef/report/plain/index.html`（人话报告）是**用户入口**；
+> `.coderef/report/html/index.html` 是五 Tab 页（概览 / 架构 / 产品 / UX / 技术），
+> 定位是**技术深挖页**，不再是「唯一入口」。工具只回路径与降级标记，健康分由人
+> 打开页面看——`coderef_report` 会顺带给出人话报告路径（还没生成时如实说没生成）。
+
 ### 给编程 AI 的数据（不需要人工打开）
 
 | 产物 | 用途 |
@@ -584,7 +649,7 @@ fs.watch 监听文件变化
 │   │   ├── skill/       阶段 / 资产 / 梦协议 / 任务队列（10 个文件）
 │   │   └── tools/       58 条内核声明 + registry（declarations/ 共 62 个文件）
 │   ├── intent/          意图规则 JSON（L0/L1/L2 分层，人写的）
-│   └── test/            116 个测试文件（含诚实门）
+│   └── test/            121 个测试文件（含诚实门）
 ├── coderef-ui/          Client 侧插件（侧栏）
 ├── patches/             内核补丁
 ├── route/               测试环境分层路由（开发空间 / 测试空间分流）
@@ -611,12 +676,12 @@ fs.watch 监听文件变化
 | **运行时行为层** | 真内核 stdio 实调：合法/非法参数、降级路径、落盘契约 | `test/kernel-bridge.mjs`、`*-real.mjs` |
 | **端到端闭环层** | 真实项目上跑审计 + 图谱 + 报告，断言产物形状 | `test/resident.mjs`、`graph-keeper.mjs` |
 
-**全量基线**：`node test/run-all.mjs` → **116 个测试文件、2019 项断言**（末行给出实时统计，以当次输出为准）。
-装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）是 115 PASS / 0 FAIL / 1 SKIP / 2011 项，唯一 SKIP 是 `pipeline.mjs`；
-再用 `scripts/setup-dsh-030.sh` 准备 `DSH_ROOT` 后是 **116 PASS / 0 SKIP / 2019 项**（已实测）。
+**全量基线**：`node test/run-all.mjs` → **121 个测试文件、2101 项断言**（末行给出实时统计，以当次输出为准）。
+装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）时唯一 SKIP 是 `pipeline.mjs`（缺 `DSH_ROOT`）；
+再用 `scripts/setup-dsh-030.sh` 准备 `DSH_ROOT` 后是 **121 PASS / 0 SKIP / 2101 项**（已实测）。
 两个此前靠 SKIP 略过的文件现在都有明确归属：`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言；
 `pipeline.mjs` 需要宿主管线，只缺 `DSH_ROOT` 时该文件 SKIP，不算失败。
-缺内核的裸环境是 **3 FAIL / 6 SKIP**（107 PASS、无断言数），三个 FAIL 是 `audit-real` / `declarations-arch` / `interpret-repro` 的如实失败；
+缺内核的裸环境是 **3 FAIL / 6 SKIP**（112 PASS、1995 项断言），三个 FAIL 是 `audit-real` / `declarations-arch` / `interpret-repro` 的如实失败；
 若还没装 `coderef-ui` 依赖（`cd coderef-ui && npm install`），`ui-suite.mjs` 会再 SKIP 一个，变成 3 FAIL / 7 SKIP。两者都不伪装 PASS。
 判定层自成一套测试：`python -m pytest -q`，LLM 全打桩，不联网。
 
