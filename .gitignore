@@ -34,3 +34,6 @@ Thumbs.db
 /restart-web.mjs
 /sync-profile.mjs
 /route/
+
+# E2E 截图等证据：只在本地产出，不进版本控制
+/e2e-evidence/
