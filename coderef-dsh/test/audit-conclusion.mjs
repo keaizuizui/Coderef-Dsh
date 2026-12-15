@@ -92,7 +92,7 @@ check('零发现：说看了多少文件、没发现要动手的', () => {
   assert.doesNotMatch(line, /不用管|误报/)
 })
 
-check('两条等你拿主意：点出主要位置', () => {
+check('两条等你拿主意：只给类别与件数，不给标题和文件名', () => {
   const line = auditConclusion(statusOf({
     high: 2,
     top: [
@@ -100,8 +100,8 @@ check('两条等你拿主意：点出主要位置', () => {
       { title: '命令注入', file: 'src/shell.js', severity: 'critical' },
     ],
   }))
-  assert.match(line, /2 件等你拿主意/)
-  assert.match(line, /主要在硬编码密码、命令注入/)
+  assert.match(line, /2 件高危等你拿主意/)
+  assert.doesNotMatch(line, /硬编码密码|命令注入|config\.js|shell\.js/)
   assert.doesNotMatch(line, /误报/)
 })
 
@@ -114,25 +114,28 @@ check('三条以上：说至少 3 条，不虚报总数', () => {
       { title: '裸密钥', file: 'c.js', severity: 'high' },
     ],
   }))
-  assert.match(line, /至少 3 件/)
+  assert.match(line, /至少 3 件高危/)
+  assert.match(line, /等你拿主意/)
   assert.doesNotMatch(line, /9 条/)
 })
 
-check('单条：直接点名是哪一件', () => {
+check('单条：给出类别与件数，不再点名哪一件', () => {
   const line = auditConclusion(statusOf({
     high: 1,
     top: [{ title: '硬编码密码', file: 'src/config.js', severity: 'high' }],
   }))
-  assert.match(line, /有 1 件等你拿主意：硬编码密码/)
+  assert.match(line, /有 1 件高危等你拿主意/)
+  assert.doesNotMatch(line, /硬编码密码|config\.js/)
 })
 
-check('标题带规则编号：输出不残留方括号', () => {
+check('标题带规则编号：注入里根本不出现标题，自然也不残留方括号', () => {
   const line = auditConclusion(statusOf({
     high: 1,
     top: [{ title: '[MAT-CI-01] 改完代码后只能靠人工检查', file: 'x.js', severity: 'high' }],
   }))
   assert.doesNotMatch(line, /\[/)
-  assert.match(line, /改完代码后只能靠人工检查/)
+  assert.doesNotMatch(line, /改完代码后只能靠人工检查/)
+  assert.match(line, /等你拿主意/)
 })
 
 check('数据过期：句尾标出数据时间与已过期', () => {
@@ -145,7 +148,7 @@ check('数据新鲜：不出现过期字样', () => {
   assert.doesNotMatch(line, /过期|存疑/)
 })
 
-check('过期且结论超长：截正文但保留过期标记', () => {
+check('过期且结论已收缩：句尾过期标记仍完整保留，且不超 60 字', () => {
   const line = auditConclusion(statusOf({
     fresh: false,
     scanTs: '2026-12-03 06:24:28',
@@ -156,9 +159,9 @@ check('过期且结论超长：截正文但保留过期标记', () => {
       { title: '别人的代码里能直接读到密钥', file: 'c.js', severity: 'high' },
     ],
   }))
-  assert.equal(len(line), 60)
-  assert.match(line, /…/)
+  assert.ok(len(line) <= 60)
   assert.match(line, /（数据 12-03 06:24，已过期）$/)
+  assert.doesNotMatch(line, /硬编码数据库密码散落在|改完代码后只能靠人工检查/)
 })
 
 check('字段缺失：识别为数据不全，不编数字', () => {

@@ -90,7 +90,8 @@ const tinyTurn = await tinyHandler(
 )
 check('under a tiny budget resident survives and intent keeps its header and L0', () => {
   const text = tinyTurn.messages[0].content[0].text
-  assert.ok(text.startsWith(RESIDENT), 'resident is never cut')
+  assert.ok(text.includes(RESIDENT), 'resident is never cut')
+  assert.ok(text.includes('[引用规则] 注入不是证据'), 'the citation rule is atomic too')
   assert.ok(text.includes(HEADER), 'the digest header is a hard rule too')
   assert.ok(text.includes('L0-0001'), 'L0 is never dropped')
   assert.ok(!text.includes('L1-0002'), 'lower tiers are what gives way')
@@ -169,14 +170,16 @@ const injected = await handler(
   { agent: { session: { id: 'ctx-1' } }, turn: 1, step: 1, signal: { aborted: false } },
   async () => ({ kind: 'continue', messages: [] }),
 )
-check('the handler keeps the resident line even when it alone eats the budget', () => {
+check('the handler keeps the citation rule and the resident line even under a starving budget', () => {
   const text = injected.messages[0].content[0].text
-  assert.ok(text.startsWith('[常驻]'), 'resident leads')
+  assert.ok(text.startsWith('[引用规则]'), 'the citation rule leads')
+  assert.ok(text.includes('[常驻]'), 'resident survives')
   // Either the digest survives with its L0 intact, or it is dropped whole —
   // a half digest that lost its hard constraints is the one outcome to refuse.
   const digestPresent = text.includes('[coderef-dsh')
   assert.ok(!digestPresent || text.includes('L0-0001'), 'L0 rides along or the digest is gone')
-  assert.ok(text.length <= 90 + 40, 'still within the cap plus the one-line marker')
+  // cap + the atomic citation rule (39) + the one-line marker
+  assert.ok(text.length <= 90 + 40 + 40, 'still within the cap plus the atomic rule and marker')
 })
 
 const memoryGone = assembleSections({
