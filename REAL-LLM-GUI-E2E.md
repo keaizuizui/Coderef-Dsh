@@ -109,15 +109,21 @@ Fixture：`/tmp/e2e-fixture`（`app.py` 含 2 处真实 SQL 注入：第 7 行 `
 
 - 上下文注入可见：每条消息上方 `上下文注入 · runtime-context / skill-catalog / time-context / coderef-intent`——pre-step 注入在真实 GUI 里是可见的。
 - 工具卡片：默认折叠为「已调用工具」，点开后一行 `工具调用 · coderef_audit · /tmp/e2e-fixture`；**不展示参数与返回正文**（想看结果只能靠模型复述或去读 `.coderef/`）。对「工具到底回传了什么」的可审计性偏弱。
-- **`@local/dsh-coderef-ui` 侧栏（项目助理）没有出现**：真实浏览器 DOM 探测 `项目助理 / 常驻审计 / 四态 / 人话报告 / 屎山治理 / 创新传播` 全部 `false`，`console` 无报错，网络请求里也没有 coderef-ui 客户端资源。宿主侧工具与注入都正常，缺的是客户端渲染。
+- **`@local/dsh-coderef-ui` 侧栏在首屏确实看不到，但原因不是插件没加载**（12-15 复核结论，已推翻本条初版判断）：
+  - 宿主侧正常：boot manifest 里有 `@local/dsh-coderef-ui` 行（与其它 93 个 client 行并列），`/plugins/??@local/dsh-coderef-ui/client.js` 返回 200 / 54 KB。
+  - Client 侧正常：`apply` 真的执行（临时插桩实测 `apply start`，`ctx.sidebarRightTabs` / `ctx.slots` 均为 object），`registerType` 返回函数，三个 slot（guide / pane / title）注入均成功。
+  - 真正的可见性条件：项目助理是**右侧边栏的一个标签**，右侧边栏默认收起，DOM 里只剩注入的 `<style id="coderef-assistant-style">`；点会话右上角「打开右侧边栏」后，标签与四态卡片全部出现。
+  - 证据：`e2e-evidence/17-right-sidebar.png`、`e2e-evidence/18-coderef-pane.png`。
+  - 顺带收口的一处声明错误：`dsh.client.inject` 原写 `["slots"]`，而该字段要的是 client 模块行 id（`slots` 是运行期服务名，不是行），已改为 `[]`（本 bundle 只 require `react`，属基座）。
+- 残留小问题：侧栏打开时会请求 `/plugin/test-env/marks` 得到 404（Host 半 `src/index.js` 目前是空 `apply`），UI 如实降级为「测试环境配对表读不到：环境归属只能按路径推断」，不伪造数据。
 - 插件页可见内置插件与实验性插件，但没有 coderef 相关条目（profile 级 `file:` 插件不进这个列表）。
 
 ## 7. 失败点与建议
 
-1. **P1｜CHANGE-01 可被 `bash rm` 绕过**（真实回合已复现并造成文件删除）。建议：在 shell guard 里补「删除测试文件」判据，或让 bash 的删除动作走 CHANGE-01 同一判定。
-2. **P1｜UI 侧栏未挂载**：`dsh-coderef-ui` 作为 bundle 装上了但客户端未渲染，四态卡片在真实 GUI 不可见。需查 client 注入（`dsh.client.inject: ["slots"]`）在 0.3 的落点。
+1. **P1｜CHANGE-01 可被 `bash rm` 绕过**（真实回合已复现并造成文件删除）。**已修（12-15）**：`src/guards/change.js` 把 CHANGE-01 扩到 shell（`rm` / `del` / `unlink` / `mv` / `git rm`，含 `-f`、多目标、`bash -c` 嵌套），并补了测试文件命名（`test_app.py` 这类前缀式此前不匹配）。正/负用例见 `change-guard-rules`（43 项）。
+2. ~~P1｜UI 侧栏未挂载~~ **已澄清：侧栏是右侧栏折叠态，插件本身正常**（见 §6），只修正了 `dsh.client.inject` 声明；并补 GUI 截图。
 3. **P2｜自然请求下模型不用领域工具**：95 条工具、63 条 coderef，模型仍选 `bash`+`read`；而 pre-step 注入已给出结论，进一步降低了调用动机。建议在注入里显式指路（「审计类问题先调 coderef_audit」），否则工具面等于装饰。
-4. **P2｜工具卡片不展示参数/结果**，无法在 GUI 里核对工具是否真的执行（本次只能靠会话 jsonl 与 `.coderef/` 产物佐证）。
+4. **P2｜工具卡片不展示参数/结果**，无法在 GUI 里核对工具是否真的执行（本次只能靠会话 jsonl 与 `.coderef/` 产物佐证）。本轮未改。
 5. **环境类**：宿主缺 sandbox backend（bubblewrap/Landlock），所有 `bash` 都要人点一次 `danger-full-access` 审批；这会系统性拖慢真实回合，也让「模型自主执行」打折扣。
 
 ## 8. 复现方式
