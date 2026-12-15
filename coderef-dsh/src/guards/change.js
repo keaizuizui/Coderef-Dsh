@@ -46,8 +46,14 @@ const MAX_COMPARE_BYTES = 512 * 1024
 
 /** Source files the degradation rules understand; docs/JSON are not code. */
 const CODE_EXTENSIONS = new Set([
-  '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx',
+  '.js', '.mjs', '.cjs', '.mts', '.cts', '.ts', '.tsx', '.jsx',
   '.py', '.pyi', '.go', '.java', '.rs', '.rb', '.php', '.cs', '.kt', '.swift',
+])
+
+/** Keywords after which `/` starts a regex literal, not a division. */
+const REGEX_KEYWORDS = new Set([
+  'return', 'typeof', 'instanceof', 'in', 'of', 'case', 'delete', 'void',
+  'throw', 'new', 'else', 'do', 'yield', 'await',
 ])
 
 /** Category patterns, kept separate so each rule can name what it lost. */
@@ -372,7 +378,8 @@ function postEditContents(exec, root) {
 export function languageOf(path) {
   const ext = extname(String(path)).toLowerCase()
   if (ext === '.py' || ext === '.pyi') return 'python'
-  if (ext === '.js' || ext === '.mjs' || ext === '.cjs' || ext === '.jsx' || ext === '.ts' || ext === '.tsx') {
+  if (ext === '.js' || ext === '.mjs' || ext === '.cjs' || ext === '.mts' || ext === '.cts'
+    || ext === '.jsx' || ext === '.ts' || ext === '.tsx') {
     return 'javascript'
   }
   return null
@@ -434,14 +441,21 @@ export function stripStrings(text, language = 'javascript') {
     emit(' ')
   }
 
-  /** `/` 是正则还是除号：看前一个有效字符，够用即可。 */
+  /** `/` 是正则还是除号：看前一个有效 token，关键字后是正则，`++`/`--` 后是除法。 */
   function jsRegexStart() {
-    for (let k = out.length - 1; k >= 0; k -= 1) {
-      const ch = out[k]
-      if (ch === ' ' || ch === '\n' || ch === '\t') continue
-      return '([{=,:;!&|?+-*%^~<>'.includes(ch)
+    let k = out.length - 1
+    while (k >= 0 && /\s/.test(out[k])) k -= 1
+    if (k < 0) return true
+    const last = out[k]
+    if (/[\w$]/.test(last)) {
+      let j = k
+      while (j >= 0 && /[\w$]/.test(out[j])) j -= 1
+      const word = out.slice(j + 1, k + 1).join('')
+      return REGEX_KEYWORDS.has(word)
     }
-    return true
+    if ((last === '+' || last === '-') && out[k - 1] === last) return false
+    if (last === ')' || last === ']' || last === '}') return false
+    return '([{=,:;!&|?+-*%^~<>'.includes(last)
   }
 
   function jsTemplate() {
@@ -803,8 +817,12 @@ function displayTarget(exec, target) {
  * @returns {string | undefined}
  */
 function inspectDegradation(exec, target, previous, next, root, trace, postEdit) {
-  const before = countGuardSignals(previous)
-  const after = countGuardSignals(next)
+  // 信号计数只看代码：注释或字符串里的 retry / timeout / assert 不算能力退化。
+  // 不认识的语言退回原文计数（规则照常生效，只是不剥文本）。
+  const language = languageOf(target)
+  const codeText = text => (language === null ? text : stripStrings(text, language))
+  const before = countGuardSignals(codeText(previous))
+  const after = countGuardSignals(codeText(next))
   // Move 之后源路径已经不存在，拒绝信息要说清「源 → 目的」，不能只报已搬走的源。
   const shown = displayTarget(exec, target)
 
@@ -826,8 +844,8 @@ function inspectDegradation(exec, target, previous, next, root, trace, postEdit)
     ])
   }
 
-  const validationBefore = countCategorySignals(previous, 'validation')
-  const validationAfter = countCategorySignals(next, 'validation')
+  const validationBefore = countCategorySignals(codeText(previous), 'validation')
+  const validationAfter = countCategorySignals(codeText(next), 'validation')
   if (validationBefore >= 2 && validationAfter === 0) {
     return deny(trace, exec, 'CHANGE-03', [
       'coderef-dsh 变更守卫拒绝：校验链疑似被删除（CHANGE-03）',
@@ -837,8 +855,8 @@ function inspectDegradation(exec, target, previous, next, root, trace, postEdit)
     ])
   }
 
-  const retryBefore = countCategorySignals(previous, 'retry')
-  const retryAfter = countCategorySignals(next, 'retry')
+  const retryBefore = countCategorySignals(codeText(previous), 'retry')
+  const retryAfter = countCategorySignals(codeText(next), 'retry')
   if (retryBefore > 0 && retryAfter === 0) {
     return deny(trace, exec, 'CHANGE-04', [
       'coderef-dsh 变更守卫拒绝：重试/超时保护疑似被削弱（CHANGE-04）',
@@ -848,8 +866,8 @@ function inspectDegradation(exec, target, previous, next, root, trace, postEdit)
     ])
   }
 
-  const constraintBefore = countCategorySignals(previous, 'constraint')
-  const constraintAfter = countCategorySignals(next, 'constraint')
+  const constraintBefore = countCategorySignals(codeText(previous), 'constraint')
+  const constraintAfter = countCategorySignals(codeText(next), 'constraint')
   if (constraintBefore >= 2 && constraintAfter === 0) {
     return deny(trace, exec, 'CHANGE-05', [
       'coderef-dsh 变更守卫拒绝：输入约束疑似被移除（CHANGE-05）',

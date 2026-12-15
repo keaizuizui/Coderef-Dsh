@@ -714,4 +714,160 @@ check('Python // 是整除，不能当注释截断掉后面的调用', () => {
   assert.match(reason, /floor_user\.py/)
 })
 
+seed('src/mod-target.mts', [
+  'export function mtsHelper(x: number) {',
+  "  if (x < 0) throw new Error('x')",
+  '  return x',
+  '}',
+].join('\n'))
+seed('src/mod-user.cts', "import { mtsHelper } from './mod-target.mts'\nexport const v = mtsHelper(1)\n")
+
+check('.mts / .cts 纳入 CHANGE-06 的语言识别', () => {
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/mod-target.mts',
+        '@@',
+        '-export function mtsHelper(x: number) {',
+        '+export function mtsHelperV2(x: number) {',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.ok(reason)
+  assert.match(reason, /CHANGE-06/)
+  assert.match(reason, /mod-user\.cts/)
+})
+
+seed('src/retry-comment.js', [
+  '// retry with timeout: 3 attempts',
+  'export function load(x) {',
+  "  const label = 'retry on timeout'",
+  '  return x',
+  '}',
+].join('\n'))
+
+check('注释/字符串里的 retry、timeout 不算能力退化（CHANGE-04 不误伤）', () => {
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/retry-comment.js',
+        '@@',
+        '-// retry with timeout: 3 attempts',
+        ' export function load(x) {',
+        "-  const label = 'retry on timeout'",
+        '   return x',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.equal(reason, undefined)
+})
+
+seed('src/retry-real.js', [
+  'const options = { retry: 3, timeout: 1000 }',
+  'export function load(x) {',
+  '  return x',
+  '}',
+].join('\n'))
+
+check('真实的重试/超时配置被删，仍按 CHANGE-04 拦截', () => {
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/retry-real.js',
+        '@@',
+        '-const options = { retry: 3, timeout: 1000 }',
+        ' export function load(x) {',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.ok(reason)
+  assert.match(reason, /CHANGE-04/)
+})
+
+seed('src/re_target.js', [
+  'export function reHelper(x) {',
+  "  if (!x) throw new Error('x')",
+  '  return x',
+  '}',
+].join('\n'))
+seed('src/re_user.js', "export function use(x) { if (/it's/.test(x)) return reHelper(1); return null }\n")
+
+check('return 后的正则字面量不再被当成除号（/it\'s/ 后的调用仍算引用）', () => {
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/re_target.js',
+        '@@',
+        '-export function reHelper(x) {',
+        '+export function reHelperV2(x) {',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.ok(reason)
+  assert.match(reason, /CHANGE-06/)
+  assert.match(reason, /re_user\.js/)
+})
+
+seed('src/div_target.js', [
+  'export function divHelper(x) {',
+  "  if (!x) throw new Error('x')",
+  '  return x',
+  '}',
+].join('\n'))
+seed('src/div_user.js', 'export function use(n) { n++ / divHelper(1) / n; return n }\n')
+
+check('后缀 ++ 之后的 / 是除法，不再被当成正则开头', () => {
+  // 旧判定看到前一个字符是 + 就按正则吞到下一个 /，把中间的 helper 调用吃掉。
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/div_target.js',
+        '@@',
+        '-export function divHelper(x) {',
+        '+export function divHelperV2(x) {',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.ok(reason)
+  assert.match(reason, /CHANGE-06/)
+  assert.match(reason, /div_user\.js/)
+})
+
+seed('src/view-target.tsx', 'export function tsxHelper(x: number) {\n  return x\n}\n')
+seed('src/view-user.tsx', "export const View = () => <p>it's {tsxHelper(1)}</p>\n")
+
+check('已知少拦（不算通过）：.tsx JSX 文本里的撇号会吞掉同一行表达式引用', () => {
+  // JSX 文本不是 JS 字符串，词法层无法可靠区分；这里如实记录少拦，
+  // 不把它伪装成拦截成功。见 README「已知限制」。
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/view-target.tsx',
+        '@@',
+        '-export function tsxHelper(x: number) {',
+        '+export function tsxHelperV2(x: number) {',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.equal(reason, undefined, '已知少拦：命中说明 JSX 词法边界已变化，请更新测试与文档')
+})
+
 console.log(`\n${passed} checks passed`)
