@@ -20,6 +20,7 @@ import { createBackend } from './backend/client.js'
 import { sessionKey } from './guards/deny.js'
 import { createPreStepHandler, renderBansFromIntentSet } from './context/index.js'
 import { readDream } from './dream/read.js'
+import { createDreamProducer } from './resident/dream-producer.js'
 import { createCapabilityProbe } from './health/capability.js'
 import { probeHost } from './health/host.js'
 import { createMemoryDigest } from './memory/digest.js'
@@ -65,6 +66,7 @@ import { createDreamProtocol } from './skill/dream-protocol.js'
 import { createStageMachine, createPersistentStageMachine } from './skill/stages.js'
 import { createTaskQueue } from './skill/task-queue.js'
 import { createProbeChain, PROBE_STAGES, probeNote } from './skill/probe.js'
+import { createSkillStatus } from './skill/package.js'
 // 工具声明里的 probe 默认自建一条链；宿主必须把真链绑上去，
 // 否则模型调 coderef_probe 看到的是另一条链的进度——和注入里说的对不上。
 import { bindProbeChain } from './tools/declarations/probe.js'
@@ -758,6 +760,10 @@ export async function apply(ctx, config = {}) {
     : createScanProbe({ backend, projectRoot: () => projectRoot, log })
   if (metrics !== null) void metrics.refresh('startup')
 
+  // 技能包安装态：`skills/` 随插件发布，但 dsh 读的是项目里装下的那一份。
+  // 只在「装了但落后 / 被人改过」时说话（missing 静默），判定 10 分钟一次。
+  const skillStatus = createSkillStatus({ projectRoot: () => projectRoot })
+
   const dreamRunner = backend === null || options.dreamAutoRun !== true
     ? null
     : createDreamRunner({
@@ -781,6 +787,27 @@ export async function apply(ctx, config = {}) {
     if (started?.started === true) log.info?.('coderef-dsh: dream 后台常驻已启动（按有无新材料判断，不按钟点）')
     else log.debug?.('coderef-dsh: dream 后台未启动（dreamAutoRun 未开或内核不可用）')
     if (typeof ctx.effect === 'function') ctx.effect(() => () => { dreamRunner.dispose?.() })
+  }
+
+  // 梦的生产侧：草稿链（P2）与评估回放（P3）。只在 dreamAutoRun 下构造——
+  // `dreamAutoDraft` 单独为 true 不生效，它不是「绕过自动梦」的旁路。
+  const dreamProducer = backend === null || options.dreamAutoRun !== true
+    ? null
+    : createDreamProducer({
+      backend,
+      projectRoot: () => projectRoot,
+      log,
+      options: {
+        // 草稿要花 LLM 且必须人确认，所以默认关；eval_replay 是确定性指标，
+        // 有 Key 也只是多一段软摘要，跟着 dreamAutoRun 走即可。
+        drafts: options.dreamAutoDraft === true,
+        evalReplay: options.dreamAutoReplay !== false,
+      },
+    })
+  if (dreamProducer !== null) {
+    const started = dreamProducer.startBackground?.()
+    if (started?.started === true) log.info?.('coderef-dsh: 梦生产已启动（草稿 / 评估回放按预算轮转）')
+    if (typeof ctx.effect === 'function') ctx.effect(() => () => { dreamProducer.dispose?.() })
   }
 
   // Observation: around-dispatch, never mutating the result.
@@ -1619,6 +1646,10 @@ export async function apply(ctx, config = {}) {
             && rootPath.replace(/[\\/]+$/, '').toLowerCase() === peerRoot.replace(/[\\/]+$/, '').toLowerCase()
           return `当前环境：${isTestEnv ? '测试空间' : '开发空间'} ${rootPath}`
         })
+
+        // 技能包落后/被改过才说话：模型拿着一份过期的说明书编排工具，
+        // 比没有说明书更糟。missing 静默——还没装是常见起点，不是错误。
+        await safe('skill-package', () => skillStatus.summary())
 
         // 编排链常驻投影：只报状态与人话结论，不拒绝任何动作。
         await safe('chains', () => {
