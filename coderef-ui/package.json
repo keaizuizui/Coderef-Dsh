@@ -32,9 +32,7 @@
     "client": {
       "platform": "web",
       "immediately": false,
-      "inject": [
-        "slots"
-      ]
+      "inject": []
     }
   },
   "devDependencies": {

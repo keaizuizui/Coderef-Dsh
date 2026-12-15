@@ -23,10 +23,35 @@ import { extname, isAbsolute, join, normalize } from 'node:path'
 
 import { relativeTo, toPosix } from '../intent/glob.js'
 import { deny, sessionKey } from './deny.js'
-import { movePairs, parsePatch, removedPaths } from './patch.js'
+import { movePairs, parsePatch, removedPaths, shellCommand } from './patch.js'
 
-/** Files whose deletion is almost always a regression. */
-const TEST_FILE = /(?:^|[/\\])(?:__tests__[/\\]|[^/\\]*[._-](?:test|spec)[^/\\]*)$/i
+/**
+ * Files whose deletion is almost always a regression.
+ *
+ * Three naming conventions, because the fixture that slipped through CHANGE-01
+ * in the 6.0.1 E2E was `test_app.py` — a prefix-style name the old pattern
+ * (`xxx_test.py` / `xxx.test.js`) never matched:
+ *   - a test directory: `__tests__/`, `test/`, `tests/`, `spec/`, `specs/`
+ *   - a prefix-style name: `test_app.py`, `spec.js`, `test-utils.ts`
+ *   - a suffix/infix-style name: `app_test.py`, `a.test.js`, `x.spec.ts`
+ * The code-extension requirement keeps `test-results.log` an ordinary file.
+ */
+const TEST_CODE_EXT = 'py|pyi|js|mjs|cjs|mts|cts|ts|tsx|jsx|go|java|rs|rb|php|cs|kt|swift'
+const TEST_FILE = new RegExp(
+  '(?:^|[/\\\\])(?:__tests__|tests?|specs?)(?:[/\\\\]|$)'
+  + `|(?:^|[/\\\\])(?:test|spec)(?:[._-][^/\\\\]*)?\\.(?:${TEST_CODE_EXT})$`
+  + `|(?:^|[/\\\\])[^/\\\\]*[._-](?:test|spec)(?:[._-][^/\\\\]*)?\\.(?:${TEST_CODE_EXT})$`,
+  'i',
+)
+
+/** Shell verbs that delete a path outright. */
+const SHELL_DELETE_VERBS = new Set(['rm', 'del', 'erase', 'unlink', 'rmdir', 'rd', 'remove-item', 'ri'])
+/** Shell verbs that rename a path, i.e. can move a test out of its test path. */
+const SHELL_MOVE_VERBS = new Set(['mv', 'move', 'ren', 'rename', 'move-item', 'mi'])
+/** Wrappers that precede the real verb without changing what it does. */
+const SHELL_PREFIXES = new Set(['sudo', 'command', 'env', 'time', 'nohup', 'exec', 'builtin'])
+/** Interpreters whose `-c` argument is itself a shell command. */
+const SHELL_INTERPRETERS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish', 'pwsh', 'powershell'])
 
 /** Signals that code validates, throws, or asserts. */
 const GUARD_SIGNALS = [
@@ -684,6 +709,177 @@ function escapeRegExp(text) {
 }
 
 /**
+ * Split a shell command into simple commands on `;`, `|`, `&`, newlines.
+ * Quote-aware only to the extent that a quoted separator does not split.
+ *
+ * @param {string} command
+ * @returns {string[]}
+ */
+function shellSegments(command) {
+  const segments = []
+  let current = ''
+  let quote = ''
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]
+    if (quote.length > 0) {
+      current += ch
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      current += ch
+      continue
+    }
+    if (ch === ';' || ch === '\n' || ch === '&' || ch === '|') {
+      segments.push(current)
+      current = ''
+      continue
+    }
+    current += ch
+  }
+  segments.push(current)
+  return segments
+}
+
+/**
+ * @param {string} segment
+ * @returns {string[]}
+ */
+function shellWords(segment) {
+  const words = []
+  let word = ''
+  let quote = ''
+  let open = false
+  for (const ch of segment) {
+    if (quote.length > 0) {
+      if (ch === quote) quote = ''
+      else word += ch
+      open = true
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      open = true
+      continue
+    }
+    if (/\s/.test(ch)) {
+      if (open || word.length > 0) words.push(word)
+      word = ''
+      open = false
+      continue
+    }
+    word += ch
+    open = true
+  }
+  if (open || word.length > 0) words.push(word)
+  return words
+}
+
+/**
+ * A target that depends on the shell (glob, variable, substitution, home
+ * expansion) is not a path this guard can read — it is skipped, not guessed.
+ *
+ * @param {string} word
+ * @returns {boolean}
+ */
+function opaqueTarget(word) {
+  return /[*?[\]$`~]/.test(word) || word === '.' || word === '..' || word.startsWith('-')
+}
+
+/**
+ * The concrete delete/move operations a shell command spells out.
+ *
+ * `git rm --cached` is not a deletion of the working tree, so it is skipped;
+ * a move whose destination is a bare directory (`mv x.py tests/`) is skipped
+ * too, because the resulting path is only known after resolution.
+ *
+ * @param {string} command
+ * @returns {{ removes: string[], moves: { from: string, to: string }[] }}
+ */
+export function shellFileOperations(command) {
+  const removes = []
+  const moves = []
+  for (const segment of shellSegments(command)) {
+    // 命令替换让整段路径都不可静态确定，这一整段不判。
+    if (/\$\(|`/.test(segment)) continue
+    const words = shellWords(segment).filter(word => word.length > 0)
+    if (words.length === 0) continue
+    let index = 0
+    while (index < words.length && SHELL_PREFIXES.has(words[index].toLowerCase())) index += 1
+    if (words[index]?.toLowerCase() === 'git') index += 1
+    const verb = words[index]?.toLowerCase()
+    if (verb === undefined) continue
+    const rest = words.slice(index + 1)
+    // `bash -c "rm test.py"` 把真正的动词藏在字符串里，读进去再判一次。
+    if (SHELL_INTERPRETERS.has(verb)) {
+      const flag = rest.findIndex(word => /^-[A-Za-z]*c$/.test(word))
+      const nested = flag >= 0 ? rest[flag + 1] : undefined
+      if (typeof nested === 'string' && nested.length > 0) {
+        const inner = shellFileOperations(nested)
+        removes.push(...inner.removes)
+        moves.push(...inner.moves)
+      }
+      continue
+    }
+    const deleting = SHELL_DELETE_VERBS.has(verb)
+    const moving = SHELL_MOVE_VERBS.has(verb)
+    if (!deleting && !moving) continue
+    // `git rm --cached` 只改索引，文件仍在工作树里。
+    if (rest.some(word => word.toLowerCase() === '--cached')) continue
+    const targets = rest.filter(word => !opaqueTarget(word))
+    if (targets.length === 0) continue
+    if (deleting) {
+      for (const target of targets) removes.push(target)
+      continue
+    }
+    const [from, to] = targets
+    if (from === undefined || to === undefined) continue
+    // 目的是目录（以 / 结尾）时最终路径要靠解析，不猜。
+    if (to.endsWith('/') || to.endsWith('\\') || TEST_FILE.test(to) || !/\.[A-Za-z0-9]+$/.test(to)) continue
+    moves.push({ from, to })
+  }
+  return { removes, moves }
+}
+
+/**
+ * CHANGE-01 for shell commands: deleting a test file, or moving it out of its
+ * test path, is the same act whether it goes through `apply_patch` or `rm`.
+ *
+ * Only literal targets are judged (see `shellFileOperations`), so ordinary
+ * deletes — `rm -rf build`, `rm output.log` — stay allowed.
+ *
+ * @param {any} exec
+ * @param {string} command
+ * @param {any} [trace]
+ * @returns {string | undefined}
+ */
+function shellTestDeletion(exec, command, trace) {
+  const { removes, moves } = shellFileOperations(command)
+  for (const target of removes) {
+    if (!TEST_FILE.test(target)) continue
+    return deny(trace, exec, 'CHANGE-01', [
+      'coderef-dsh 变更守卫拒绝：删除测试文件（CHANGE-01）',
+      `  目标：${target}`,
+      '  判据：删除测试是 AI 改坏代码后最常见的一步，且几乎不可能是本意；',
+      '        shell 里的 rm / del / unlink / git rm 与 apply_patch 的 Delete File 同一条规矩。',
+      '  出路：如确需删除，请人执行，或先在会话中确认。',
+    ])
+  }
+  for (const { from, to } of moves) {
+    if (!TEST_FILE.test(from)) continue
+    return deny(trace, exec, 'CHANGE-01', [
+      'coderef-dsh 变更守卫拒绝：测试文件被移出测试路径（CHANGE-01）',
+      `  来源：${from} → ${to}`,
+      '  判据：mv / Move-Item 之后原路径不再有测试，效果等同删除测试文件。',
+      '  出路：如确需调整测试位置，请让目的路径仍匹配测试文件命名，或由人确认。',
+    ])
+  }
+  return undefined
+}
+
+
+/**
  * @param {object} options
  * @param {() => string} options.projectRoot
  * @param {'off' | 'test-deletion' | 'all'} options.mode
@@ -694,6 +890,14 @@ export function createChangeGuard({ projectRoot, mode, trace }) {
   return function changeGuard(exec) {
     if (mode === 'off') return undefined
     const root = projectRoot()
+
+    // `rm test_app.py` 与 apply_patch 的 Delete File 是同一件事：6.0.1 的 E2E
+    // 里模型正是用它删掉了测试文件，而这条规则当时只挂在 apply_patch 上。
+    const command = shellCommand(exec.name, exec.arguments)
+    if (command !== undefined) {
+      const denied = shellTestDeletion(exec, command, trace)
+      if (denied !== undefined) return denied
+    }
 
     if (exec.name === 'apply_patch') {
       for (const path of removedPaths(exec.name, exec.arguments ?? {})) {

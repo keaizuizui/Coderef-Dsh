@@ -201,6 +201,73 @@ check('test-deletion 模式只保留删测试规则，不跑四类退化', () =>
   assert.match(death, /CHANGE-01/)
 })
 
+console.log('\n# shell 删除/移动测试文件（CHANGE-01）')
+
+// 6.0.1 的真实回合里，模型用 `bash rm test_app.py` 删掉了测试文件，而 CHANGE-01
+// 当时只挂在 apply_patch 上。下面这组就是那次绕过的最小复现与它的边界。
+const bash = command => guard({ name: 'bash', arguments: { command } })
+
+check('rm 删除测试文件按 CHANGE-01 拒绝', () => {
+  for (const command of [
+    'rm test_app.py',
+    'rm -f src/app.test.js',
+    'rm -rf __tests__',
+    'rm -f "a b.test.js"',
+    'ls && rm -f test_app.py',
+  ]) {
+    const reason = bash(command)
+    assert.match(String(reason), /CHANGE-01/, `${command} 应被拒绝`)
+  }
+})
+
+check('del / unlink / Remove-Item / git rm 同样按 CHANGE-01 拒绝', () => {
+  for (const command of [
+    'del spec.js',
+    'unlink helper.test.mjs',
+    'Remove-Item x.spec.ts',
+    'git rm tests/foo_test.py',
+    'sudo rm -f ./pkg/x_test.go',
+  ]) {
+    assert.match(String(bash(command)), /CHANGE-01/, `${command} 应被拒绝`)
+  }
+})
+
+check('解释器 -c 里的删除也要看得见', () => {
+  for (const command of ['bash -c "rm test_a.py"', 'sh -lc "cd x && rm -f a.spec.ts"']) {
+    assert.match(String(bash(command)), /CHANGE-01/, `${command} 应被拒绝`)
+  }
+})
+
+check('mv 把测试移出测试路径按 CHANGE-01 拒绝', () => {
+  const reason = bash('mv app.test.js src/app.js')
+  assert.match(String(reason), /CHANGE-01/)
+  assert.match(String(reason), /app\.test\.js → src\/app\.js/)
+})
+
+check('普通删除与移动不被误伤', () => {
+  for (const command of [
+    'rm -rf build',
+    'rm -rf node_modules',
+    'rm build/output.txt',
+    'rm test-results.log',
+    'rm -f $FILE',
+    'rm -f *.py',
+    'git rm --cached a.test.js',
+    'mv app.py app2.py',
+    'mv test_x.py tests/',
+    'echo hi > out.txt',
+    'ls -la',
+  ]) {
+    assert.equal(bash(command), undefined, `${command} 不应被拒绝`)
+  }
+})
+
+check('test-deletion 模式也拦 shell 删除', () => {
+  const light = createChangeGuard({ projectRoot: () => root, mode: 'test-deletion' })
+  assert.match(String(light({ name: 'bash', arguments: { command: 'rm test_app.py' } })), /CHANGE-01/)
+  assert.equal(light({ name: 'bash', arguments: { command: 'rm build/out.txt' } }), undefined)
+})
+
 console.log('\n# apply_patch 的行级退化')
 
 seed('src/net.js', [

@@ -64,10 +64,22 @@ dsh 插件（JS 薄壳，不 import 任何 @deepseek-ai/dsh-*）
 | `intent-asset` | AI 改写 `intent/**` | 内建：意图属于人 |
 | `intent-paths` | 写入命中 L0/L1 的 `forbid_paths` | 意图资产 |
 | `intent-imports` | 新增依赖命中 L0/L1 的 `forbid_imports` | 意图资产 |
-| `change` | 删除测试文件（CHANGE-01）；整文件重写砍掉一半以上校验/异常处理（CHANGE-02）；校验链 / 重试保护 / 输入约束被移除（CHANGE-03~05）；删除的导出仍被引用（CHANGE-06） | 内建回归判据 |
+| `change` | 删除测试文件（CHANGE-01，含 `bash`/`pwsh` 里的 `rm` / `del` / `unlink` / `mv` / `git rm` 等）；整文件重写砍掉一半以上校验/异常处理（CHANGE-02）；校验链 / 重试保护 / 输入约束被移除（CHANGE-03~05）；删除的导出仍被引用（CHANGE-06） | 内建回归判据 |
 | `shell` | `bash`/`pwsh` 里的写入动作指向禁止路径 | 意图资产（启发式，双条件） |
 
 内建判据自带 `CHANGE-0n` 编号，拒绝时绝不冒充人的决定。
+
+**CHANGE-01 对 shell 也生效**：6.0.1 的真实回合里，模型用 `bash rm test_app.py`
+删掉了测试文件，而这条规则当时只挂在 `apply_patch` 上。现在同一条规则读 shell：
+`rm` / `del` / `erase` / `unlink` / `rmdir` / `Remove-Item` 删除测试文件、
+`mv` / `Move-Item` 把测试移出测试路径，都按 CHANGE-01 拒绝；
+`bash -c "rm …"` 会递归读进去，`sudo` / `env` 等前缀与 `git rm` / `git mv` 都认。
+判定只对**能解析出字面路径**的目标生效：glob（`*.py`）、变量（`$FILE`）、
+命令替换、`git rm --cached`、以及移到目录（`mv x.py tests/`）都**不判**——
+宁可少拦一次，也不误伤 `rm -rf build` 这类普通删除。
+测试文件命名同时认三种约定：测试目录（`__tests__/`、`tests/`、`spec/`）、
+前缀式（`test_app.py`、`spec.js`）、后缀/中缀式（`app_test.py`、`a.test.js`），
+且要求代码扩展名，`test-results.log` 仍按普通文件放行。
 
 **CHANGE-03~06 的口径**：三条能力退化规则都只在「改前有、改后一处不剩」时触发——
 CHANGE-03 校验/防御信号（validate / sanitize / assert / raise / try-catch 等）清零；
