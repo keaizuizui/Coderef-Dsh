@@ -115,7 +115,7 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 | 主张 | 实测 | 怎么自己验 |
 |---|---|---|
 | **工具面已收敛** | **58 条内核声明 + 默认注册的 5 条宿主侧 = 模型可见 63 条**（5.X 的 59 − 仍移出 8 + 新增 4 + 回补只读入口 3；治理阶段门开启时 64 条） | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
-| **测试不是摆设** | **116 个测试文件**、**2013 项断言**（装好内核 + `DSH_ROOT` 的当前值，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
+| **测试不是摆设** | **116 个测试文件**、**2019 项断言**（装好内核 + `DSH_ROOT` 的当前值，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
@@ -611,9 +611,9 @@ fs.watch 监听文件变化
 | **运行时行为层** | 真内核 stdio 实调：合法/非法参数、降级路径、落盘契约 | `test/kernel-bridge.mjs`、`*-real.mjs` |
 | **端到端闭环层** | 真实项目上跑审计 + 图谱 + 报告，断言产物形状 | `test/resident.mjs`、`graph-keeper.mjs` |
 
-**全量基线**：`node test/run-all.mjs` → **116 个测试文件、2013 项断言**（末行给出实时统计，以当次输出为准）。
-装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）是 115 PASS / 0 FAIL / 1 SKIP / 2005 项，唯一 SKIP 是 `pipeline.mjs`；
-再用 `scripts/setup-dsh-030.sh` 准备 `DSH_ROOT` 后是 **116 PASS / 0 SKIP / 2013 项**（已实测）。
+**全量基线**：`node test/run-all.mjs` → **116 个测试文件、2019 项断言**（末行给出实时统计，以当次输出为准）。
+装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）是 115 PASS / 0 FAIL / 1 SKIP / 2011 项，唯一 SKIP 是 `pipeline.mjs`；
+再用 `scripts/setup-dsh-030.sh` 准备 `DSH_ROOT` 后是 **116 PASS / 0 SKIP / 2019 项**（已实测）。
 两个此前靠 SKIP 略过的文件现在都有明确归属：`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言；
 `pipeline.mjs` 需要宿主管线，只缺 `DSH_ROOT` 时该文件 SKIP，不算失败。
 缺内核的裸环境是 **3 FAIL / 6 SKIP**（107 PASS、无断言数），三个 FAIL 是 `audit-real` / `declarations-arch` / `interpret-repro` 的如实失败；
