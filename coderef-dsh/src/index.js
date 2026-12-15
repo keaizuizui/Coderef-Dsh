@@ -78,6 +78,7 @@ import { renderFourStates } from './context/four-states.js'
 import { auditConclusion } from './context/audit-conclusion.js'
 import { auditOneLine, auditTally } from './report/tech-plain.js'
 import { buildStateDetail } from './context/state-detail.js'
+import { renderReportDetail } from './context/report-detail.js'
 import { mineInnovation } from './report/innovation-digest.js'
 import { locateKgGraph, readKgGraph, buildArchDigest, renderArchLine } from './report/arch-digest.js'
 import { createPlainReportWriter } from './report/plain-page.js'
@@ -1798,27 +1799,10 @@ export async function apply(ctx, config = {}) {
           })
           return detail === null ? fourLines : `${fourLines}\n四态明细：${detail}`
         })
-        // 人话报告下钻：摘要之上再给两条可点开的东西。
-        // 摘要回答「有多少」，这里回答「是哪几个」和「完整报告在哪」。
-        await safe('report-detail', () => {
-          const st = reportProbe.status()
-          if (!st.available) return ''
-          const items = Array.isArray(st.top) ? st.top : []
-          if (items.length === 0) {
-            // 原始计数有高危、降噪后一条不剩：这本身就是结论，要说出来。
-            // 不说的话，摘要写「高危 4」而展开为空，用户会以为坏了。
-            const rawHigh = Number(st.high ?? 0)
-            return rawHigh > 0
-              ? `报告高危：${rawHigh} 条经逐条核实均为误报或建议项，不需要处理`
-              : ''
-          }
-          const brief = items.map(item => {
-            const name = String(item?.title ?? '').trim()
-            const file = String(item?.file ?? '').split(/[\\/]/).pop() ?? ''
-            return file.length > 0 ? `${name}（${file}）` : name
-          }).filter(text => text.length > 0).join('；')
-          return brief.length > 0 ? `报告高危：${brief}` : ''
-        })
+        // 人话报告下钻：只报「有没有高危 + 去哪儿取当次证据」。
+        // 不列标题/文件名，也不写件数：这里的降噪口径与 `coderef_audit` 的
+        // 原始分级不是同一把尺子（见 context/report-detail.js 的注释）。
+        await safe('report-detail', () => renderReportDetail(reportProbe.status()))
         await safe('report-page', () => {
           const st = reportProbe.status()
           return st.htmlPath ? `报告页：${st.htmlPath}` : ''

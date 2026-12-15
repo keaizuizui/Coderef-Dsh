@@ -62,6 +62,27 @@ function tallyOf(report) {
 }
 
 /**
+ * 只把类别交给注入：高危 / 中危 / 低危。
+ *
+ * 标题（具体是什么问题）、文件名（在哪儿）、路径一律不进注入——注入只负责
+ * 「有事、多严重」，要具体到哪一件、哪一行，回 `coderef_audit` 取当次结果。
+ * 件数也不在这里给：这里的 top 是降噪后的前几条，与工具报告的原始分级对不齐。
+ *
+ * @param {unknown} items
+ * @returns {string[]} 出现过的类别，按高危 → 中危 → 低危排序
+ */
+function levelsOf(items) {
+  const seen = new Set()
+  for (const item of Array.isArray(items) ? items : []) {
+    const severity = text(item?.severity).toLowerCase()
+    if (severity === 'critical' || severity === 'high' || severity === 'blocker') seen.add('高危')
+    else if (severity === 'medium') seen.add('中危')
+    else if (severity === 'low') seen.add('低危')
+  }
+  return ['高危', '中危', '低危'].filter(level => seen.has(level))
+}
+
+/**
  * @param {object} input
  * @param {any} input.resident 本轮深检结论（可能为 null）
  * @param {any} input.report 人话报告 probe 的 status()
@@ -77,7 +98,8 @@ export function buildStateDetail({ resident, report, governance, innovation, con
   // ── 审计：深检结论优先，与四行同一优先级 ──
   if (resident !== null && typeof resident === 'object') {
     const at = when(resident.at)
-    const scope = `本轮深检 · 高危 ${finite(resident.high) ?? '?'} 条`
+    // 不写「高危 N 条」：深检计数与 coderef_audit 的原始分级不是同一把尺子。
+    const scope = '本轮深检'
     /** @type {any} */
     const entry = {}
     if (at) entry.at = at
@@ -90,15 +112,12 @@ export function buildStateDetail({ resident, report, governance, innovation, con
     if (at) entry.at = at
     const files = finite(report.totalFiles)
     entry.scope = files === null ? '审计产物' : `审计 ${files} 文件`
-    const items = Array.isArray(report.top)
-      ? report.top.map(item => text(item?.title)).filter(Boolean).slice(0, MAX_ITEMS)
-      : []
-    if (items.length > 0) entry.items = items
-    if (text(report.htmlPath)) entry.page = text(report.htmlPath)
+    const levels = levelsOf(report.top)
+    if (levels.length > 0) entry.levels = levels
     out.audit = entry
   }
 
-  // ── 人话报告：第二层给数据时间与覆盖，第三层给条目与报告页 ──
+  // ── 人话报告：第二层给数据时间与覆盖，第三层只给类别 ──
   if (report?.available === true) {
     const entry = {}
     const at = when(report.scanTs)
@@ -110,16 +129,14 @@ export function buildStateDetail({ resident, report, governance, innovation, con
       entry.scope = `${files === null ? '审计产物' : `审计 ${files} 文件`} · `
         + `${tally.total} 条：${tally.ignore} 条不用管 / ${tally.attention} 条要关注`
     } else {
-      // 拿不到统一计数：只能报内核原始分级，它含已核实误报，故写明「按原始分级」。
+      // 拿不到统一计数：不再堆「高危 / 中危 / 低危」三档数字。
+      // 原始分级含已核实误报，与 coderef_audit 的当次分级对不齐，写数字只会多一种「事实」。
       entry.scope = files === null
-        ? '审计产物'
-        : `审计 ${files} 文件 · 按原始分级 高危 ${finite(report.high) ?? '?'} / 中危 ${finite(report.medium) ?? '?'} / 低危 ${finite(report.low) ?? '?'}`
+        ? '审计产物 · 按原始分级（含已核实误报，仅供参考）'
+        : `审计 ${files} 文件 · 按原始分级（含已核实误报，仅供参考）`
     }
-    const items = Array.isArray(report.top)
-      ? report.top.map(item => text(item?.title)).filter(Boolean).slice(0, MAX_ITEMS)
-      : []
-    if (items.length > 0) entry.items = items
-    if (text(report.htmlPath)) entry.page = text(report.htmlPath)
+    const levels = levelsOf(report.top)
+    if (levels.length > 0) entry.levels = levels
     out.report = entry
   }
 

@@ -169,7 +169,7 @@ Error: coderef-dsh 变更守卫拒绝：删除测试文件（CHANGE-01）
 
 ## 8. 仍存在的缺口（按影响排序）
 
-1. **注入里还留着标题 + 文件名**：`报告高危：… SQL注入风险（app.py）` 和 `四态明细.items`。上一轮只收缩了 `audit-conclusion`，这两段在 `report-detail`（`src/index.js` 约 1803–1821 行）与 `state-detail` 里。建议照同一口径改成「N 条高危，具体回工具」，否则「注入不是证据」和「注入里就写着 app.py」自相矛盾。
+1. **注入里还留着标题 + 文件名**：`报告高危：… SQL注入风险（app.py）` 和 `四态明细.items`。上一轮只收缩了 `audit-conclusion`，这两段在 `report-detail`（`src/index.js` 约 1803–1821 行）与 `state-detail` 里。**已修（同日）**：`report-detail` 改为「有高危，详情用 `coderef_audit`」，四态明细只下发类别（`levels`），标题/文件名/路径/件数一律不进注入，判据见 `test/inject-hygiene.mjs`。
 2. **工具卡不可审计**：只有工具名 + 路径，没有参数与返回摘要。真实回合里要核对「工具到底回传了什么」只能读 jsonl。
 3. **宿主没有 sandbox backend**：`bash` 在 `workspace-write` 下全部被前言拒绝，要么显式 `danger-full-access`，要么模型改用 `apply_patch`。这让「shell 删除」这条守卫分支在真实回合里很难自然触发（本次是显式要求权限后才触发）。
 4. **429 是当前最大的复现障碍**：GLM-4.7-Flash 在 13:00 之后基本不可持续使用；`glm-4-flash` 能调通但质量不足。
