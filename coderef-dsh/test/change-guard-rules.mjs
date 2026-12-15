@@ -870,4 +870,30 @@ check('已知少拦（不算通过）：.tsx JSX 文本里的撇号会吞掉同�
   assert.equal(reason, undefined, '已知少拦：命中说明 JSX 词法边界已变化，请更新测试与文档')
 })
 
+seed('src/quoted-retry.js', [
+  'const cfg = { "retry": 3, "timeout": 1000 }',
+  'export function read() {',
+  '  return cfg',
+  '}',
+].join('\n'))
+
+check('已知少拦（不算通过）：删除引号键里的 retry/timeout 不触发 CHANGE-04', () => {
+  // 信号计数走词法剥离后的文本，引号键被当作字符串跳过，删掉它不判退化。
+  // 这是有意的取舍：宁可少拦，也不把注释/字符串里的一句话当成「保护还在」。
+  // 见 README「已知限制」；命中说明口径变了，要同步文档与这条用例。
+  const reason = guard({
+    name: 'write',
+    arguments: {
+      file_path: 'src/quoted-retry.js',
+      content: [
+        'const cfg = {}',
+        'export function read() {',
+        '  return cfg',
+        '}',
+      ].join('\n'),
+    },
+  })
+  assert.equal(reason, undefined, '已知少拦：命中说明引号键的信号计数口径变了，请更新测试与文档')
+})
+
 console.log(`\n${passed} checks passed`)
