@@ -100,7 +100,8 @@ export function interpretToolSpec({ backend, projectRoot, timeoutMs = 300_000 })
     description: [
       '用户说「给我一份人能读的报告，不要 JSON」「让不懂代码的人一屏看懂项目状态」「这个项目现在健康吗」时调用本工具。',
       'action=health：确定性人话健康总览（只在确实审计过时给分，未审计诚实提示不给分）；',
-      'action=dashboard：已存在项目评估台时只回其唯一入口路径，不再产第二份仪表盘；',
+      'action=dashboard：已存在评估台时只回它的技术深挖页路径（五 Tab），不再产第二份仪表盘；',
+      '用户入口不是那一页，而是人话报告 .coderef/report/plain/index.html（常驻层每轮维护）；',
       'action=wiki：生成人话 Wiki（依赖 LLM，无 Key 时诚实阻断）；',
       'action=prompt / assets：Prompt 治理总览 / 已固化创新资产的人话解读。',
       '结论全部来自确定性原语，不靠模型编；无数据的维度写"不可评"，不写"良好"或满分。',
@@ -292,8 +293,8 @@ export function shapeInterpret(result) {
     }
   } else if (action === 'dashboard') {
     if (typeof result.preferred_entry === 'string' && result.preferred_entry.length > 0) {
-      lines.push(`项目评估台已存在（唯一用户入口）：${result.preferred_entry}`)
-      lines.push('健康读数请在该页概览 Tab 查看；不再单独产第二份仪表盘，避免同一指标出现两个版本。')
+      lines.push(`项目评估台已存在（技术深挖页）：${result.preferred_entry}`)
+      lines.push('用户入口是人话报告 .coderef/report/plain/index.html；不再单独产第二份仪表盘，避免同一指标出现两个版本。')
     } else if (typeof result.report_file === 'string' && result.report_file.length > 0) {
       lines.push(`健康仪表盘已生成：${result.report_file}`)
       if (result.data_source && result.data_source !== 'none') {

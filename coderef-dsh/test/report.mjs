@@ -7,7 +7,7 @@
  * 零新依赖：node 内置 + 假 backend。
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -133,6 +133,25 @@ try {
       const value = await definition.execute({})
       assert.match(value.report, /项目评估台已生成/)
       assert.match(value.report, /index\.html/)
+    })
+    await check('人话报告存在时追加用户入口路径，五 Tab 页不再被当成唯一入口', () => {
+      const plainDir = join(root, '.coderef', 'report', 'plain')
+      mkdirSync(plainDir, { recursive: true })
+      writeFileSync(join(plainDir, 'index.html'), '<html>人话报告</html>')
+      const text = shapeReport(REPORT_OK, { projectRoot: root })
+      assert.match(text, /人话报告（用户入口）：/)
+      assert.match(text, /技术深挖页/)
+      assert.doesNotMatch(text, /唯一用户入口/)
+      rmSync(plainDir, { recursive: true, force: true })
+    })
+    await check('人话报告没生成时如实说"尚未生成"，不猜路径也不判失败', () => {
+      const text = shapeReport(REPORT_OK, { projectRoot: root })
+      assert.match(text, /人话报告尚未生成/)
+      assert.match(text, /技术深挖页/)
+      assert.equal(assertReport(REPORT_OK).ok, true)
+    })
+    await check('不知道项目根（直接调用 shapeReport）时不追加人话报告段', () => {
+      assert.doesNotMatch(shapeReport(REPORT_OK), /人话报告/)
     })
   }
 

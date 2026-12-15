@@ -92,6 +92,9 @@ try {
     const definition = createInterpretToolDefinition({ backend: fakeBackend({}), projectRoot: root })
     assert.equal(definition.name, 'coderef_interpret')
     assert.match(definition.description, /给我一份人能读的报告，不要 JSON/)
+    // dashboard 不再自称「唯一入口」：五 Tab 页是技术深挖页，用户入口是人话报告。
+    assert.doesNotMatch(spec.description, /唯一入口/)
+    assert.match(spec.description, /人话报告/)
   })
   await check('parameters 覆盖 manifest 的 action/out_format，且不暴露 background', () => {
     const spec = interpretToolSpec({ backend: fakeBackend({}), projectRoot: root })
@@ -200,7 +203,7 @@ try {
   })
 
   console.log('\n# 其他 action / running / spill')
-  await check('dashboard 指向唯一评估台入口，不再产第二份仪表盘', () => {
+  await check('dashboard 指向技术深挖页，并说清用户入口是人话报告', () => {
     const text = shapeInterpret({
       ok: true,
       action: 'dashboard',
@@ -208,8 +211,10 @@ try {
       deduplicated: true,
       summary: '已存在项目评估台',
     })
-    assert.match(text, /唯一用户入口/)
+    assert.match(text, /技术深挖页/)
     assert.match(text, /index\.html/)
+    assert.match(text, /人话报告/)
+    assert.doesNotMatch(text, /唯一用户入口/)
     assert.match(text, /不再单独产第二份仪表盘/)
   })
   await check('assets 零资产写"不可评"，不写成"项目没有创新"', () => {
