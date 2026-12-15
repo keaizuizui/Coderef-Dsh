@@ -88,7 +88,11 @@ export function renderDigest(set) {
       lines.push(`${record.id} ${TIER_LABEL[record.tier]}【已退役·不再生效】${record.title}`)
       continue
     }
-    let line = `${record.id} ${TIER_LABEL[record.tier]} ${record.title} — ${record.statement}`
+    // L2 不打 statement：课题只是一句还没定型的题目，把里面的事实性描述也注入，
+    // 模型会把它当成已经查过的结论引用。标题 + 「未定型」+ skill 指路足够预热语义。
+    let line = record.tier === 'L2'
+      ? `${record.id} ${TIER_LABEL[record.tier]} ${record.title}`
+      : `${record.id} ${TIER_LABEL[record.tier]} ${record.title} — ${record.statement}`
     if (record.tier === 'L2') {
       line += `（未定型，不得当作约束执行）→ skill: ${record.skill_hint}`
     } else if (record.compiles_to?.kind === 'verified_by') {

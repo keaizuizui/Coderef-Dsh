@@ -4,8 +4,8 @@
  * 硬纪律：本文件不出现任何上游包名字面量；所需的上游 API 一律经
  * ../harness-api.js 二次导出取得。卡片实现见 ./cards.js。
  */
-import { slots, SLOT, SIDEBAR, sidebar, sendPrompt } from '../harness-api.js'
-import { MetricsCard, GovCard, OperationMemoryCard, DreamCard } from './cards.js'
+import { slots, SLOT, SIDEBAR, sidebar, sendPrompt, createElement, useEffect } from '../harness-api.js'
+import { MetricsCard, GovCard, OperationMemoryCard, DreamCard, setElementFactory, setCardHooks } from './cards.js'
 import { AssistantBody, AssistantTitle, AssistantGuide } from './sidebar.js'
 import { snapshotFor, subscribe, recordObservation, publishStates, publishTestEnv } from './store.js'
 import { observe } from './observer.js'
@@ -28,6 +28,12 @@ const TOOL_CARDS = [
 /**
  * @param {PlugContext} ctx - 平台注入的 Client Context。
  */
+
+// 先把宿主的 createElement 递给卡片层：React 18 与 19 的元素形状不同，
+// 手搓描述符在 19 上会被当成普通对象（真 GUI 上工具卡整块消失）。
+setElementFactory(createElement)
+// 快照写入放在 effect：渲染期写 store 会形成「写 → 通知 → 渲染」的闭环。
+setCardHooks({ useEffect })
 
 /** 侧栏助理的样式：一次注入，不依赖构建期的 CSS modules。 */
 const ASSISTANT_CSS = `
@@ -97,6 +103,21 @@ const ASSISTANT_CSS = `
 .coderef-assistant__badge{display:inline-block;font-size:10px;padding:0 5px;border-radius:3px;border:1px solid rgba(128,128,128,.4);opacity:.7;margin-right:6px;vertical-align:1px}
 .coderef-assistant__who{font-size:11px;opacity:.5;margin-right:6px}
 .coderef-assistant__text{display:block;margin-top:2px;font-size:12px}
+/* 工具结果卡：真 GUI 里这些类名原先一条样式都没有，卡片只剩裸文本。
+   状态用左边框颜色区分，且 failed/unknown 不给绿色，避免把「算不出来」看成健康。 */
+.coderef-card{border:1px solid rgba(128,128,128,.28);border-radius:8px;padding:8px 10px;margin:2px 0;display:flex;flex-direction:column;gap:4px}
+.coderef-card[data-state="failed"]{border-left:3px solid #c0392b}
+.coderef-card[data-state="unknown"]{border-left:3px solid #b45309}
+.coderef-card[data-state="pending"]{border-left:3px dashed rgba(128,128,128,.5)}
+.coderef-card[data-state="ok"]{border-left:3px solid #15803d}
+.coderef-card__title{font-weight:600;font-size:12.5px}
+.coderef-card__summary{font-size:12.5px;opacity:.85;line-height:1.5}
+.coderef-card__detail summary{cursor:pointer;font-size:11.5px;opacity:.6;margin-top:2px}
+.coderef-card__raw{white-space:pre-wrap;font-size:11.5px;opacity:.8;margin:6px 0 0;max-height:240px;overflow:auto}
+.coderef-card__inspect{align-self:flex-start;margin-top:4px;padding:2px 8px;font-size:11px;border:1px solid rgba(128,128,128,.35);border-radius:5px;background:transparent;color:inherit;cursor:pointer}
+.coderef-card__section{font-size:11.5px;font-weight:600;margin-top:4px}
+.coderef-card__tag{font-size:10.5px;opacity:.6;margin-left:6px}
+.coderef-card__technical{font-size:11px;opacity:.6}
 `
 
 /** 注入一次样式；已存在就不重复加。 */
@@ -118,8 +139,14 @@ export function apply(ctx) {
    */
   /** 每个会话一个测试环境轮询定时器；重复渲染时清旧的。 */
   const testEnvTimers = new Map()
+  /** 已经启动过观察的会话：重复挂载/重渲染都不再触发一次读表与写库。 */
+  const observing = new Set()
 
   const startObserving = (sessionId) => {
+    // 幂等必须在这里兜住：下面既开事件流、又立刻读一次配对表并写 store，
+    // 重复调用会在「渲染 → 写 store → 通知 → 渲染」里自转（真 GUI 上直接 OOM）。
+    if (observing.has(sessionId)) return
+    observing.add(sessionId)
     // 观察器自身的故障要能被看见，而不是静默什么都不发生。
     const fail = (error) => {
       const message = String(error?.message ?? error)
@@ -156,7 +183,18 @@ export function apply(ctx) {
     // 失败也要落一条（ok:false），界面说「读不到」而不是「没配对」。
     const syncTestEnv = () => {
       void fetchMarks()
-        .then(result => publishTestEnv(sessionId, result))
+        .then(result => {
+          publishTestEnv(sessionId, result)
+          // 路由不存在（0.3 默认不带 ui-test-env 的 node 半）就停掉轮询：
+          // 每 60 秒撞一次 404 只会在 console 里堆噪音，界面结论并不会变。
+          if (result.missing === true) {
+            const timer = testEnvTimers.get(sessionId)
+            if (timer !== undefined) {
+              clearInterval(timer)
+              testEnvTimers.delete(sessionId)
+            }
+          }
+        })
         .catch(() => publishTestEnv(sessionId, { ok: false, marks: {} }))
     }
     syncTestEnv()
@@ -169,9 +207,28 @@ export function apply(ctx) {
 
   // ── 常驻侧边助理（M1）：右侧栏一个标签，跨对话不消失 ──────────────────────
   // 数据来自 ./store.js（卡片渲染时写入），不新建 Remote 桥。
+  /**
+   * hooks.assistant 每个会话只建一份。
+   * 宿主按对象身份缓存 hook（bindSnapshotSelector 捕获 subscribe/getSnapshot），
+   * 每次渲染新建一份会让 uSES 反复重绑；getSnapshot 又必须返回缓存对象（store 已按会话缓存）。
+   * @param {string} sessionId
+   */
+  const assistantHooks = new Map()
+  const hooksFor = (sessionId) => {
+    let hooks = assistantHooks.get(sessionId)
+    if (hooks === undefined) {
+      hooks = {
+        getSnapshot: () => snapshotFor(sessionId),
+        subscribe: (listener) => subscribe(() => { listener() }),
+      }
+      assistantHooks.set(sessionId, hooks)
+    }
+    return hooks
+  }
+
   const injectAssistant = (sessionId) => ({
     sessionId,
-    // 侧栏渲染即开始观察（observer 内部按 sessionId 幂等）。
+    // 面板挂载后由 useEffect 调一次（渲染期调用会形成写→通知→渲染的闭环）。
     observe: () => { startObserving(sessionId) },
     openTab: (kind, options) => ctx.sidebarRight.openTab(kind, options),
     // 侧栏自己不能调工具：发一条消息，让模型去调。结果经卡片写回 store。
@@ -197,10 +254,7 @@ export function apply(ctx) {
       }
     },
     hooks: {
-      assistant: {
-        getSnapshot: () => snapshotFor(sessionId),
-        subscribe: (listener) => subscribe(() => { listener() }),
-      },
+      assistant: hooksFor(sessionId),
     },
   })
 

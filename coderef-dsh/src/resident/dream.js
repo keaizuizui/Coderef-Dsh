@@ -37,6 +37,8 @@
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
+import { createDreamLock } from './dream-lock.js'
+
 /** Below this gap between runs, another dream would mostly repeat the last one. */
 const DEFAULT_MIN_INTERVAL_MS = 2 * 3600_000
 /** Real dreams cost an LLM call, so a session gets one unless told otherwise. */
@@ -164,6 +166,12 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
   }
 
   /**
+   * 与生产器（`resident/dream-producer.js`）共用的锁：两条路径都可能在同一个
+   * 时刻决定动手，而一次梦是一笔真实的 LLM 账单。谁先拿到锁谁跑，另一个让位。
+   */
+  const lock = createDreamLock({ path: join(root(), '.coderef', 'dsh', 'dream.lock'), now })
+
+  /**
    * 默认的宿主侧记录：`<projectRoot>/.coderef/dsh/dream-runs.jsonl`，一行一次。
    *
    * 为什么必须由宿主自己记：内核的 `_dream` 处理函数把 trigger 写死成
@@ -259,6 +267,13 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
     try {
       if (!(await due())) return false
 
+      // due 通过了才去抢锁：抢不到说明生产器正在跑，这一轮让位——不记 runs、
+      // 不动 lastAt，下一次（或对方结束后）还有机会。
+      if (!lock.acquire()) {
+        log?.debug?.(`coderef-dsh: dream 让位（锁被 ${lock.path} 的另一个梦占用）`)
+        return false
+      }
+
       lastAt = now()
       runs += 1
 
@@ -323,6 +338,7 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
       note('error', { error: lastError })
       return false
     } finally {
+      lock.release()
       inFlight = false
     }
   }

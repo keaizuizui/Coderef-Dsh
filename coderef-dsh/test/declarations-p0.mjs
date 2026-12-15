@@ -547,6 +547,9 @@ const python = resolvedPython.python
         findings: [
           { title: 'run 可能未处理空值', file: 'src/index.js', symbols: ['run'], severity: 'major' },
           { title: '引用了不存在的文件', file: 'src/nope.js', severity: 'minor' },
+          // 只有文件、没有可核验符号：按 5.X 语义只能证明「文件存在」，
+          // 不是「论断成立」。这条专门锁 file_exists_only 不等于 confirmed。
+          { title: '文件里可能有硬编码凭据', file: 'src/index.js', severity: 'minor' },
         ],
       },
       { timeoutMs: 180_000 },
@@ -554,7 +557,7 @@ const python = resolvedPython.python
 
     await check('the real kernel answers with a verdict on every finding', () => {
       assert.equal(raw.ok, true)
-      assert.equal(raw.results.length, 2)
+      assert.equal(raw.results.length, 3)
       for (const finding of raw.results) {
         assert.equal(typeof finding.verdict, 'string')
         assert.ok(finding.verdict.length > 0, 'verdict must not be empty')
@@ -562,16 +565,33 @@ const python = resolvedPython.python
         assert.ok(finding.evidence !== undefined, 'evidence must be present')
       }
     })
-    await check('the real kernel proves the existing symbol and refutes the missing file', () => {
-      const verdicts = raw.results.map(f => f.verdict)
-      assert.ok(verdicts.includes('confirmed'), `expected a confirmed verdict, got ${verdicts.join(',')}`)
-      assert.ok(verdicts.includes('refuted'), `expected a refuted verdict, got ${verdicts.join(',')}`)
+    await check('the real kernel proves the existing symbol at most partially, and refutes the missing file', () => {
+      // 5.X 的判定顺序：符号命中也可能因为入口管线外降级为 partially_confirmed，
+      // 所以这里接受 confirmed / partially_confirmed 两种确定性结论；
+      // 但不接受任何「无法核验」混进来当作已证实以外的第三态混淆。
+      const byTitle = new Map(raw.results.map(f => [f.title, f.verdict]))
+      const symbolVerdict = byTitle.get('run 可能未处理空值')
+      assert.ok(
+        symbolVerdict === 'confirmed' || symbolVerdict === 'partially_confirmed',
+        `expected confirmed or partially_confirmed for the existing symbol, got ${symbolVerdict}`,
+      )
+      assert.equal(byTitle.get('引用了不存在的文件'), 'refuted')
+    })
+    await check('file_exists_only is not a proof: a file-only finding is never confirmed', () => {
+      const fileOnly = raw.results.find(f => f.title === '文件里可能有硬编码凭据')
+      assert.ok(fileOnly !== undefined, '内核没有返回仅文件存在的那条论断')
+      assert.equal(fileOnly.verdict, 'file_exists_only', `仅文件存在应判 file_exists_only，实际 ${fileOnly.verdict}`)
+      assert.notEqual(fileOnly.verdict, 'confirmed', 'file_exists_only 不得判为 confirmed')
+      assert.match(fileOnly.reason, /仅可证明文件存在|未提取到可核验的符号/)
     })
     await check('the real tally agrees with the real verdicts', () => {
-      const confirmed = raw.results.filter(f => f.verdict === 'confirmed').length
-      const refuted = raw.results.filter(f => f.verdict === 'refuted').length
-      assert.equal(raw.tally.confirmed, confirmed)
-      assert.equal(raw.tally.refuted, refuted)
+      for (const verdict of ['confirmed', 'refuted', 'partially_confirmed', 'file_exists_only']) {
+        assert.equal(
+          raw.tally[verdict],
+          raw.results.filter(f => f.verdict === verdict).length,
+          `tally.${verdict} 与逐条结果不符`,
+        )
+      }
     })
 
     const tool = createVerifyFindingsToolDefinition({ backend, projectRoot: () => root })
@@ -579,17 +599,28 @@ const python = resolvedPython.python
       findings: [
         { title: 'run 可能未处理空值', file: 'src/index.js', symbols: ['run'] },
         { title: '引用了不存在的文件', file: 'src/nope.js' },
+        { title: '文件里可能有硬编码凭据', file: 'src/index.js' },
       ],
     }, {})
 
     await check('the declaration renders the real verdicts', () => {
-      assert.match(outcome.report, /已证实/)
-      assert.match(outcome.report, /已驳回/)
-      assert.match(outcome.report, /verdict=confirmed/)
-      assert.match(outcome.report, /verdict=refuted/)
+      const lines = outcome.report.split('\n').filter(line => /^#\d+ /.test(line))
+      assert.equal(lines.length, 3, '每条论断都要有一行结论')
+      const verdicts = lines.map(line => {
+        const matched = /verdict=([a-z_]+)/.exec(line)
+        return matched === null ? '' : matched[1]
+      })
+      assert.deepEqual(verdicts, raw.results.map(f => f.verdict))
+      assert.match(outcome.report, /已驳回 1 条/)
     })
-    await check('the declaration passes the real answer through its own assertion', () => {
-      assert.equal(outcome.report.includes('已证实 1 条'), true)
+    await check('the declaration never lets a file-only finding borrow the word 已证实', () => {
+      const fileOnlyLine = outcome.report.split('\n').find(line => line.includes('verdict=file_exists_only'))
+      assert.ok(fileOnlyLine !== undefined, '报告里没有 file_exists_only 那一行')
+      assert.match(fileOnlyLine, /无法核验/)
+      assert.doesNotMatch(fileOnlyLine, /已证实/)
+      // 汇总行只数真实结论：本轮没有 confirmed，就不许出现「已证实 N 条」。
+      const unknown = raw.results.filter(f => f.verdict !== 'confirmed' && f.verdict !== 'refuted').length
+      assert.ok(outcome.report.includes(`无法核验 ${unknown} 条`), '汇总行没有如实计入无法核验的条数')
     })
 
     // An observation answer with records on disk: the kernel reads the audit

@@ -30,30 +30,37 @@ check('审计没有本轮深检时，回落到审计产物的文件数', () => {
   assert.equal(detail.report.scope.includes('113'), true)
 })
 
-check('审计明细不造条目：top 为空时不给 items 键', () => {
+check('审计明细不造条目：top 为空时不给 levels 键', () => {
   const detail = parse(buildStateDetail({
     report: { available: true, totalFiles: 10, high: 2, top: [] },
   }))
+  assert.equal('levels' in detail.report, false)
   assert.equal('items' in detail.report, false)
 })
 
-check('有 top 条目时最多带 3 条（不烧光注入预算）', () => {
-  const top = ['a', 'b', 'c', 'd', 'e'].map(title => ({ title }))
-  const detail = parse(buildStateDetail({
+check('有 top 条目时只给类别，不给标题与件数', () => {
+  const top = [
+    { title: 'SQL注入风险', file: 'app.py', severity: 'high' },
+    { title: '硬编码密码', file: 'src/config.js', severity: 'critical' },
+    { title: '弱随机', file: 'b.js', severity: 'medium' },
+  ]
+  const json = buildStateDetail({
     report: { available: true, totalFiles: 10, high: 5, top },
-  }))
-  assert.equal(detail.report.items.length, 3)
+  })
+  const detail = parse(json)
+  assert.deepEqual(detail.report.levels, ['高危', '中危'])
+  assert.equal('items' in detail.report, false)
+  assert.doesNotMatch(json, /SQL注入风险|硬编码密码|app\.py|config\.js/)
+  assert.doesNotMatch(json, /高危 \d|中危 \d|低危 \d/)
 })
 
-check('报告页只在真有路径时给', () => {
+check('明细不下发报告页路径：页面入口由单独的注入行给', () => {
   const withPage = parse(buildStateDetail({
     report: { available: true, totalFiles: 1, high: 0, htmlPath: 'D:/x/index.html' },
   }))
-  assert.equal(withPage.report.page, 'D:/x/index.html')
-  const without = parse(buildStateDetail({
-    report: { available: true, totalFiles: 1, high: 0 },
-  }))
-  assert.equal('page' in without.report, false)
+  assert.equal('page' in withPage.report, false)
+  assert.equal('page' in withPage.audit, false)
+  assert.doesNotMatch(JSON.stringify(withPage), /index\.html/)
 })
 
 check('治理只报实数；没有 issues 就不造条目', () => {

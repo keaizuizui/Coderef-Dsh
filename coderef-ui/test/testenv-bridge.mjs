@@ -8,7 +8,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { fetchMarks, envOf, pairedCount, TEST_ENV_ROUTE } from '../src/client/testenv-bridge.js'
+import { fetchMarks, envOf, pairedCount, TEST_ENV_ROUTE, __resetTestEnvRoute } from '../src/client/testenv-bridge.js'
 
 const okFetch = body => async () => ({ ok: true, async json() { return body } })
 const failFetch = () => async () => ({ ok: false, async json() { return {} } })
@@ -30,6 +30,29 @@ test('路由 404：ok=false 且不编造配对', async () => {
   const result = await fetchMarks(failFetch())
   assert.equal(result.ok, false)
   assert.deepEqual(result.marks, {})
+})
+
+test('路由 404 标记 missing：调用方据此停止轮询，不刷屏', async () => {
+  const result = await fetchMarks(async () => ({ ok: false, status: 404, async json() { return {} } }))
+  assert.equal(result.ok, false)
+  assert.equal(result.missing, true, '404 必须标记 missing，否则会每 60 秒撞一次并刷 console')
+})
+
+test('404 之后不再发请求：路由不存在是结论，不是待重试的故障', async () => {
+  __resetTestEnvRoute()
+  let calls = 0
+  const fetch404 = async () => { calls += 1; return { ok: false, status: 404, async json() { return {} } } }
+  await fetchMarks(fetch404)
+  await fetchMarks(fetch404)
+  await fetchMarks(fetch404)
+  assert.equal(calls, 1, `404 后仍在发请求（${calls} 次），真 GUI 上会刷屏 console`)
+  __resetTestEnvRoute()
+})
+
+test('非 404 的失败不标 missing：那可能是临时故障，还要重试', async () => {
+  const result = await fetchMarks(async () => ({ ok: false, status: 500, async json() { return {} } }))
+  assert.equal(result.ok, false)
+  assert.notEqual(result.missing, true)
 })
 
 test('网络异常：不抛、ok=false', async () => {
@@ -102,4 +125,21 @@ test('配对表读不到：回退注入并标注读不到', () => {
 
 test('两者都没有：空串，不编造环境', () => {
   assert.equal(buildEnvLine(null, null, 's1'), '')
+})
+
+test('并发读表只发一次请求（面板多会话同时挂载）', async () => {
+  __resetTestEnvRoute()
+  let calls = 0
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const fetchImpl = async () => {
+    calls += 1
+    await gate
+    return { ok: false, status: 404 }
+  }
+  const pending = [fetchMarks(fetchImpl), fetchMarks(fetchImpl), fetchMarks(fetchImpl)]
+  release()
+  const results = await Promise.all(pending)
+  assert.equal(calls, 1, '三个并发调用只应发出一次请求')
+  assert.equal(results.every(result => result.missing === true), true)
 })

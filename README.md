@@ -33,9 +33,9 @@
 |---|---|---|
 | 模型想起 → 调工具 → 看结论 | 回合结束自动跑 → 结论写进**下一轮注入** | `src/resident/index.js` + `agent/pre-step` |
 | 梦是一个工具（要人 `run`） | 梦是常驻观察者，写文件就叫醒它 | `src/resident/dream.js` + `src/skill/dream-protocol.js` |
-| 结论是给人看的 HTML 文档 | 结论是**四态注入 + 侧栏卡片 + 人话报告** | `src/context/` + `src/report/` |
+| 结论是给人看的 HTML 文档 | 结论是**注入四段 + 侧栏四态卡片 + 人话报告** | `src/context/` + `src/report/` |
 | 意图靠模型的记性 | 意图写成**可编译规则**，能编译的进 guard | `src/intent/compile.js` + `src/guards/` |
-| 工具面 59 个，模型自己挑 | 工具面 55 条，收回到调用方手里 | `src/tools/registry.js` |
+| 工具面 59 个，模型自己挑 | 模型可见 **63 条**（58 条内核声明 + 5 条宿主侧工具），治理阶段门开启时 64 条 | `src/tools/registry.js` |
 
 > 5.X 已验证的审计口径、图谱模型与治理语义作为 6.X 的设计输入**原样保留**；
 > MCP 接口层不再作为交付形态。
@@ -52,11 +52,11 @@
 │                   侧栏「项目助理」：四态卡片 / 流程 / 环境标记  │
 ├───────────────────────────────────────────────────────────────┤
 │  coderef-dsh      Host 侧插件（coderef-dsh）                   │
-│   工具面   55 条声明（src/tools/declarations/，59 个文件）      │
+│   工具面   58 条内核声明（src/tools/declarations/）             │
 │   守卫     8 处（src/guards/：change / deny / deniable /        │
 │                  gov-confirm / imports / patch / shell / index）│
 │   常驻     两条线（scan-probe 保底 / report-probe 人话报告）    │
-│   注入     四态（src/context/，每轮 pre-step）                  │
+│   注入     四段（常驻/拦截/提问/观测，每轮 pre-step）           │
 │   报告     四类（src/report/：arch / tech / flow / innovation） │
 │   意图     编译为 guard 或注入摘要（src/intent/，5 个文件）      │
 ├───────────────────────────────────────────────────────────────┤
@@ -74,9 +74,9 @@ CodeRef 反过来——**审计、图谱、架构诊断、流程验证、变更�
 
 ---
 
-## 三条主线：55 个工具不是散件，是一条链
+## 三条主线：63 个模型可见工具不是散件，是一条链
 
-55 条声明虽多，但它们在**三条互不重叠的主线**上，每条线有自己的触发条件与出口。
+58 条内核声明（加 5 条宿主侧工具）虽多，但它们在**三条互不重叠的主线**上，每条线有自己的触发条件与出口。
 编排不靠模型自觉，靠 `src/resident/gates.js` 的门强制转场。
 
 ```
@@ -114,8 +114,8 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 
 | 主张 | 实测 | 怎么自己验 |
 |---|---|---|
-| **工具面已收敛** | **55 条声明**（5.X 的 59 − 移出 8 + 新增 4），全部经真 Host 的 `ctx.tools.definitions()` 注册成功 | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
-| **测试不是摆设** | **108 个测试文件**、**1662 项断言**；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
+| **工具面已收敛** | **58 条内核声明 + 默认注册的 5 条宿主侧 = 模型可见 63 条**（5.X 的 59 − 仍移出 8 + 新增 4 + 回补只读入口 3；治理阶段门开启时 64 条） | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
+| **测试不是摆设** | **123 个测试文件**、**2117 项断言**（装好内核 + `DSH_ROOT` 的当前值，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
@@ -130,7 +130,7 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 
 5.X 的结论是「等 AI 来取」的文档。6.X 反过来：**结论主动写进下一轮上下文**，AI 不需要问就有了。
 
-四态注入（`src/context/`，每轮 `agent/pre-step` 生成）：
+注入四段（`src/context/`，每轮 `agent/pre-step` 生成）：
 
 ```
 ┌─ 常驻态 ─────────────────────────────────────────
@@ -144,6 +144,13 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 │ 本 turn 改动：3 文件 / +84 −12 行；落在 src/report/
 └──────────────────────────────────────────────────
 ```
+
+> **命名区分（两组「四」不是同一组）**：
+> - 上面这组是**注入文本的四个分段**：常驻 / 拦截 / 提问 / 观测，本文称「注入四段」；
+> - 侧栏那组是 `src/context/four-states.js` 的**四态**：`audit` / `report` / `governance` / `innovation`
+>   （常驻审计 / 人话报告 / 屎山治理 / 创新传播），本文称「侧栏四态」。
+>
+> 两组都叫「四态」会让人以为是同一份数据，实际来源与用途都不同，所以本文统一分开称呼。
 
 **为什么要这么写**：人读不读无所谓，关键是**编程 AI 每轮都会看到**。
 5.X 那种「结论在另一个 HTML 文件里」，AI 看不见就等于不存在。
@@ -260,7 +267,10 @@ coderef-dsh 变更守卫拒绝：删除测试文件（CHANGE-01）
 
 ### 1. 准备 dsh 宿主
 
-本仓不含宿主。另需一份 dsh 检出（`apps/cli/src/bin.ts` 可运行）。
+本仓不含宿主。另需一份 dsh（`apps/cli/src/bin.ts` 可运行，或 npm 发行版）。
+
+**实测版本：`0.3.0-rc.1`**，`engines.dsh = ">=0.2.2-rc.3 <=0.3.0-rc.1"`（两个包一致）。上界就是实测过的版本：`0.3.0` 正式版与 `0.3.0-rc.2` 尚未实测，被区间挡住而不是被放行。区间判定由 `coderef-dsh/test/host-range.mjs` 守着（与宿主同口径的 `includePrerelease: true`）。
+
 
 ### 2. 装两个插件进 profile
 
@@ -272,6 +282,11 @@ dsh plugin --profile web add "file:/你的路径/coderef-ui"
 
 > **坑**：`file:` 安装是**复制**，不是链接。改完源码必须 `remove` 再 `add`，
 > 否则跑的是旧副本。（`sync-profile.mjs` 就是为省这一步写的）
+>
+> **全新环境建议直接跑** `scripts/setup-dev-env.sh`：建内核 venv、装 dsh `0.3.0-rc.1`、
+> 装两个插件并**补上 `@deepseek-ai/dsh-web-app` bundle**、起 web 并验证真的监听。
+> 只装两个插件时，全新 profile 缺 web-app 这一层，`dsh web` 会**不报错也不监听**（静默挂起）；
+> 脚本会在 60 秒内检测到并给出明确报错，不会让你对着空端口等。
 
 ### 3. 指定判定层
 
@@ -286,15 +301,52 @@ export CODEREF_PYTHON=/你的路径/python.exe        # 装了内核依赖的解
 
 ### 4. 第一轮：看它自己跑出什么
 
-装完不用调工具。开一次对话，回合结束后侧栏就会出现四态卡片；
+装完不用调工具。开一次对话，回合结束后侧栏就会出现四态卡片（审计/报告/治理/创新）；
 再问一句「现在项目怎么样」，它会用**已经跑完的**结论回答，而不是临时去查。
 
 ```bash
 # 想单独验证插件（不需要宿主）
-cd coderef-dsh && node test/run-all.mjs        # 100 个文件，输出 文件|结果|耗时|通过数
-cd coderef-ui  && node test/four-states-panel.mjs
+cd coderef-dsh && node test/run-all.mjs        # 123 个文件，输出 文件|结果|耗时|通过数
+cd coderef-ui  && for f in test/*.mjs; do node "$f"; done   # 含 bundle-fresh：提交的产物不能漂移
 cd coderef-ai  && python -m pytest -q          # 判定层（LLM 打桩）
+
+# 想让全量里连宿主管线测试也真跑（否则 pipeline.mjs 按设计 SKIP）
+scripts/setup-dsh-030.sh                      # 只装 host 管线要的 cordis + testkit，打印 DSH_ROOT
+export DSH_ROOT=$HOME/.dsh-root-030
 ```
+
+### 5. 技能包：装一次，之后只体检
+
+插件的说明书（`skills/coderef/SKILL.md`）不会自动出现在 dsh 眼里：dsh 只扫它
+自己的根（项目 `.dsh/skills` 排第一，用户 `<dshHome>/skills` 排第四）。所以装完
+插件还要把技能包装进**被观察的项目**：
+
+```bash
+cd coderef-dsh
+node scripts/install-skills.mjs                 # 装/更新到当前项目（向上找最近的 .git）
+node scripts/install-skills.mjs --check         # 只体检，零写入（CI 用；退出码即状态）
+node scripts/install-skills.mjs --update        # 只覆盖未改动文件；本地改过的跳过
+node scripts/install-skills.mjs --force         # 覆盖本地改动，先备份成 *.bak.<sha8>
+node scripts/install-skills.mjs --target user --dest ~/.dsh/skills   # 用户级
+```
+
+六个状态与退出码，一条命令就能问清楚：
+
+| 状态 | 退出码 | 意思 | 怎么处理 |
+|---|---|---|---|
+| `clean` | 0 | 装的就是这一版 | 什么都不用做 |
+| `missing` | 2 | 还没装 | 再跑一次安装 |
+| `outdated` | 3 | 是我们装的、没改过，但插件往前走了 | `--update` |
+| `drift` | 4 | 本地改过（或来历不明） | 确认后 `--force`（会先备份），或把改动提回仓库 |
+| `unmanaged` | 5 | 包目录里有既不在清单、也不在安装记录里的文件 | 归你管，工具永远不碰 |
+| `extra` | 5 | 上一版留下、这一版不再发布的旧文件 | `--update` 清掉 |
+
+> `--target user` 必须显式给 `--dest`：dsh 0.3 文档给了 `<dshHome>/skills` 的
+> 位置，但**没有给 `dshHome` 的默认值**。猜一个默认路径等于把技能装到没人读的
+> 地方，所以这里报 64 让你指定。
+>
+> 装好之后不用手管：插件每轮只在「落后 / 被改过」时往上下文里加一行 `[技能] …`
+> （10 分钟节流，没装则完全静默）。
 
 ### 后续：按需深入
 
@@ -316,7 +368,6 @@ coderef-dsh:
   confirm: auto       # 要不要人点头
   auditAuto: auto     # 后台要不要自己扫（auto / manual）
 ```
-
 ### 一、`confirm`：治理结论要不要你点头
 
 | 值 | 含义 | 谁适合 |
@@ -348,7 +399,35 @@ coderef-dsh:
 2. **防抖 15 秒** —— 连续存 10 个文件只算一批，扫一次而不是十次
 3. **限频 5 分钟** —— 两次自动扫描至少隔这么久，来回改文件也不会把 CPU 占满
 
-真实链路（实机验证过）：改一个文件 → 15 秒后调 `coderef_audit`（后台）→ 落盘 → 四态与报告页读到新数据。
+真实链路（实机验证过）：改一个文件 → 15 秒后调 `coderef_audit`（后台）→ 落盘 → 侧栏四态与报告页读到新数据。
+
+---
+
+### 三、梦：默认全关，开了才花钱
+
+```yaml
+coderef-dsh:
+  dreamAutoRun: true            # 总开关：没有它，下面几项一律不生效
+  dreamAutoRuns: 1              # 每进程最多补几轮梦
+  dreamAutoIntervalMs: 7200000  # 两轮之间至少隔 2 小时
+  dreamAutoDraft: false         # 草稿链（默认关，见下）
+  dreamAutoReplay: true         # 评估回放（确定性指标，跟着总开关走）
+```
+
+**为什么草稿默认关**：草稿（`review_draft` / `refactor_draft` / `asset_candidate`
+/ `noise_proposal`）要花一次 LLM，产出的文件还必须由人确认才能落地。默认打开等于
+替用户决定「先花一笔钱，再给他攒一堆待办」。打开后有四条硬预算：
+
+| 预算 | 值 | 为什么是它 |
+|---|---|---|
+| 间隔 | 6 小时一份 | 半天一份已经超过大多数人的消化速度 |
+| 每会话 | 1 份 | 一次对话只值得生产一次 |
+| 当日 | 2 份 | **跨重启**也算（状态落盘），重启不能重置账单 |
+| 堆积上限 | 50 份 | 超过就暂停生成，**一份都不删**——那是用户的待办 |
+
+失败与跳过分开算：连续失败 2 次退避 2 个间隔（即 12 小时）；`SKIP`（没有 LLM Key）
+不是失败，不触发退避。评估回放（`eval_replay`）是确定性指标，24 小时最多一次。
+梦的 runner 与生产器共用一把文件锁（`.coderef/dsh/dream.lock`），不会同时跑两份。
 
 ---
 
@@ -444,33 +523,49 @@ fs.watch 监听文件变化
 
 ---
 
-## 55 条工具是怎么来的
+## 63 条模型可见工具是怎么来的
 
-算式：**5.X 的 59 − 移出工具面的 8 + 6.X 新增的 4 = 55**。
+算式：**5.X 的 59 − 仍不原样暴露的 8 + 6.X 新增的 4 + 回补的只读入口 3 = 58 条内核声明**；
+**58 + 宿主侧 5 条 = 模型可见 63 条**（开启治理阶段门后 64 条）。
 
 「收敛」不等于「删功能」。判断标准只有一条：**能被模型随意调用的工具，必须有能力对自己的答案负责**；
-负不起的，收回到调用方手里。
+负不起的，收回到调用方手里。收回去之后发现**入口也断了**的（图谱、语义记忆、梦的草稿与评估），
+本轮按「只读入口」补回：能力照旧，但不给模型留下改数据、跑 LLM 或自行推进的开关。
 
-### 移出工具面（8 个）
+### 不再原样暴露的 8 个（其中 3 个已回补只读入口）
 
 | 5.X 工具 | 6.X 怎么处理 | 为什么 | 落点 |
 |---|---|---|---|
 | `coderef_architecture` | 不暴露。能力由 arch 家族覆盖（那 9 个 5.X 已有） | 一站式老入口，一个答案混四件事，模型没法只取一件 | `arch_audit/canvas/gap/verify` + `flow_canvas/verify` + `target_arch_get/set` + `target_adopt` |
 | `coderef_change_guard` | **变成护栏**，不再是工具 | 职责是「拦住不该发生的改动」，那是**拒绝**不是**回答** | `src/guards/change.js` |
-| `coderef_query` | 内部实现 | 只用来数图谱多大，自检取数不需要模型参与 | `src/health/capability.js:84` |
-| `coderef_memory` | 内部实现 | 图谱同步是后台维护，让模型调只会引入「何时该同步」的无意义判断 | `src/graph/keeper.js:184` |
-| `coderef_dream` | 完全不暴露 | 暴露 `action=run` 等于让模型能自己叫醒自己、烧一次 LLM | `src/index.js:782` + `src/resident/dream.js` |
+| `coderef_query` | **回补只读入口**（9 类图谱查询） | 后台自检只数图谱多大，但模型侧不该没有「谁调用/影响谁」的查询入口 | `src/tools/declarations/query.js` |
+| `coderef_memory` | **回补只读入口**（query / quality） | 同步仍归后台；语义检索与记忆体检是模型可用的只读能力 | `src/tools/declarations/memory.js` |
+| `coderef_dream` | **回补只读入口**（status / read / drafts / evals） | 补梦由常驻层决定；草稿与评估回放必须能被模型读到，但 `run`/`seed` 不开放 | `src/tools/declarations/dream.js` |
 | `coderef_version` | 不暴露 | 只读探针，插件自己的健康检查 | `src/resident/allowlist.js:38` |
 | `coderef_gov_board` | 不暴露 | 空数据会给「很健康」的正面结论 | `src/resident/allowlist.js:33` |
-| `coderef_gov_pipeline` | 不暴露 | 自动改状态，与「状态变更必须人签字」直接冲突 | — |
+| `coderef_gov_pipeline` | 不暴露 | 批量自动化超出模型可见工具职责；默认 `confirm=auto` 本就不拦单步推进 | — |
 
-### 新增（3 个，5.X 没有）
+### 新增（4 个，5.X 没有）
 
 | 工具 | 为什么加 | 落点 |
 |---|---|---|
+| `coderef_probe` | 七步探查链的模型入口：查进度、推进、转 L2；链状态由宿主真实持有 | `src/tools/declarations/probe.js` + `src/skill/probe.js` |
 | `coderef_intent_bind` | 把「这句话对应哪条意图」显式绑起来；5.X 靠模型自觉，6.X 要求可追溯 | `src/intent/binding.js` |
 | `coderef_intent_card` | 同一件事的卡片化投影，供侧栏渲染 | `src/intent/` |
 | `coderef_task_list` | 任务队列按优先级渲染成人话 | `src/skill/task-queue.js` |
+
+### 宿主侧工具（5 条，不进内核表）
+
+| 工具 | 为什么是宿主侧 | 落点 |
+|---|---|---|
+| `coderef_metrics_report` | 只读聚合已落盘证据，不经过内核判定 | `src/metrics/indicators.js` |
+| `coderef_metrics_snapshot` | 只读查询 + 显式写入度量快照 | `src/metrics/snapshot.js` |
+| `coderef_retrofit_sign` | 专项改造的「人签字」，签字是人的动作 | `src/tools/declarations/retrofit-sign.js` |
+| `coderef_gov_confirm` | 治理结论的「人签字」，同上 | `src/tools/declarations/gov-confirm-tool.js` |
+| `coderef_asset_chain` | 资产链接口，登记/评估是宿主侧流程 | `src/tools/declarations/asset-chain-tool.js` |
+
+> `coderef_stage`（治理阶段门）只在 `governance: true` 时注册，所以默认 63 条、
+> 开启治理阶段门后 64 条。三处口径要分开读：**内核声明 58 / 宿主侧 5 / 阶段门 1**。
 
 ### 工具面按引擎分（速查）
 
@@ -481,7 +576,8 @@ fs.watch 监听文件变化
 | 审计 | `audit` / `scan` / `scan_list` / `verify_findings` / `dispatch_metrics` |
 | 架构 | `arch_audit` / `arch_gap` / `arch_canvas` / `flow_verify` / `target_arch_*` / `target_adopt` |
 | 治理 | `gov_start` / `gov_transition` / `gov_issues` / `gov_close` / `gov_report` / `gov_confirm` |
-| 图谱/记忆 | 大部分已转内部，对外仅少量 `graph_*` |
+| 图谱/记忆 | `query`（9 类只读查询）/ `memory`（query、quality）/ `operation_memory`（recover） |
+| 梦 | `dream`（status / read / drafts / evals） |
 | 报告 | 四类人话报告（arch / tech / flow / innovation） |
 | 意图/任务 | `intent_bind` / `intent_card` / `task_list` |
 | 其余 | 资产、白名单、docs、interpret 等按需 |
@@ -510,14 +606,19 @@ fs.watch 监听文件变化
 
 | 入口 | 从哪来 | 看什么 |
 |---|---|---|
-| **侧栏「项目助理」** | `coderef-ui` 的 Client 插件 | 四态卡片 / 流程展示 / 环境标记。**不开浏览器也能看** |
+| **侧栏「项目助理」** | `coderef-ui` 的 Client 插件 | 四态卡片（审计/报告/治理/创新）/ 流程展示 / 环境标记。**不开浏览器也能看**；在 web 端它挂在**右侧边栏**，默认收起，点会话右上角的「打开右侧边栏」才会出现（E2E 里曾把它当成「插件没渲染」，实际是这个折叠状态） |
 | **人话报告页** | `src/report/plain-page.js` 渲染 | 架构 / 技术 / 流程 / 创新四类，规则→人话靠确定性映射，**不靠模型编** |
+
+> 两种页面，两个读者：`.coderef/report/plain/index.html`（人话报告）是**用户入口**；
+> `.coderef/report/html/index.html` 是五 Tab 页（概览 / 架构 / 产品 / UX / 技术），
+> 定位是**技术深挖页**，不再是「唯一入口」。工具只回路径与降级标记，健康分由人
+> 打开页面看——`coderef_report` 会顺带给出人话报告路径（还没生成时如实说没生成）。
 
 ### 给编程 AI 的数据（不需要人工打开）
 
 | 产物 | 用途 |
 |---|---|
-| **四态注入**（每轮 `agent/pre-step`） | 让 AI 不用问就知道项目现状 |
+| **注入四段**（每轮 `agent/pre-step`） | 让 AI 不用问就知道项目现状 |
 | `.coderef/scorecard.json` | 健康记分卡（CI 门禁、AI 读分） |
 | `coderef_arch_canvas(format="data")` | 不渲染 HTML，直接返回 `tree` + `semantics`（`lanes` 泳道 / `edges` 邻接 / `clusters` 连通分量）——AI 读不了交互页面 |
 | `<project>/cache/kg/` | 知识图谱 SQLite，供 `callers` / `callees` / `impact` 查询 |
@@ -538,7 +639,7 @@ fs.watch 监听文件变化
 ├── coderef-dsh/         Host 侧插件（Node/JS）
 │   ├── src/
 │   │   ├── backend/     内核 stdio client（CLIENT_INFO 在此，版本握手）
-│   │   ├── context/     四态注入（4 个文件）
+│   │   ├── context/     注入四段 + 侧栏四态数据（4 个文件）
 │   │   ├── guards/      8 处守卫
 │   │   ├── intent/      意图编译与绑定（5 个文件）
 │   │   ├── observation/ 轨迹 / 观测 / 拒绝日志（4 个文件）
@@ -546,9 +647,9 @@ fs.watch 监听文件变化
 │   │   ├── resident/    常驻链（10 个文件，含 gates / allowlist）
 │   │   ├── roles/       角色与权限（4 个文件）
 │   │   ├── skill/       阶段 / 资产 / 梦协议 / 任务队列（10 个文件）
-│   │   └── tools/       55 条声明 + registry（59 个文件）
+│   │   └── tools/       58 条内核声明 + registry（declarations/ 共 62 个文件）
 │   ├── intent/          意图规则 JSON（L0/L1/L2 分层，人写的）
-│   └── test/            108 个测试文件（含诚实门）
+│   └── test/            123 个测试文件（含诚实门）
 ├── coderef-ui/          Client 侧插件（侧栏）
 ├── patches/             内核补丁
 ├── route/               测试环境分层路由（开发空间 / 测试空间分流）
@@ -575,8 +676,18 @@ fs.watch 监听文件变化
 | **运行时行为层** | 真内核 stdio 实调：合法/非法参数、降级路径、落盘契约 | `test/kernel-bridge.mjs`、`*-real.mjs` |
 | **端到端闭环层** | 真实项目上跑审计 + 图谱 + 报告，断言产物形状 | `test/resident.mjs`、`graph-keeper.mjs` |
 
-**全量基线**：`node test/run-all.mjs` → **108 个测试文件、1662 项断言**（末行给出实时统计）。
+**全量基线**：`node test/run-all.mjs` → **123 个测试文件、2117 项断言**（末行给出实时统计，以当次输出为准）。
+装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）时唯一 SKIP 是 `pipeline.mjs`（缺 `DSH_ROOT`）；
+再用 `scripts/setup-dsh-030.sh` 准备 `DSH_ROOT` 后是 **123 PASS / 0 SKIP / 2117 项**（已实测）。
+两个此前靠 SKIP 略过的文件现在都有明确归属：`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言；
+`pipeline.mjs` 需要宿主管线，只缺 `DSH_ROOT` 时该文件 SKIP，不算失败。
+缺内核的裸环境是 **3 FAIL / 7 SKIP**（113 PASS、2006 项断言），三个 FAIL 是 `audit-real` / `declarations-arch` / `interpret-repro` 的如实失败；
+若还没装 `coderef-ui` 依赖（`cd coderef-ui && npm install`），`ui-suite.mjs` 会再 SKIP 一个，变成 3 FAIL / 8 SKIP。两者都不伪装 PASS。
 判定层自成一套测试：`python -m pytest -q`，LLM 全打桩，不联网。
+
+**UI 产物不能漂移**：`coderef-ui/lib/client.js` 是提交进仓库的发布产物，宿主直接加载。
+`coderef-ui/test/bundle-fresh.mjs` 用同一份打包实现（`build/bundle-lib.mjs`）在内存里重打一遍，
+与磁盘上的产物逐字比对——改了 `src/` 忘了 `npm run bundle` 会直接 FAIL，不靠人记得。
 
 **诚实门**（这条是设计出来的，不是碰巧）：
 
@@ -595,6 +706,9 @@ fs.watch 监听文件变化
 | 你能验什么 | 命令 |
 |---|---|
 | 全部测试 | `cd coderef-dsh && node test/run-all.mjs` |
+| 开发/真 GUI 环境一键准备 | `scripts/setup-dev-env.sh`（venv + dsh `0.3.0-rc.1` + web-app bundle + 起 web 并验监听） |
+| 宿主管线测试用的 `DSH_ROOT` | `scripts/setup-dsh-030.sh`，然后 `export DSH_ROOT=...` |
+| UI 产物是否新鲜 | `cd coderef-ui && node test/bundle-fresh.mjs` |
 | 判定层（不联网、LLM 全打桩） | `cd coderef-ai && python -m pytest -q` |
 | 工具声明条数 | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
 | 版本一致性 | `node coderef-dsh/test/version-consistency.mjs` |

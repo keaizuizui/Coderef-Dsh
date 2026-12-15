@@ -24,6 +24,10 @@ jobs:
       - name: Install kernel test dependencies
         run: python -m pip install -r coderef-ai/requirements-test.txt
 
+      - name: Install UI test dependencies
+        working-directory: coderef-ui
+        run: npm install --no-audit --no-fund
+
       - name: Run Host + frontend Node suites
         env:
           CODEREF_HOME: ${{ github.workspace }}/coderef-ai

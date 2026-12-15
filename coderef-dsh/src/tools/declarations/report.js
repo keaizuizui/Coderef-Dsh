@@ -12,19 +12,53 @@
  * 大结果会被协议层 spill 成 `{note, file_path, chars}`（`core/mcp_server.py::_ok`）。
  *
  * 这一份声明的职责：**路径归路径，结论归结论，envelope 与 HTML 一个字都不进上下文。**
- * 工具只回 index.html 路径、文件清单与自动评估的降级标记；健康分由人自己打开
+ * 工具只回两种页面路径、文件清单与自动评估的降级标记；健康分由人自己打开
  * 页面看，本文件绝不替页面给出「良好 / 满分」这类结论。零产物（没有 index、
  * 没有 files）不可评，running/task_id 不是报告。
+ *
+ * 两种页面，两种读者（原来写成「index.html 是唯一用户入口」，把技术深挖页
+ * 当成了入口）：
+ *   - 五 Tab 页（`<...>/html/index.html`）：概览 / 架构 / 产品 / UX / 技术，
+ *     **技术深挖页**，给想看证据的人；
+ *   - 人话报告（`.coderef/report/plain/index.html`，常驻层每轮维护）：
+ *     **用户入口**，给不懂代码的人。
+ * 人话报告可能还没生成（首轮之前），所以追加它必须容错：stat 失败就当没有，
+ * 如实说「尚未生成」，绝不因为缺一份页面就把整份报告判成失败。
  *
  * 该工具在 HEAVY_TOOLS 里：buildArgs 强制 background:false，assert 拒绝 running。
  */
 import { statSync } from 'node:fs'
+import { join } from 'node:path'
 
 import { createKernelTool } from '../factory.js'
 import { unwrapSpill } from './spill.js'
 
+/** 人话报告（用户入口）相对项目根的位置；与 `src/report/plain-page.js` 的契约一致。 */
+const PLAIN_REPORT_REL = join('.coderef', 'report', 'plain', 'index.html')
+
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * 找到人话报告页的绝对路径；没有就返回空串。
+ *
+ * 这里只做一件事：容错地看一眼文件在不在。首轮之前它本来就不存在，
+ * 磁盘满/权限问题也不该让报告渲染失败——所以任何异常都降级为「没有」。
+ *
+ * @param {string} projectRoot
+ * @returns {string}
+ */
+function plainReportPath(projectRoot) {
+  const root = typeof projectRoot === 'string' ? projectRoot : ''
+  if (root.length === 0) return ''
+  const file = join(root, PLAIN_REPORT_REL)
+  try {
+    const stat = statSync(file)
+    return stat.isFile() && stat.size > 0 ? file : ''
+  } catch {
+    return ''
+  }
 }
 
 function looksRunning(result) {
@@ -80,9 +114,10 @@ export function reportToolSpec({ backend, projectRoot, timeoutMs = 300_000 }) {
     name: 'coderef_report',
     description: [
       '用户说「给我一份人能读的报告，不要 JSON」「生成项目评估台 / HTML 报告 / 给人看的健康记分卡」时调用本工具。',
-      '把审计、知识图谱、记分卡聚合成自包含 HTML 评估台：index.html 是唯一用户入口，',
-      '概览 Tab 的健康记分卡、架构 / 产品 / UX 各视图都在里面，证据不足的维度标 unknown（不可评），不给 0 分。',
-      '工具只回 index.html 路径与文件清单，并把整份 HTML 留在磁盘上——不把页面正文或 envelope 塞进上下文。',
+      '把审计、知识图谱、记分卡聚合成自包含 HTML 五 Tab 页：概览 / 架构 / 产品 / UX / 技术。',
+      '五 Tab 页是技术深挖页，不是唯一入口；用户入口是人话报告（.coderef/report/plain/index.html，常驻层每轮维护）。',
+      '证据不足的维度标 unknown（不可评），不给 0 分。',
+      '工具只回两条页面路径与文件清单，并把整份 HTML 留在磁盘上——不把页面正文或 envelope 塞进上下文。',
       '健康分请在页面里看；本工具不替页面下「良好 / 满分」的结论。',
     ].join(''),
     // 与 coderef-ai/core/tools_manifest.py 的 coderef_report.inputSchema 对齐：
@@ -116,7 +151,14 @@ export function reportToolSpec({ backend, projectRoot, timeoutMs = 300_000 }) {
       return mapped
     },
     assert: assertReport,
-    render: result => [{ type: 'text', text: shapeReport(result) }],
+    // 人话报告在项目根下，只有这里知道根在哪：先取根（可能是函数），
+    // 再交给 shapeReport 做「有就追加、没有就说没有」的容错。
+    render: result => [{
+      type: 'text',
+      text: shapeReport(result, {
+        projectRoot: typeof projectRoot === 'function' ? projectRoot() : projectRoot,
+      }),
+    }],
   }
 }
 
@@ -176,12 +218,16 @@ export function assertReport(result) {
  *
  * 逐字段挑选，绝不 `JSON.stringify` 整个返回体：`envelope` 是新鲜度/血缘的大对象，
  * `files` 可能很长，`auto_evals` 里可能带 LLM 错误正文——它们进上下文都会挤掉
- * 真正要看的入口路径。健康分由人打开 index.html 看，这里不给任何分数结论。
+ * 真正要看的入口路径。健康分由人打开页面看，这里不给任何分数结论。
+ *
+ * 两种页面各说一句：技术深挖页（五 Tab）来自内核返回的 `index`，人话报告
+ * （用户入口）由常驻层写在项目根下，只有知道 `projectRoot` 时才去 stat 它。
  *
  * @param {any} result
+ * @param {{ projectRoot?: string }} [options] 项目根；省略时只报内核给的技术深挖页
  * @returns {string}
  */
-export function shapeReport(result) {
+export function shapeReport(result, options = {}) {
   if (!isObject(result)) return '项目报告未返回结果。'
 
   // 与 assertReport 一样先解包，再只挑白名单字段；不让模型去读原始 spill 文件。
@@ -209,10 +255,20 @@ export function shapeReport(result) {
   const lines = []
   const index = typeof result.index === 'string' ? result.index : ''
   if (index.length > 0) {
-    lines.push(`项目评估台已生成：${index}`)
-    lines.push('请用浏览器打开该文件，在概览 Tab 看健康记分卡，在其余 Tab 看架构 / 产品 / UX。')
+    lines.push(`项目评估台已生成（技术深挖页）：${index}`)
+    lines.push('请用浏览器打开该文件，在概览 Tab 看健康记分卡，在其余 Tab 看架构 / 产品 / UX / 技术。')
   } else {
-    lines.push('本次报告不可评：内核没有给出 index.html 入口，没有可打开的评估台。')
+    lines.push('本次报告不可评：内核没有给出 index.html 入口，没有可打开的技术深挖页。')
+  }
+
+  // 用户入口是人话报告，不是上面那五个 Tab。它由常驻层维护，首轮之前可能
+  // 还不存在——所以这里只如实说「有没有」，缺了也不改变本工具的结论。
+  // 不知道项目根（直接调用 shapeReport）时跳过这一段，绝不猜路径。
+  const plain = plainReportPath(options?.projectRoot)
+  if (typeof options?.projectRoot === 'string' && options.projectRoot.length > 0) {
+    lines.push(plain.length > 0
+      ? `人话报告（用户入口）：${plain}`
+      : '人话报告尚未生成（常驻层会在下一轮备好）；五 Tab 页是技术深挖页，不是唯一入口。')
   }
 
   const files = Array.isArray(result.files) ? result.files : []

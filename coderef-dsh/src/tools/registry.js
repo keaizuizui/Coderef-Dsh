@@ -2,9 +2,9 @@
  * The registry of kernel tools.
  *
  * Every kernel tool the plugin shows the model is declared once, here, and
- * nowhere else. Adding the fifty-ninth tool means adding one declaration to
- * this list — not writing another file with the same four steps (map the
- * arguments, call the kernel, check the answer, render it).
+ * nowhere else. Adding another tool means adding one declaration to this list
+ * — not writing another file with the same four steps (map the arguments, call
+ * the kernel, check the answer, render it).
  *
  * A declaration is a *builder*: it takes the runtime context (the kernel
  * bridge and the project root) and returns a factory spec. The builder
@@ -67,6 +67,10 @@ import { docsToolSpec } from './declarations/docs.js'
 import { docsReadToolSpec } from './declarations/docs-read.js'
 import { govWorkspaceToolSpec } from './declarations/gov-workspace.js'
 import { operationMemoryToolSpec } from './declarations/operation-memory.js'
+// 能力对齐回补：图谱查询、语义记忆、梦的草稿/评估回放，都是只读入口。
+import { queryToolSpec } from './declarations/query.js'
+import { memoryToolSpec } from './declarations/memory.js'
+import { dreamToolSpec } from './declarations/dream.js'
 
 /**
  * @typedef {(ctx: { backend: any, projectRoot: string | (() => string), intentBinding?: any }) => any} KernelToolSpecBuilder
@@ -171,6 +175,7 @@ export const KERNEL_TOOL_SPECS = [
   govReportToolSpec,
   scopeToolSpec,
   whitelistToolSpec,
+  queryToolSpec,
   probeToolSpec,
   archAuditToolSpec,
   archGapToolSpec,
@@ -216,6 +221,8 @@ export const KERNEL_TOOL_SPECS = [
   docsReadToolSpec,
   govWorkspaceToolSpec,
   operationMemoryToolSpec,
+  memoryToolSpec,
+  dreamToolSpec,
 ]
 
 /**

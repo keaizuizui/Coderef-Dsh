@@ -195,7 +195,7 @@ export function createKernelTool(spec) {
     //    在 assert 之前拦截会把它们误判成内核错误（K5 拍板：错误信封 ≠
     //    诚实失败）。所以前置闸要在 assert 判 ok:true 之后才生效——
     //    声明愿意放行时，若返回体是错误信封，才由统一闸兜底拦下。
-    //    R-review-C1：这样 52 条声明共用同一兜底，漏判的 34 条也被覆盖，
+    //    R-review-C1：这样所有声明共用同一兜底，漏判的也被覆盖，
     //    同时不误伤声明已经正确处理的诚实失败。
 
     // 4. The content assertion. Without it there is no way to tell a real

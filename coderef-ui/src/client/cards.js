@@ -11,14 +11,40 @@
  *  - M0 拿不到结构化字段；只展示结果原文，并逐字保留原文里的「不可算」等限定。
  */
 
-// 最小 React 元素描述符。浏览器运行时 React 由模块表提供，这里刻意不 import
-// react：node 对 ./client/index.js 的冒烟检查需要本包可被直接 import。
-// 形状与 createElement 的输出一致（$$typeof / type / key / ref / props）。
+// React 元素工厂：默认用宿主注入的真 createElement，拿不到时才退回描述符。
+//
+// 为什么不能只写死描述符：React 19 的 isValidElement 认的是
+// Symbol.for('react.transitional.element')，而 18 认的是 react.element。
+// 手搓一个 18 形状的对象喂给 19，就是 React #525「Objects are not valid as a
+// React child」——真 GUI 上工具卡整块消失，控制台只留一句 slot entry crashed。
+//
+// 为什么不能直接 import react：node 侧的单元测试直接 import 本文件，而本包
+// 不自带 react（它是宿主注入的）。所以由入口在挂载时把 createElement 递进来，
+// 测试环境不递，退回描述符即可（测试只断言结构，不渲染）。
 const ELEMENT = Symbol.for('react.element')
 
 import { publish } from './store.js'
 
+let createElementImpl = null
+let useEffectImpl = null
+
+/** 由 client 入口在注册 slot 之前调用；传 null 恢复描述符模式（测试用）。 */
+export function setElementFactory(factory) {
+  createElementImpl = typeof factory === 'function' ? factory : null
+}
+
+/** 由 client 入口注入 useEffect；不注入时卡片只渲染、不写 store（测试用）。 */
+export function setCardHooks(hooks) {
+  useEffectImpl = typeof hooks?.useEffect === 'function' ? hooks.useEffect : null
+}
+
 export function h(type, props, ...children) {
+  if (createElementImpl !== null) {
+    // 真 createElement 自己处理 key/ref/children，不用我们猜 React 版本的形状。
+    return children.length === 0
+      ? createElementImpl(type, props ?? null)
+      : createElementImpl(type, props ?? null, ...children)
+  }
   const { key = null, ref = null, ...rest } = props || {}
   const merged = children.length === 0
     ? rest
@@ -106,16 +132,26 @@ function makeT(propsT) {
 
 /**
  * 把这次渲染的结果写进侧栏快照。
- * 延迟到微任务再通知：卡片是在 React 渲染中调用的，渲染期间同步通知会撞
- * "cannot update during render"。侧栏晚一帧拿到数据没有体验代价。
+ *
+ * 必须走 effect：卡片是在 React 渲染中调用的，渲染期同步写 store 会形成
+ * 「写 → 通知 → 渲染」的闭环（真 GUI 上表现为 OOM / cannot update during
+ * render）。effect 只在提交后跑，依赖变化才重发，侧栏晚一帧没有体验代价。
+ *
+ * hooks 由入口注入（与 createElement 同样的理由：本文件不直接依赖 react，
+ * node 侧测试可以直接 import）。没注入时只渲染、不发布。
+ *
  * @param {any} props 卡片 props（含 inject 注入的 sessionId）
- * @param {'metrics'|'gov'|'memory'} kind 结果种类
+ * @param {'metrics'|'gov'|'memory'|'dream'} kind 结果种类
  * @param {{ text: string, isError: boolean, state: string }} payload 快照内容
  */
-function publishSnapshot(props, kind, payload) {
-  const sessionId = props?.sessionId
-  if (typeof sessionId !== 'string' || sessionId.length === 0) return
-  queueMicrotask(() => { publish(sessionId, kind, payload) })
+function usePublish(props, kind, payload) {
+  const { text, isError, state } = payload
+  const sessionId = typeof props?.sessionId === 'string' ? props.sessionId : ''
+  if (useEffectImpl === null) return
+  useEffectImpl(() => {
+    if (sessionId.length === 0) return
+    publish(sessionId, kind, { text, isError, state })
+  }, [sessionId, kind, text, isError, state])
 }
 
 /** ToolResultNode.content 的 text 块逐字拼接；非文本块忽略。 */
@@ -193,7 +229,7 @@ function allUncomputable(text) {
 
 export function MetricsCard(props) {
   const { text, isError, error, settled } = readResult(props)
-  publishSnapshot(props, 'metrics', { text, isError, state: isError ? 'failed' : 'ok' })
+  usePublish(props, 'metrics', { text, isError, state: isError ? 'failed' : 'ok' })
   const t = makeT(props.t)
   let state = 'ok'
   let summary
@@ -223,7 +259,7 @@ export function MetricsCard(props) {
 
 export function GovCard(props) {
   const { text, isError, error, settled } = readResult(props)
-  publishSnapshot(props, 'gov', { text, isError, state: isError ? 'failed' : 'ok' })
+  usePublish(props, 'gov', { text, isError, state: isError ? 'failed' : 'ok' })
   const t = makeT(props.t)
   let state = 'ok'
   let summary
@@ -294,7 +330,7 @@ function memoryBody(text, error, t) {
  */
 export function DreamCard(props) {
   const { text, isError, error, settled } = readResult(props)
-  publishSnapshot(props, 'dream', { text, isError, state: isError ? 'failed' : 'ok' })
+  usePublish(props, 'dream', { text, isError, state: isError ? 'failed' : 'ok' })
   const t = makeT(props.t)
   let state = 'ok'
   let summary
@@ -313,7 +349,7 @@ export function DreamCard(props) {
 
 export function OperationMemoryCard(props) {
   const { text, isError, error, settled } = readResult(props)
-  publishSnapshot(props, 'memory', { text, isError, state: isError ? 'failed' : 'ok' })
+  usePublish(props, 'memory', { text, isError, state: isError ? 'failed' : 'ok' })
   const t = makeT(props.t)
   let state = 'ok'
   let summary

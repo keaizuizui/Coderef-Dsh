@@ -9,7 +9,8 @@
  * 任何畸形输入都只返回字符串，不抛错。
  *
  * 口径复用：status.top 已由 report-probe 经 tech-plain 的 classifyFindings 降噪，
- * 这里不另起一套降噪规则；标题一律再过 plainTitle，确保不把 [规则编号] 漏给用户。
+ * 这里不另起一套降噪规则；本模块只外露类别（高危/中危/低危）与件数，
+ * 标题与文件名一律不进注入，要具体哪一件请回工具取当次结果。
  *
  * 不说谎的边界：
  *   - 没数据就说「还没跑过审计 / 读不出来」，绝不说「无问题」；
@@ -20,7 +21,6 @@
  * 输出上限 60 字，与 four-states.js 的 MAX_DETAIL 一致；
  * 超长时先截正文，保留句尾的过期标记（事实不能被截掉）。
  */
-import { plainTitle } from '../report/tech-plain.js'
 
 /** 与 four-states.js 的 MAX_DETAIL 保持一致。 */
 const MAX_LEN = 60
@@ -78,35 +78,58 @@ function noDataLine(status) {
   return '这项目还没检查过。要我查一遍吗？'
 }
 
-/** 一条高危发现的人话标签：先标题，再文件名，都没有就跳过。 */
-function labelOfTop(item) {
-  const title = plainTitle(item)
-  if (title) return title
-  const file = asText(item.file)
-  if (!file) return ''
-  const base = file.split(/[\\/]/).pop() || ''
-  return base
+/** 严重级别外露的只有三档，其余（含缺失）不外露——不替内核补一个类别。 */
+const SEVERITY_ORDER = ['高危', '中危', '低危']
+
+/** @param {unknown} item @returns {string} 高危 / 中危 / 低危 / 空串 */
+function categoryOf(item) {
+  const severity = asText(item?.severity).toLowerCase()
+  if (severity === 'critical' || severity === 'high') return '高危'
+  if (severity === 'medium') return '中危'
+  if (severity === 'low') return '低危'
+  return ''
+}
+
+/**
+ * 只留类别：标题（具体是什么问题）与文件名（在哪儿）都不进注入。
+ *
+ * 这是被真实回合逼出来的收缩：注入里带标题时，模型直接复述「主要在硬编码密码、
+ * 命令注入」当结论，一次工具都没调——因为看起来证据已经给了。留下类别与件数，
+ * 模型知道「有事、几件、多严重」，但要知道是哪一件、在哪个文件，只能回工具取。
+ *
+ * @param {Array<Record<string, any>>} top
+ * @returns {string} 单一类别原样返回；多类别加括号；都没有返回空串
+ */
+function categoryText(top) {
+  const seen = new Set()
+  for (const item of top) {
+    const category = categoryOf(item)
+    if (category) seen.add(category)
+  }
+  const categories = SEVERITY_ORDER.filter(category => seen.has(category))
+  if (categories.length === 0) return ''
+  if (categories.length === 1) return categories[0]
+  return `（${categories.join('、')}）`
 }
 
 /**
  * 需要人拿主意的那句话。
  *
- * 对「听不懂的人」说话的要点：先说他该做什么，再指最要紧的那一个。
+ * 对「听不懂的人」说话的要点：先说他该做什么，再给类别与件数。
  * 不写「N 条要你拍板」——「拍板」是内部行话，「件」才是人话。
  *
- * @param {string[]} top 最要紧的几条（带标题）
+ * @param {Array<Record<string, any>>} top 最要紧的几条（只取类别与件数）
  * @param {boolean} [askHuman] confirm 策略：false（auto）时不问人
  */
 function decideLine(top, askHuman = true) {
   const count = top.length
-  const labels = [...new Set(top.map(labelOfTop).filter((label) => label !== ''))].slice(0, 2)
-  const where = labels.length > 0 ? `，主要在${labels.join('、')}` : ''
+  const category = categoryText(top)
   if (!askHuman) {
     // auto：这些是「我按判定处理的东西」，不是「等你决定的单子」。
     // 原来这里照样说「等你拿主意…想看吗？」——注入和报告都在等一个人来点，
     // 而人根本没打算点，AI 于是被推着去问。这是「什么都不知道就问问问」的一半成因。
     if (count === 1) {
-      return labels.length > 0 ? `我按判定处理 1 件：${labels[0]}` : '我按判定处理 1 件，明细在报告里'
+      return category ? `我按判定处理 1 件${category}` : '我按判定处理 1 件，明细在报告里'
     }
     // 数量词整体拼接，动词紧贴数量词，数字与量词之间留一个空格。
     //
@@ -115,14 +138,14 @@ function decideLine(top, askHuman = true) {
     // 中文只在这三处留空格：数字与量词之间、中文与英文之间、中文与数字之间
     // （「共 20 条」）。所以「处理」+「至少3件」要直接连，
     // 并把数字写成 `至少 3 件` / `2 件` 这种带空格的形态。
-    if (count >= 3) return `我按判定处理至少 3 件${where}`
-    return `我按判定处理 ${count} 件${where}`
+    if (count >= 3) return `我按判定处理至少 3 件${category}`
+    return `我按判定处理 ${count} 件${category}`
   }
   if (count === 1) {
-    return labels.length > 0 ? `有 1 件等你拿主意：${labels[0]}。要我细说吗？` : '有 1 件等你拿主意，展开能看到在哪'
+    return category ? `有 1 件${category}等你拿主意。要我细说吗？` : '有 1 件等你拿主意，展开能看到在哪'
   }
   const head = count >= 3 ? '至少 3 件' : `${count} 件`
-  return `${head}等你拿主意${where}。想看吗？`
+  return `${head}${category}等你拿主意。想看吗？`
 }
 
 /**

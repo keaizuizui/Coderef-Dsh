@@ -30,6 +30,15 @@ const files = readdirSync(TEST_DIR)
   .filter(name => name.endsWith('.mjs') && name !== SELF)
   .sort()
 
+/**
+ * 需要显式 flag 才做断言的文件。
+ *
+ * interpret-repro 默认是诊断器（打印现象、0 断言、报 skipped），
+ * 不传 --assert-clean 就会被归成 SKIP；全量里应当按真断言跑，
+ * 否则每次都要人肉记得加 flag。缺内核时它会如实 FAIL，和别的真内核用例一致。
+ */
+const FILE_ARGS = { 'interpret-repro.mjs': ['--assert-clean'] }
+
 const displayWidth = text => [...text].reduce(
   (n, ch) => n + (/[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE6F\uFF00-\uFF60\uFFE0-\uFFE6]/.test(ch) ? 2 : 1),
   0,
@@ -75,7 +84,7 @@ const problems = []
 
 for (const file of files) {
   const started = Date.now()
-  const result = spawnSync(process.execPath, [join(TEST_DIR, file)], {
+  const result = spawnSync(process.execPath, [join(TEST_DIR, file), ...(FILE_ARGS[file] ?? [])], {
     cwd: ROOT,
     encoding: 'utf8',
     timeout: timeoutMs,

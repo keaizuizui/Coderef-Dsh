@@ -253,12 +253,55 @@ export function publishStates(sessionId, states) {
   if (states === null || typeof states !== 'object' || Array.isArray(states)) return
   const at = Date.now()
   const previous = bySession.get(sessionId) ?? empty()
+  // 同一份注入被重复解析（重放、多步注入、面板重挂载）时不得再换一次引用：
+  // 换引用就会通知订阅者重渲染，面板因此白转一轮。内容真变了才写。
+  if (previous.states !== null && previous.states !== undefined && sameStates(previous.states, states)) return
   const next = { ...previous, states: { ...states, at }, at }
   bySession.set(sessionId, next)
   persist(sessionId, next)
   for (const listener of listeners) {
     try { listener(sessionId) } catch { /* 侧栏渲染错误不影响主对话 */ }
   }
+}
+
+/**
+ * 两份四态是否等价（浅比较，忽略 store 自己写进去的 `at`）。
+ * @param {unknown} left
+ * @param {unknown} right
+ */
+function sameStates(left, right) {
+  const strip = value => {
+    const out = {}
+    if (value === null || typeof value !== 'object') return out
+    for (const [key, item] of Object.entries(value)) {
+      if (key !== 'at') out[key] = item
+    }
+    return out
+  }
+  const a = strip(left)
+  const b = strip(right)
+  const keys = Object.keys(a)
+  if (keys.length !== Object.keys(b).length) return false
+  for (const key of keys) {
+    if (a[key] !== b[key]) return false
+  }
+  return true
+}
+
+/**
+ * 两份配对表是否等价（浅比较：值都是目录字符串）。
+ * @param {unknown} left
+ * @param {unknown} right
+ */
+function sameMarks(left, right) {
+  const a = left !== null && typeof left === 'object' ? left : {}
+  const b = right !== null && typeof right === 'object' ? right : {}
+  const keys = Object.keys(a)
+  if (keys.length !== Object.keys(b).length) return false
+  for (const key of keys) {
+    if (a[key] !== b[key]) return false
+  }
+  return true
 }
 
 /**
@@ -275,9 +318,15 @@ export function publishTestEnv(sessionId, payload) {
   if (payload === null || typeof payload !== 'object') return
   const at = Date.now()
   const previous = bySession.get(sessionId) ?? empty()
+  const ok = payload.ok === true
+  const marks = payload.marks ?? {}
+  // 内容没变的重复写入必须变成空操作：不换快照引用、不写盘、不通知。
+  // 否则「读表 → 写 store → 通知 → 重渲染 → 再读表」会一直转下去（真 GUI 上 OOM）。
+  if (previous.testEnv !== null && previous.testEnv !== undefined
+    && previous.testEnv.ok === ok && sameMarks(previous.testEnv.marks, marks)) return
   const next = {
     ...previous,
-    testEnv: { ok: payload.ok === true, marks: payload.marks ?? {}, at },
+    testEnv: { ok, marks, at },
     at,
   }
   bySession.set(sessionId, next)

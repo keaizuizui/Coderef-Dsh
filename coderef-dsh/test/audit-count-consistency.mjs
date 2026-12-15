@@ -208,7 +208,7 @@ check('有统一计数时，明细说话和那一行一样（分项相加等于�
   assert.match(detail.report.scope, /20 条：15 条不用管 \/ 5 条要关注/)
 })
 
-check('计数加不拢时退回原始分级，并标明来源，不硬凑', () => {
+check('计数加不拢时退回原始分级，只标来源，不写对不齐的件数', () => {
   const detail = JSON.parse(buildStateDetail({
     report: {
       available: true, totalFiles: 113, high: 4, medium: 15, low: 1, top: [],
@@ -217,7 +217,8 @@ check('计数加不拢时退回原始分级，并标明来源，不硬凑', () =
     },
   }))
   assert.match(detail.report.scope, /按原始分级/)
-  assert.match(detail.report.scope, /高危 4/)
+  // 原始分级与 coderef_audit 的当次分级对不齐：不再把三档数字写进注入。
+  assert.doesNotMatch(detail.report.scope, /高危 4|中危 15|低危 1/)
 })
 
 console.log(`\n  ${passed} checks passed`)

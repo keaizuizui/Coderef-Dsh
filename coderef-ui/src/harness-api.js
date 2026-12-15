@@ -1,5 +1,9 @@
 // React hooks 经本文件收敛：业务源码不出现 'react' 字面量。
-import { useState } from 'react'
+import { createElement, useEffect, useRef, useState } from 'react'
+
+// 宿主注入的 createElement 原样再导出：卡片层的元素形状必须与宿主的 React 同版本。
+// （React 19 只认 react.transitional.element，手搓 18 形状会被当普通对象渲染而报 #525。）
+export { createElement }
 
 /**
  * harness-api 的运行时镜像 —— 与 harness-api.ts 同步。
@@ -108,4 +112,4 @@ export async function sendPrompt(session, text, mode = 'queue') {
 }
 
 /** 侧栏组件用的本地状态 hook（经本文件二次导出）。 */
-export { useState }
+export { useEffect, useRef, useState }

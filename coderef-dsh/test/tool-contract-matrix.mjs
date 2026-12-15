@@ -2,7 +2,7 @@
  * 工具契约矩阵（迁移自 5.X S17「工具入回归」+ S09「schema 负向」+ 6.X 特有 X1「挂载真实性」）。
  *
  * 真源是 `src/tools/registry.js` 的 `KERNEL_TOOL_SPECS` 与 `src/tools/declarations/*.js`：
- * 52 条模型侧声明，每条携带 `name / kernelTool / parameters / buildArgs / assert / render`。
+ * 58 条模型侧声明，每条携带 `name / kernelTool / parameters / buildArgs / assert / render`。
  * 本驱动器**遍历真源**而非手写清单，新增工具自动进矩阵。
  *
  *   node test/tool-contract-matrix.mjs
@@ -106,7 +106,7 @@ const GATE_HONEST_SUCCESS = { ok: true }
 
 /**
  * M6b 等价探针：把声明的 buildArgs / 自定义 resolveArgs 换成恒返回空对象，
- * backend 固定回给定夹具，让 52 条声明都真正走到工厂的统一前置闸，
+ * backend 固定回给定夹具，让 58 条声明都真正走到工厂的统一前置闸，
  * 不被各声明的必填参数差异挡在闸外（那样会变成自证绿）。
  * @param {any} spec
  * @param {any} fixture
@@ -269,7 +269,7 @@ for (const spec of specs) {
 }
 
 /**
- * 收集器：把 52 条声明的同类问题汇成一份清单，末尾一次断言。
+ * 收集器：把 58 条声明的同类问题汇成一份清单，末尾一次断言。
  * `run` 允许是 async —— `buildArgs` 本身可以是 async 的（见 `intent-bind.js:30`）。
  * @param {string[]} list
  * @param {string} specName
@@ -450,7 +450,7 @@ console.log('\n# M6 负向确定性（S5/S9 迁移）')
   }
   await check('垃圾返回体一律确定性拒绝', () => assert.deepEqual(problems, [], `断言层问题：\n${problems.join('\n')}`))
 
-  // M6b 判红：统一前置闸必须对 52 条声明一律判否三种错误信封；
+  // M6b 判红：统一前置闸必须对 58 条声明一律判否三种错误信封；
   // {ok:true} 是诚实成功，前置闸不得误判（断言层因缺内容判否不算误判）。
   const loose = []
   const gateStats = new Map(GATE_ERROR_ENVELOPES.map(([label]) => [label, { rejected: 0, allowed: 0 }]))
@@ -469,7 +469,7 @@ console.log('\n# M6 负向确定性（S5/S9 迁移）')
         }
         // 判据是「错误信封不得被包装成成功」，不是「reason 必须出自前置闸」。
         // 声明自己判 ok:false 并给出正确 reason 同样合规——统一闸只是兜底
-        // 漏判的声明，不该要求所有 52 条都走同一条 reason 文案。
+        // 漏判的声明，不该要求所有 58 条都走同一条 reason 文案。
         const rejected = outcome?.isError === true
         const stat = gateStats.get(label)
         if (rejected) stat.rejected += 1
@@ -537,7 +537,7 @@ let declLocationDrift = []
   // （如 arch-verify 的四维加权），那部分可达面由 M9b 用真内核返回体核对。
   await check('合成夹具的可达面有下界（哑了就报，不静默缩覆盖）', () => assert.ok(
     covered.length >= 15,
-    `仅 ${covered.length}/52 条声明能为其构造「断言层放行」的返回体，合成器可能已失效：${uncovered.slice(0, 12).join(', ')}…`,
+    `仅 ${covered.length}/${KERNEL_TOOL_SPECS.length} 条声明能为其构造「断言层放行」的返回体，合成器可能已失效：${uncovered.slice(0, 12).join(', ')}…`,
   ))
   console.log(`  已核对 ${covered.length} 条；未覆盖 ${uncovered.length} 条（本矩阵的合成夹具不足以过其断言，happy 路径由各声明用例负责）：${uncovered.join(', ') || '无'}`)
 
@@ -742,7 +742,7 @@ if (process.env.CODEREF_TOOL_MATRIX !== '1') {
 
 console.log('\n# M6b 统一前置闸判定（K5：错误信封一律判否）')
 if (errorLoose.length === 0) {
-  console.log('  52 条声明全部经统一前置闸拒绝三种错误信封；{ok:true} 未被误判')
+  console.log('  58 条声明全部经统一前置闸拒绝三种错误信封；{ok:true} 未被误判')
 } else {
   for (const line of errorLoose) console.log(`  · ${line}`)
 }

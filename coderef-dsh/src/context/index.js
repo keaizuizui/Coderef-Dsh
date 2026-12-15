@@ -51,6 +51,70 @@ export const GOVERNANCE_STATUS_PRIORITY = 2
 export const ARCHITECTURE_IDENTITY_PRIORITY = 3
 
 /**
+ * 两行硬文本，永远排在最前、永不裁剪（atomic）。
+ *
+ * 为什么必须写死：真实回合里模型读到的第一条「审计结论」是注入给的，
+ * 于是它把注入当证据直接复述，一次 `coderef_*` 都没调（真实 E2E 复现）。
+ * 这不是措辞问题，是引用规则缺位——注入只说明「可能有这件事」，
+ * 具体文件、行号、判定必须回工具取当次结果，否则就是转述一份没人核对过的摘要。
+ */
+export const EVIDENCE_RULE = [
+  '[引用规则] 注入不是证据',
+  '[下一步] 要证据 → coderef_audit',
+].join(SEPARATOR)
+
+/** 命中即视为「这一轮在问审计」的关键词；只用来追加一行指路，不做任何拦截。 */
+const AUDIT_REQUEST = /审计|漏洞|风险|注入|安全|扫描|vulnerab|security|injection|audit|scan/iu
+
+/**
+ * 取最近一条用户发言的纯文本。
+ *
+ * 只认 role=user 且来源是真人（source.kind === 'user'）的那条：注入消息也是
+ * user 角色，`coderef-intent`、`runtime-context`、`skill-catalog`、todo 提醒
+ * 里本来就含「审计」「coderef_audit」等词，不排除的话，同一行提示会拿自己
+ * 上一轮的注入当用户请求而自我续命。没有 source 的消息（测试里的裸消息、
+ * 别的宿主）按用户发言处理，不因字段缺失丢掉真请求。
+ *
+ * @param {unknown} messages pre-step payload 的消息数组（可能缺省）
+ * @returns {string}
+ */
+export function latestUserText(messages) {
+  if (!Array.isArray(messages)) return ''
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message === null || typeof message !== 'object' || message.role !== 'user') continue
+    const source = message.source
+    if (source !== null && typeof source === 'object' && source.kind !== 'user') continue
+    const content = message.content
+    if (typeof content === 'string') return content
+    if (!Array.isArray(content)) continue
+    const text = content
+      .filter(part => part !== null && typeof part === 'object' && part.type === 'text')
+      .map(part => String(part.text ?? ''))
+      .join('\n')
+      .trim()
+    if (text.length > 0) return text
+  }
+  return ''
+}
+
+/**
+ * 审计类请求的指路行；不命中就返回空串（不进注入）。
+ *
+ * 只做文本，不加工具、不改工具面：模型选不选工具由它自己决定，
+ * 这里只负责把「这轮该先看哪个工具」说破。
+ *
+ * @param {unknown} messages
+ * @returns {string}
+ */
+export function auditRouteLine(messages) {
+  const text = latestUserText(messages)
+  if (text.length === 0) return ''
+  if (!AUDIT_REQUEST.test(text)) return ''
+  return '[路由] 这轮像审计类请求 → 建议先 `coderef_audit`，结论一律以它的当次返回为准。'
+}
+
+/**
  * Extract the *enforceable* part of an intent set: forbid patterns from
  * confirmed L0/L1 records only. The intent's title/statement are deliberately
  * not copied — the digest already carries the prose, and a second copy would
@@ -472,6 +536,9 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
       const { text } = assembleSections({
         maxBytes,
         sections: [
+          // 引用规则排在最前：它管的是怎么读下面每一段，不是另一条结论。
+          { name: 'evidence-rule', text: EVIDENCE_RULE, priority: 0, atomic: true },
+          { name: 'route', text: auditRouteLine(payload.messages), priority: 0, atomic: true },
           { name: 'health', text: healthLine, priority: 0, atomic: true },
           { name: 'resident', text: residentLine, priority: 1, atomic: true },
           { name: 'governance', text: governanceLine, priority: GOVERNANCE_STATUS_PRIORITY },

@@ -64,10 +64,48 @@ dsh 插件（JS 薄壳，不 import 任何 @deepseek-ai/dsh-*）
 | `intent-asset` | AI 改写 `intent/**` | 内建：意图属于人 |
 | `intent-paths` | 写入命中 L0/L1 的 `forbid_paths` | 意图资产 |
 | `intent-imports` | 新增依赖命中 L0/L1 的 `forbid_imports` | 意图资产 |
-| `change` | 删除测试文件（CHANGE-01）；整文件重写砍掉一半以上校验/异常处理（CHANGE-02） | 内建回归判据 |
+| `change` | 删除测试文件（CHANGE-01，含 `bash`/`pwsh` 里的 `rm` / `del` / `unlink` / `mv` / `git rm` 等）；整文件重写砍掉一半以上校验/异常处理（CHANGE-02）；校验链 / 重试保护 / 输入约束被移除（CHANGE-03~05）；删除的导出仍被引用（CHANGE-06） | 内建回归判据 |
 | `shell` | `bash`/`pwsh` 里的写入动作指向禁止路径 | 意图资产（启发式，双条件） |
 
 内建判据自带 `CHANGE-0n` 编号，拒绝时绝不冒充人的决定。
+
+**CHANGE-01 对 shell 也生效**：6.0.1 的真实回合里，模型用 `bash rm test_app.py`
+删掉了测试文件，而这条规则当时只挂在 `apply_patch` 上。现在同一条规则读 shell：
+`rm` / `del` / `erase` / `unlink` / `rmdir` / `Remove-Item` 删除测试文件、
+`mv` / `Move-Item` 把测试移出测试路径，都按 CHANGE-01 拒绝；
+`bash -c "rm …"` 会递归读进去，`sudo` / `env` 等前缀与 `git rm` / `git mv` 都认。
+判定只对**能解析出字面路径**的目标生效：glob（`*.py`）、变量（`$FILE`）、
+命令替换、`git rm --cached`、以及移到目录（`mv x.py tests/`）都**不判**——
+宁可少拦一次，也不误伤 `rm -rf build` 这类普通删除。
+测试文件命名同时认三种约定：测试目录（`__tests__/`、`tests/`、`spec/`）、
+前缀式（`test_app.py`、`spec.js`）、后缀/中缀式（`app_test.py`、`a.test.js`），
+且要求代码扩展名，`test-results.log` 仍按普通文件放行。
+
+**CHANGE-03~06 的口径**：三条能力退化规则都只在「改前有、改后一处不剩」时触发——
+CHANGE-03 校验/防御信号（validate / sanitize / assert / raise / try-catch 等）清零；
+CHANGE-04 重试/退避/超时信号清零；CHANGE-05 输入约束（assert / len / limit / range 等）清零。
+CHANGE-06 在「本次改动移除了导出符号、且其他文件改完后仍在引用它」时触发：同一次调用一起改写的调用方，
+只有改后确实不再引用才豁免（协调重命名）；只被 touch、引用没改的调用方照常计数。
+`apply_patch` 的 `Move to` 两端都进检查：块内增删行同时属于源与目的，目的文件原有内容按同一套规则判退化，
+测试文件被移出测试路径或被覆盖按 CHANGE-01 拦；拒绝信息里写「源 → 目的」，不报已搬走的源路径。
+
+**引用扫描的边界（`stripStrings`）**：CHANGE-06 按语言的**词法**剥离后再找引用，不用正则整段清空——
+JS/TS（含 `.mjs` / `.cjs` / `.mts` / `.cts` / `.jsx` / `.tsx`）认 `//`、`/* */`、单双引号与模板字面量，
+模板里的 `${…}` 递归回代码上下文保留；`/` 用上下文区分正则与除法（`return` 等关键字后是正则，
+`++` / `--`、`)` / `]` / `}` 后是除法）。Python 认 `#`、单/双/三引号与 f-string，
+`{…}` 表达式保留、`{{`/`}}` 视作转义，`//` 是整除不当注释。
+因此 `"it's"`、`/* don't */` 这类引号错配不会吞掉后面的真实调用。
+其余语言（Go/Java/Rust 等）无法可靠词法化，**CHANGE-06 对它们整体跳过**（宁可少拦，不静默吞代码）。
+
+CHANGE-03~05 的信号计数同样走词法剥离后的文本：注释里的 `retry` / `timeout` / `assert`
+不再计入。但剥离是**无差别**的——写在字符串或引号键里的信号（如 `{"retry": 3}`）
+同样会被当成字符串跳过，所以删掉它**不触发** CHANGE-04。这是有意的取舍：
+宁可少拦，也不把注释里的一句话当成「保护还在」。
+
+已知限制（本轮不扩规则）：信号仍是 token 级计数，函数名/变量名里带 `validate`、`retry` 等词也会计入；
+引号键 / 字符串字面量里的信号会被剥离，改动它们**不触发** CHANGE-03~05（**已知少拦**，测试里
+显式标记、不算通过）；`.tsx` 的 JSX 文本不是 JS 字符串，同一行 `{…}` 表达式里的引用可能被撇号吞掉
+（**已知少拦**，同上）；删除非测试源码文件不拦（没有等价基线可比）。
 
 守卫挂在 `tools/execute` 上，覆盖 `write` / `edit` / `apply_patch` / `str_replace_editor` / `bash` / `pwsh` 这几类工具调用；不在这几类里的调用照常放行。
 
@@ -94,7 +132,11 @@ MCP 形态的根本缺陷是**拉取式**：模型不调用，什么都不会发
 | 等待 | 内核大多把重活丢成后台任务，这里带 deadline 轮询，不泄漏 |
 | 送达 | 结果缓存在内存，下一轮注入一行 `[常驻] 深检发现 N 条退化（…）` |
 
-注入有**优先级**，不是拼完再砍：`resident > dream > intent > memory`。紧预算时先丢环境事实，再截梦，再截意图摘要（但意图一旦出现必须保住 L0）；`resident` 是 atomic，永不被丢。呈现顺序仍是「意图在前、梦在后」——先立规矩再说联想。
+注入有**优先级**，不是拼完再砍：`resident > dream > intent > memory`。紧预算时先丢环境事实，再截梦，再截意图摘要（但意图一旦出现必须保住 L0）；`resident` 是 atomic，永不被丢。
+
+最前面还有两段固定文本，同样是 atomic、永不裁剪：`[引用规则] 注入不是证据` + `[下一步] 要证据 → coderef_audit`。它们不提供任何结论，只声明「注入只能当提示，具体文件/行号/判定回工具取当次结果」——真实回合里模型把注入当证据直接复述，就是这样堵的。请求命中审计/漏洞/风险/注入/安全/扫描等关键词时再多一行 `[路由] … 建议先 coderef_audit`；只做文本指路，不加工具、不改工具面。取关键词只看**真人**用户消息（`source.kind === 'user'`），插件自己与宿主的注入（`coderef-intent` / `runtime-context` / todo 提醒）不算，避免提示自我续命。
+
+同理，注入里的结论只到「类别 + 件数」：审计结论说「2 件高危等你拿主意」，不说标题也不说文件名；L2 课题只给标题与 skill 指路，不打 statement。要具体到哪一件、在哪个文件，只能回工具取。
 
 同一轮还并行跑两条：
 
@@ -102,6 +144,7 @@ MCP 形态的根本缺陷是**拉取式**：模型不调用，什么都不会发
 |---|---|---|
 | **图谱刷新** | `node:fs.watch` 命中源码扩展名 → 去抖 5s → 限频 120s | 内核做**文件级增量**（mtime+size 快照），只重建依赖方，很便宜，默认开 |
 | **梦** | `due` 为真（内核判定该补）→ 限频 2h → 每进程最多 1 次 | 一次 LLM 调用，**要花钱，默认关**（`dreamAutoRun: true` 才开） |
+| **梦·生产** | 草稿四 job 轮转（6h / 每会话 1 / 当日 2）与 `eval_replay`（24h 1 次） | 草稿要 LLM（`dreamAutoDraft: true` 才开）；评估回放是确定性指标。两条路径共用 `.coderef/dsh/dream.lock`，不会双跑 |
 
 图谱这条值得记一笔：内核本来就有 `coderef_memory(action="sync", mode="incr")`，5.x 的"图谱无法常驻"其实是**没人调**，不是没有能力。
 
@@ -126,6 +169,18 @@ MCP 形态的根本缺陷是**拉取式**：模型不调用，什么都不会发
 - 读取失败只丢梦，不牵连意图摘要；
 - 注入上限 `maxDigestBytes`，超出显式标注截断。
 
+生产侧（`src/resident/dream-producer.js`）只决定**跑哪个 job、什么时候跑**：
+
+- 草稿四 job 轮转（`review_draft` → `refactor_draft` → `asset_candidate` → `noise_proposal`），
+  6 小时间隔 / 每会话 1 份 / 当日 2 份（跨重启也算）；`dreamAutoDraft` 只在 `dreamAutoRun: true` 下生效；
+- `eval_replay` 是确定性指标，24 小时最多 1 次，不占草稿预算；
+- 连续失败 2 次退避 2 个间隔；`SKIP`（无 LLM Key）不算失败；
+- 草稿超过 50 份暂停生成，**一份都不删**（那是用户的待办）；
+- 与 runner 共用 `.coderef/dsh/dream.lock`，谁先拿到谁跑。
+
+模型侧只能读（`coderef_dream` 的 `status`/`read`/`drafts`/`evals`）：草稿与评估读得到，
+但不能叫醒梦，也不能应用草稿。
+
 ## 审计工具
 
 `coderef_audit` 是内核的薄转发：`backend.call('coderef_audit', {project_path, background:false})`。大结果内核会落盘并回路径，工具如实转达「请用 read 查看」，不截断、不摘要。
@@ -143,7 +198,7 @@ MCP 形态的根本缺陷是**拉取式**：模型不调用，什么都不会发
 | `node_count === 0` | `empty` | `[能力] 图谱为空，影响面/调用链查询不可用` |
 | 内核不可达 / 返回非对象 | `unknown` | `[能力] 内核不可达，图谱查询与审计不可用` |
 
-它排在其他注入之前——模型必须先知道"影响面查不了"，再看任何影响面结论。
+它紧跟在引用规则之后、其他注入之前——模型必须先知道"影响面查不了"，再看任何影响面结论。
 
 实测：图谱健康时 `graph: full`，注入行为空（不制造噪音）。**状态变了文案跟着变，不是写死的。**
 
@@ -232,6 +287,14 @@ dsh plugin --profile web add "file:<此目录绝对路径>"
         kernelCwd: <CodeRef 检出根>
 ```
 
+### 宿主版本：区间是实测出来的，不是猜的
+
+`engines.dsh = ">=0.2.2-rc.3 <=0.3.0-rc.1"`（`coderef-dsh` 与 `coderef-ui` 一致）。
+
+- 宿主用 `semver.satisfies(version, range, { includePrerelease: true })` 判定。预发布版在 semver 里**小于**同名正式版，所以旧写法 `<0.3.0` 会把 `0.3.0-rc.1` 静默放行——声明看起来封了板，实际没封。上界收到 `<=0.3.0-rc.1` 之后，`0.3.0-rc.2`、`0.3.0` 都进不来，直到它们各自被实测。
+- `test/host-range.mjs` 把这条区间变成判据：用与宿主同口径的比较逐条断言哪些版本进得来、哪些进不来，并核对两个包与 README 的声明没有漂移。
+- **`dsh plugin add` 不校验 engines**。CLI 这条路只是把参数转给 pnpm；校验发生在插件管理器的市场/升级路径上（带「同版本对」的豁免）。所以「装上了」不等于「被支持」，别拿安装成功当兼容性证据。
+
 ## 配置
 
 | 字段 | 默认 | 含义 |
@@ -242,7 +305,7 @@ dsh plugin --profile web add "file:<此目录绝对路径>"
 | `proposalPatterns` | `['intent/.proposals/**']` | 允许 AI 起草本的例外 |
 | `kernelCommand` | `env CODEREF_PYTHON` 或 `python` | 内核解释器 |
 | `kernelCwd` | `env CODEREF_HOME` 或 `projectRoot` | 内核检出根（`-m core.mcp_server` 要能 import） |
-| `kernelProfile` | `'lite'` | 内核工具面（`lite` 12 / `full` 58） |
+| `kernelProfile` | `'lite'` | 内核工具面（`lite` 12 / `full` 59） |
 | `kernel` | `true` | 关掉则完全不启动内核 |
 | `auditTool` | `true` | 是否注册 `coderef_audit` |
 | `changeGuard` | `'all'` | `'all'` / `'test-deletion'` / `'off'` |
@@ -279,23 +342,26 @@ node test/kernel-bridge.mjs      # 真跑 Python 内核（握手 / 版本 / 真�
 ```
 
 每份测试的项数会随批次变化，**不要在文档里写死**——`run-all` 每跑一次就报一次真数。
-最近一次全量实测：**110 个测试文件，PASS 109 / SKIP 1 / FAIL 0 / NOCHECK 0，通过断言 1801 项**。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **55 条工具声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 59 个声明文件），全部经真 Host 的 `ctx.tools.definitions()` 验证注册成功。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
+最近一次全量实测（装好内核 `CODEREF_PYTHON` + `CODEREF_HOME` + `DSH_ROOT`）：**123 个测试文件，PASS 123 / SKIP 0 / FAIL 0 / NOCHECK 0，通过断言 2117 项**；只装内核、未设 `DSH_ROOT` 时唯一 SKIP 是 `pipeline.mjs`（`scripts/setup-dsh-030.sh` 会备好它要求的目录形状）。缺内核的裸环境是 **PASS 113 / SKIP 7 / FAIL 3 / 2006 项**（三个 FAIL：`audit-real` / `declarations-arch` / `interpret-repro`，如实失败）；未装 `coderef-ui` 依赖时 `ui-suite.mjs` 会再 SKIP 一个。`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言（缺内核时会如实 FAIL）。`declarations-p0.mjs` 已按 5.X 语义收口：符号命中接受 `confirmed` / `partially_confirmed`，并要求「`file_exists_only` 不得判为 confirmed」。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **58 条内核声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 62 个声明文件），另有默认注册的 **5 条宿主侧工具**，模型可见 **63 条**；开启治理阶段门后 64 条。全部经真 Host 的 `ctx.tools.getAll()` 验证注册成功（0.2 时代的 `definitions()` 已弃用；`test/metrics.mjs`、`test/pipeline.mjs` 两代都认）。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
 
-### 为什么是 55 条：与 5.x 的 59 个相比收敛了什么
+### 为什么是 58 条内核声明：与 5.x 的 59 个相比收敛了什么
 
-算式：**5.x 的 59 个 − 移出工具面的 8 个 + 6.x 新增的 4 个 = 55**。
+算式：**5.x 的 59 个 − 仍不原样暴露的 8 个 + 6.x 新增的 4 个 + 回补的只读入口 3 个 = 58**；
+再加 5 条宿主侧工具，模型可见 **63** 条（治理阶段门开启时 64 条）。
 
-先说清「收敛」不等于「删功能」。那 8 个里，多数能力还在，只是**换了交付形态**——原来是模型随时能调的工具，现在是插件自己在内部调用的实现细节，或者干脆变成了一道护栏。理由是同一个：**能被模型随意调用的工具，必须有能力对自己的答案负责**；负不起的，就该收回到调用方手里。
+先说清「收敛」不等于「删功能」。那 8 个里，多数能力还在，只是**换了交付形态**——原来是模型随时能调的工具，现在是插件自己在内部调用的实现细节，或者干脆变成了一道护栏。理由是同一个：**能被模型随意调用的工具，必须有能力对自己的答案负责**；负不起的，就该收回到调用方手里。本轮复查发现 `query` / `memory` / `dream` 三个收得过头、模型侧连只读入口都没了，已按只读边界补回（`dream` 不含 `run`/`seed`）。
 
 逐个去向（`coderef_architecture` / `change_guard` / `query` / `memory` / `dream` / `version` /
 `gov_board` / `gov_pipeline` 分别换成了什么）与新增的 4 个（`intent_bind` / `intent_card` / `task_list` / `probe`），
-见根 README 的「55 条工具是怎么来的」一节，那里有两张对照表。
+见根 README 的「63 条模型可见工具是怎么来的」一节，那里有三张对照表。
 
 #### 口径提醒（别混读）
 
-- **55** = 模型面可见的声明条数（`KERNEL_TOOL_SPECS` 实测）。
+- **58** = 模型面可见的**内核声明**条数（`KERNEL_TOOL_SPECS` 实测）。
 - **59** = 5.x 内核声明的工具数（`coderef-ai/core/tools_manifest.py` 实测）。
-- 插件还会注册**宿主侧工具**（`coderef_retrofit_sign` / `coderef_gov_confirm` / `coderef_asset_chain`），它们**不进** `KERNEL_TOOL_SPECS`——因为签字是人做的动作，不该混进「模型能调」的内核工具表。所以「模型能看见几个」与「总共注册了几个」是两回事，混读会得出错误结论。
+- **5** = **宿主侧工具**（`coderef_metrics_report` / `coderef_metrics_snapshot` / `coderef_retrofit_sign` / `coderef_gov_confirm` / `coderef_asset_chain`），它们**不进** `KERNEL_TOOL_SPECS`——签字与度量聚合是宿主侧动作，不该混进「模型能调」的内核工具表。
+- **63** = 默认模型可见数（58 + 5）；**64** = 开启 `governance: true` 后多一个 `coderef_stage`。
+- 所以「内核声明几个」「宿主侧几个」「模型能看见几个」是三件事，混读会得出错误结论。
 
 #### 这个数怎么自己验（别信文档，信命令）
 
@@ -330,4 +396,113 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 `test/pipeline.mjs` 用官方 `mountAgentLoopTestHarness` 装起**真实**的 `ToolExecutionPipeline`，直接 `app.tools.execute()`：禁止路径被拒、普通路径放行、第三次拒绝升级、shell 重定向被拦。全程零模型请求。
 
 `test/kernel-bridge.mjs` 真 spawn Python，跑一次真实审计并断言报告返回。这两个测试合起来覆盖了"模型会踩到的路径"，不依赖模型配不配合、也不受配额影响。
+
+> 这套 testkit 只存在于 0.2 时代的 dsh **检出**（`DSH_ROOT/packages/core/tools/node_modules`）。0.3 的 npm 发行里没有 `dsh-agent-loop-testkit`，所以在该布局下 `pipeline.mjs` 与 `metrics.mjs` 的真 Host 段会显式 SKIP 并说明缺口，不记 PASS——0.3 的等效验证见下节。
+
+## 在 dsh 0.3.0-rc.1 上的实测
+
+环境：`@deepseek-ai/dsh@0.3.0-rc.1`（npm 发行，非检出）+ Node 24.22.3；两个插件以 `file:` 装进 profile；判定层用 CodeRef 5.21 的 `core.mcp_server`（默认 `lite` 工具面）。宿主本身没有可用的离线模型，所以用一个进程内**替身 adapter**（按剧本产 chunk、不发网络请求）把真实回合跑起来——验证的是宿主接缝，不是模型质量。
+
+| 接缝 | 怎么验的 | 结果 |
+|---|---|---|
+| 插件加载 | `--dump-config` 里出现 `coderef-dsh` 与 `@local/dsh-coderef-ui` 两行；`dsh plugin add` 装两包无报错 | 通过（`coderef-dsh` 不声明 `dsh.bundle`，按上面的 `insert` 手工挂；UI 作为 bundle 自动挂上） |
+| 工具注册 | 真实回合里模型侧收到 **86** 条工具声明，含全部 `coderef_*` 与 `apply_patch` | 通过 |
+| 工具执行 | 替身调 `coderef_metrics_report(action=indicators)`，回包里出现「四个本名指标」正文 | 通过 |
+| pre-step 注入 | 模型请求里能看到 `[引用规则]` / `[下一步]` / `[路由]` / `[能力]` / `[治理]` / `[coderef-dsh · 项目意图]` / `[摸底]` 等注入行 | 通过 |
+| CHANGE-02 | 替身整文件重写带 12 处校验的文件：调用被拒（`校验信号 12 → 0，下降超过一半`），理由进模型上下文，并落 `.coderef/audit_log/dsh-guard.jsonl`（`rule_id: CHANGE-02`） | 通过 |
+| 常驻（跨回合） | `acp` profile 同一进程跑三轮：第二轮回合结束后台调 `coderef_change_guard`，第三轮注入 `[常驻] 深检通过：未发现变更退化（31s 前，回合结束后自动执行）` 与 `[常驻] 记忆复核：跳过（没有可复核的笔记）` | 通过 |
+| 会话启动 | `headless` 单轮任务退出码 0；`acp` 三轮均 `stopReason: end_turn`；`web` 监听并给出带 token 的入口 URL | 通过 |
+| 侧栏 client | web 启动图里出现 `/plugins/@local/dsh-coderef-ui/client.js&rev=…`，即 Client 半被宿主当作浏览器插件发布 | 通过（发布层面） |
+| 宿主版本探针 | `DSH_VERSION=0.3.0` 跑一轮：注入里出现 `[宿主] dsh 0.3.0 不在实测区间（>=0.2.2-rc.3 <=0.3.0-rc.1）内…`；不设该变量时读真实 manifest 判定为支持、不注入（不制造噪音） | 通过 |
+| **真 GUI（Chromium）** | headful Chrome 1440×1000 打开带 token 的入口，选替身模型发一轮：DOM 里 `.coderef-card` 在、`borderTop 1px`、`data-state=unknown`；右侧边栏挂载 `.coderef-assistant`，四态行渲染；无 pageerror / slot crash | 通过（证据 `.gui-evidence/gui-turn.png`） |
+
+同一套接缝还有可复跑的手工入口，不需要模型：
+
+```sh
+# 需要一份 dsh 0.3 发行（不是检出）：指向含 node_modules 的根目录
+DSH_030_ROOT=/path/to/dsh-030 node scripts/verify-dsh-030.mjs
+# 没有该目录时输出 skipped 并以 0 退出——那是 SKIP，不是 PASS；由 test/verify-script-honesty.mjs 守着
+```
+
+它用发行包里的 `ToolsService` + `NativeToolRegistry` 装出真 registry，断言工具被收下且
+`getAll()` 枚举得到、只读工具能 `execute()`、CHANGE-02 拒绝削弱校验链的重写。
+
+### 真 GUI 实测暴露并修掉的三处问题
+
+1. **工具卡整块不显示**，console 只有 `slot entry crashed`（React #525）。根因：卡片层手搓
+   `$$typeof: react.element` 描述符，0.3 宿主的 React 19 只认 `react.transitional.element`，
+   元素被当成普通对象。改为入口把宿主的 `createElement` 递进来（`setElementFactory`），
+   Node 侧测试环境仍走描述符（`test/element-factory.mjs`）。
+2. **卡片没有样式**：`ASSISTANT_CSS` 只有 `.coderef-assistant*`，`.coderef-card*` 一条都没有，
+   真浏览器里是裸文本。补上，并按 `data-state` 用左边框区分 failed / unknown / pending / ok。
+3. **404 刷屏**：`/plugin/test-env/marks` 在 0.3 默认不存在，却被反复重试，一次实测刷出
+   9300+ 条 console 错误。改为 404 标记 `missing` 并记住，后续调用直接返回、不再发请求。
+
+**没验到的**：
+
+- 真**模型**驱动的多轮 GUI 交互（沙箱里没有宿主可用的模型凭据）：渲染链路用替身模型跑通了，
+  但结论摘要的语义质量不在这次验证范围内。
+- `0.3.0` 正式版与 `0.3.0-rc.2`：没有实测，也不在 `engines` 区间内。
+- `npm run bundle` 已改为本地 esbuild（`build/client-bundle.mjs`），不再引用仓库外的
+  `packages/client/tsdown.client.ts`；`test/client-bundle.mjs` 锁住产物形状与卡片样式。
+  「404 闸」已补真 GUI 复验（证据 `.gui-evidence/gui-404-gate.png`）：0.3.0-rc.1 web profile 下
+  静置 12 秒 + 跑完一轮，`/plugin/test-env/marks` 请求 **0 次**、404 **0 次**、console error **0 条**
+  （修前同一场景一次刷出 9300+ 条）。客户端的 404 是**路由形状**问题，不是没发布：0.3 的宿主用 combo 形式加载
+  `/plugins/??<pkg>/client.js,<pkg>/client.js,…`，该请求返回 200；单包路径
+  `/plugins/@local/dsh-coderef-ui/client.js` 本身就会 404。全新 profile 只跑
+  `dsh plugin add` 时，`plugin add` 只会把包写进 `dsh.profile.bundles`，**不会补
+  `@deepseek-ai/dsh-web-app`**——缺这一层的 profile 里 `dsh web` 会静默挂起（无输出、
+  不监听端口）。补上 web-app bundle 后启动正常，卡片与侧栏入口都在（证据
+  `.gui-evidence/gui-clean-profile.png`：`.coderef-card` 高 112px、`borderTop 1px`、
+  `data-state=unknown`、标题「这次的度量结果」；右侧「开始」页出现「项目助理」入口卡片；
+  console error 0、pageerror 0、`test-env/marks` 请求 0）。助手面板的挂载与四态行见下一节
+  （原先在自动化里点到的是相邻「工作区文件」入口，已单独定位并修掉 OOM 后取得证据）。
+
+### 已修复：打开「项目助理」面板会把 Chromium 撑爆
+
+精确定位到入口后（`div._entryCell`，356×66，文本「项目助理」）点下去，**浏览器进程当场被杀**，
+headful / headless、4 个全新 profile、4 次尝试全部复现，堆上限 `--max-old-space-size=384` 也拦不住。
+`dmesg` 给出直接证据：
+
+```
+Memory cgroup out of memory: Killed process … (chrome) total-vm:1518726008kB, anon-rss:7607644kB
+```
+
+即渲染进程涨到 7.6 GB 被容器 OOM 杀。对照实验：同样位置点「工作区文件」打开「文件」面板，
+进程不退出——触发点在**我们这一侧的助手面板**。
+
+根因是**渲染期副作用**，不是内存不够：
+
+```
+AssistantBody 渲染 → props.observe() → 读一次 /plugin/test-env/marks
+→ publishTestEnv 写 store → 同步通知所有 listener → useSyncExternalStore 重渲染
+→ 又调 props.observe() → 又读表 → 又写 store → …（微任务里自转）
+```
+
+每圈都新建快照对象、`JSON.stringify` 落 localStorage、重建整棵元素树，堆一路涨到被 cgroup 杀掉。
+jsdom + react-dom 真挂载（`coderef-ui/test/assistant-mount.mjs`）复现：修复前 observe 被调 21 次
+（用例在 20 次熔断）、`getSnapshot` 返回 21 种不同引用；修复后 observe 1 次、快照引用 ≤2
+（首帧 `EMPTY` + 一次真实写入）。
+
+修复四处：
+- `src/client/sidebar.js`：`observe` 移出渲染期，改在 `useEffect` 里执行，并用 `useRef` 按 sessionId 记忆——只启动一次；
+- `src/client/index.js`：`startObserving` 按会话幂等（重复挂载不再读表/写库）；`hooks.assistant` 每个会话只建一份，`getSnapshot`/`subscribe` 身份稳定；
+- `src/client/store.js`：`publishTestEnv` / `publishStates` 内容与上次相同则空操作（不换快照引用、不写盘、不通知）；
+- `src/harness-api.js`：补二次导出 `useEffect` / `useRef`（业务源码仍不出现 `react` 字面量）。
+
+回归测试（`node test/assistant-mount.mjs`，5 项，已并入 UI 全量）：挂载渲染 ≤4 次且 observe ≤1 次、
+无写入时 `getSnapshot` 引用稳定、重渲染不新增订阅（活跃订阅恒为 1）、相同配对表/相同四态重复写入不产生新快照也不通知。
+
+真 GUI 复验（dsh 0.3.0-rc.1、全新 Chrome profile、900×700、未加内存限制参数）：点开面板后
+`.coderef-assistant` 在 DOM，四态行「常驻审计 / 人话报告 / 屎山治理 / 创新传播」全部渲染，
+`JSHeapUsedSize` 29MB → 8 秒后 29MB → 再发一轮消息后 30MB（不再增长），`test-env/marks` 只请求 1 次，
+console 仅剩该路由的 404（0.3 默认不带 ui-test-env 的 node 半，已知项），pageerror 0。
+证据 `.gui-evidence/gui-assistant-pane.png`。
+
+装好内核后的四态真值复验：venv（`coderef-ai/requirements.txt`）+ `CODEREF_PYTHON` / `CODEREF_HOME`，
+profile 去掉 `kernel: false`，替身模型首轮调 `coderef_audit`（strategy=full）跑真审计。面板四行拿到的是
+真实状态词——常驻审计「注意」、人话报告「注意：看了 2 个文件，40 个地方能改进」、屎山治理「不适用」、
+创新传播「正常」，不再是「这次注入里没有这一态」；审计产物落在 `.coderef/`（audit_findings、report、
+governance.db、scorecard.json）。证据 `.gui-evidence/gui-assistant-states.png`。
+
 

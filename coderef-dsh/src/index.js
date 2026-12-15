@@ -20,7 +20,9 @@ import { createBackend } from './backend/client.js'
 import { sessionKey } from './guards/deny.js'
 import { createPreStepHandler, renderBansFromIntentSet } from './context/index.js'
 import { readDream } from './dream/read.js'
+import { createDreamProducer, producerGates } from './resident/dream-producer.js'
 import { createCapabilityProbe } from './health/capability.js'
+import { probeHost } from './health/host.js'
 import { createMemoryDigest } from './memory/digest.js'
 import {
   createChangeGuard,
@@ -64,6 +66,7 @@ import { createDreamProtocol } from './skill/dream-protocol.js'
 import { createStageMachine, createPersistentStageMachine } from './skill/stages.js'
 import { createTaskQueue } from './skill/task-queue.js'
 import { createProbeChain, PROBE_STAGES, probeNote } from './skill/probe.js'
+import { createSkillStatus } from './skill/package.js'
 // 工具声明里的 probe 默认自建一条链；宿主必须把真链绑上去，
 // 否则模型调 coderef_probe 看到的是另一条链的进度——和注入里说的对不上。
 import { bindProbeChain } from './tools/declarations/probe.js'
@@ -75,6 +78,7 @@ import { renderFourStates } from './context/four-states.js'
 import { auditConclusion } from './context/audit-conclusion.js'
 import { auditOneLine, auditTally } from './report/tech-plain.js'
 import { buildStateDetail } from './context/state-detail.js'
+import { renderReportDetail } from './context/report-detail.js'
 import { mineInnovation } from './report/innovation-digest.js'
 import { locateKgGraph, readKgGraph, buildArchDigest, renderArchLine } from './report/arch-digest.js'
 import { createPlainReportWriter } from './report/plain-page.js'
@@ -757,6 +761,10 @@ export async function apply(ctx, config = {}) {
     : createScanProbe({ backend, projectRoot: () => projectRoot, log })
   if (metrics !== null) void metrics.refresh('startup')
 
+  // 技能包安装态：`skills/` 随插件发布，但 dsh 读的是项目里装下的那一份。
+  // 只在「装了但落后 / 被人改过」时说话（missing 静默），判定 10 分钟一次。
+  const skillStatus = createSkillStatus({ projectRoot: () => projectRoot })
+
   const dreamRunner = backend === null || options.dreamAutoRun !== true
     ? null
     : createDreamRunner({
@@ -780,6 +788,18 @@ export async function apply(ctx, config = {}) {
     if (started?.started === true) log.info?.('coderef-dsh: dream 后台常驻已启动（按有无新材料判断，不按钟点）')
     else log.debug?.('coderef-dsh: dream 后台未启动（dreamAutoRun 未开或内核不可用）')
     if (typeof ctx.effect === 'function') ctx.effect(() => () => { dreamRunner.dispose?.() })
+  }
+
+  // 梦的生产侧：草稿链（P2）与评估回放（P3）。门控收在 `producerGates` 一处：
+  // `dreamAutoRun` 没开就不构造生产器；`dreamAutoDraft` 只在它开着时才有效果。
+  const dreamGates = backend === null ? null : producerGates(options)
+  const dreamProducer = dreamGates === null
+    ? null
+    : createDreamProducer({ backend, projectRoot: () => projectRoot, log, options: dreamGates })
+  if (dreamProducer !== null) {
+    const started = dreamProducer.startBackground?.()
+    if (started?.started === true) log.info?.('coderef-dsh: 梦生产已启动（草稿 / 评估回放按预算轮转）')
+    if (typeof ctx.effect === 'function') ctx.effect(() => () => { dreamProducer.dispose?.() })
   }
 
   // Observation: around-dispatch, never mutating the result.
@@ -891,6 +911,14 @@ export async function apply(ctx, config = {}) {
 
   /** Anything that should have been available and is not. Surfaced to the model. */
   const degradations = []
+
+  // 宿主版本探针：engines 只在插件管理器的市场路径上被校验，`file:` 安装、
+  // 手改 profile、从别的机器搬来的 profile 都会绕过它。插件自己问一次，
+  // 读不到版本就如实说「读不到」——不把「没能判断」冒充成「匹配」。
+  // 支持的版本注入空串：每轮都报告「一切正常」只会训练用户忽略真正的告警。
+  const host = probeHost()
+  if (host.supported === false) log.warn?.(`coderef-dsh ${host.line}`)
+  else log.debug?.(`coderef-dsh: host ${host.version || 'unknown'} (${host.source})`)
 
   // 默认关闭的治理开关不是"功能缺失"，而是"看起来有、实际没开"。和工具注册
   // 失败一样进 degradations，让 [能力] 段把它们说出来，不阻断、不抛错。
@@ -1564,6 +1592,7 @@ export async function apply(ctx, config = {}) {
           if (capability.length > 0) lines.push(capability)
         }
         if (degradations.length > 0) lines.push(`[能力] ${degradations.join('；')}`)
+        if (host.line.length > 0) lines.push(host.line)
         return lines.join('\n')
       },
       readExtra: async () => {
@@ -1609,6 +1638,10 @@ export async function apply(ctx, config = {}) {
             && rootPath.replace(/[\\/]+$/, '').toLowerCase() === peerRoot.replace(/[\\/]+$/, '').toLowerCase()
           return `当前环境：${isTestEnv ? '测试空间' : '开发空间'} ${rootPath}`
         })
+
+        // 技能包落后/被改过才说话：模型拿着一份过期的说明书编排工具，
+        // 比没有说明书更糟。missing 静默——还没装是常见起点，不是错误。
+        await safe('skill-package', () => skillStatus.summary())
 
         // 编排链常驻投影：只报状态与人话结论，不拒绝任何动作。
         await safe('chains', () => {
@@ -1766,27 +1799,10 @@ export async function apply(ctx, config = {}) {
           })
           return detail === null ? fourLines : `${fourLines}\n四态明细：${detail}`
         })
-        // 人话报告下钻：摘要之上再给两条可点开的东西。
-        // 摘要回答「有多少」，这里回答「是哪几个」和「完整报告在哪」。
-        await safe('report-detail', () => {
-          const st = reportProbe.status()
-          if (!st.available) return ''
-          const items = Array.isArray(st.top) ? st.top : []
-          if (items.length === 0) {
-            // 原始计数有高危、降噪后一条不剩：这本身就是结论，要说出来。
-            // 不说的话，摘要写「高危 4」而展开为空，用户会以为坏了。
-            const rawHigh = Number(st.high ?? 0)
-            return rawHigh > 0
-              ? `报告高危：${rawHigh} 条经逐条核实均为误报或建议项，不需要处理`
-              : ''
-          }
-          const brief = items.map(item => {
-            const name = String(item?.title ?? '').trim()
-            const file = String(item?.file ?? '').split(/[\\/]/).pop() ?? ''
-            return file.length > 0 ? `${name}（${file}）` : name
-          }).filter(text => text.length > 0).join('；')
-          return brief.length > 0 ? `报告高危：${brief}` : ''
-        })
+        // 人话报告下钻：只报「有没有高危 + 去哪儿取当次证据」。
+        // 不列标题/文件名，也不写件数：这里的降噪口径与 `coderef_audit` 的
+        // 原始分级不是同一把尺子（见 context/report-detail.js 的注释）。
+        await safe('report-detail', () => renderReportDetail(reportProbe.status()))
         await safe('report-page', () => {
           const st = reportProbe.status()
           return st.htmlPath ? `报告页：${st.htmlPath}` : ''

@@ -182,7 +182,7 @@ const boot = async enabled => {
     tools: {
       guard(guard) { guards.push(guard) },
       register() {},
-      definitions() { return [] },
+      getAll() { return [] },
     },
     on() {},
     effect(fn) {

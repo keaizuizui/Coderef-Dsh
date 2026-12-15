@@ -102,6 +102,8 @@ export function verifyFindingsToolSpec({ backend, projectRoot, timeoutMs = 300_0
       'verdict 只有 confirmed（已证实）/ refuted（已驳回）/ 无法核验 三类结论——',
       '「无法核验」（部分符号命中、仅文件存在、无确定性证据）不等于证实，不可据此采信论断。',
       '已证实只代表论断引用的代码目标真实存在，不代表论断的语义结论正确。',
+      '与 grep/read 的差别：grep 只能看到字符串出现过，read 只能看到原文，两者都回答不了「这条论断引用的文件与符号真的存在吗」；',
+      '本工具用知识图谱 + 静态原语逐条给 verdict 与证据链。即使上下文里已有结论，也要调我核验当次引用——注入不是证据。',
     ].join(''),
     parameters: {
       type: 'object',
