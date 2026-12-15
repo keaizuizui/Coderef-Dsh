@@ -9,6 +9,9 @@
  * 所以这里既验判定，也验判定落到生产器上的实际行为（会不会发 run、发的是哪个 job）。
  */
 import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { DRAFT_JOBS, EVAL_JOB, createDreamProducer, producerGates } from '../src/resident/dream-producer.js'
 
@@ -22,6 +25,12 @@ const check = async (label, fn) => {
 const quiet = { debug() {}, info() {}, warn() {}, error() {} }
 let clock = Date.UTC(2026, 11, 15, 6, 0, 0)
 const now = () => clock
+
+/**
+ * 真临时项目根：生产器会在根下建 `.coderef/dsh/dream.lock`。
+ * 拿 `/proj` 当根时锁建不出来（走降级分支），测到的就不是真实路径。
+ */
+const root = await mkdtemp(join(tmpdir(), 'coderef-dream-gate-'))
 
 /** 假内核：status 回草稿总数，run 恒成功并记下 job。 */
 function fakeKernel({ drafts = 0 } = {}) {
@@ -42,7 +51,7 @@ function producerFrom(gates, backend) {
   if (gates === null) return null
   return createDreamProducer({
     backend,
-    projectRoot: () => '/proj',
+    projectRoot: () => root,
     log: quiet,
     options: { statePath: null, recordRun: null, now, ...gates, draftIntervalMs: 0 },
   })
@@ -95,5 +104,7 @@ await check('两个都关（总开关开、草稿关、回放关）：一次内�
   assert.equal(await producer.maybeProduce(), false)
   assert.equal(backend.calls.length, 0)
 })
+
+await rm(root, { recursive: true, force: true })
 
 console.log(`\n${passed} checks passed`)
