@@ -931,6 +931,8 @@ export async function apply(ctx, config = {}) {
   // 读不到版本就如实说「读不到」——不把「没能判断」冒充成「匹配」。
   // 支持的版本注入空串：每轮都报告「一切正常」只会训练用户忽略真正的告警。
   const host = probeHost({ ctx })
+  /** 会话 → 已提示过宿主版本问题；只在首次 pre-step 注入，避免每轮重复。 */
+  const hostNoticeSessions = new Set()
   if (host.supported === false) log.warn?.(`coderef-dsh ${host.line}`)
   else log.debug?.(`coderef-dsh: host ${host.version || 'unknown'} (${host.source})`)
 
@@ -1592,7 +1594,7 @@ export async function apply(ctx, config = {}) {
       // Always wired: degradations (including the default-off governance
       // switches) must be visible even when there is no kernel backend to
       // produce a capability line.
-      readHealth: async () => {
+      readHealth: async (session) => {
         const lines = []
         // 总纲必须是整段注入的第一行。
         //
@@ -1606,7 +1608,16 @@ export async function apply(ctx, config = {}) {
           if (capability.length > 0) lines.push(capability)
         }
         if (degradations.length > 0) lines.push(`[能力] ${degradations.join('；')}`)
-        if (host.line.length > 0) lines.push(host.line)
+        // 宿主版本读不到是「环境事实」，不是每轮都要复述的告警：同一会话只提示
+        // 一次，避免把真正会变化的注入行挤出预算。读到版本时 host.line 为 ''，
+        // 本分支本来就不会进。
+        if (host.line.length > 0) {
+          const key = String(session ?? 'global')
+          if (!hostNoticeSessions.has(key)) {
+            hostNoticeSessions.add(key)
+            lines.push(host.line)
+          }
+        }
         return lines.join('\n')
       },
       readExtra: async () => {

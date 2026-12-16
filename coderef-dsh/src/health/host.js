@@ -18,6 +18,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { readService } from '../skill/host.js'
+
 const HERE = dirname(fileURLToPath(import.meta.url))
 const MANIFEST = join(HERE, '..', '..', 'package.json')
 
@@ -135,16 +137,38 @@ export function detectHostVersion({ env = process.env, resolve, ctx } = {}) {
 }
 
 /**
- * The version a host may expose on the Cordis `ctx`. Duck-typed on purpose:
- * the plugin does not import host types, so it accepts the shapes a host can
- * reasonably use and ignores anything else.
+ * The version a host may expose on the Cordis `ctx`.
+ *
+ * Cordis 0.3 wraps `ctx` in a proxy that throws
+ * `cannot get property 'version' without inject` for any service the plugin
+ * did not declare in `inject`. Reading `ctx.version` (or `ctx.app.version`)
+ * directly therefore aborts plugin activation before a single guard is
+ * registered. Every lookup goes through `readService`, which uses the
+ * unchecked routes `ctx.reflect.get(name, false)` / `ctx.get(name)` and never
+ * throws — a missing version is a fact to degrade on, not a load failure.
+ *
  * @param {any} ctx
  * @returns {string}
  */
 function versionFromContext(ctx) {
   if (ctx === null || typeof ctx !== 'object') return ''
-  for (const value of [ctx.version, ctx.app?.version, ctx.host?.version, ctx.dsh?.version]) {
-    if (typeof value === 'string' && value.trim().length > 0) return value.trim()
+  for (const name of ['version', 'app', 'host', 'dsh']) {
+    const value = readService(ctx, name)
+    const text = versionOf(value)
+    if (text.length > 0) return text
+  }
+  return ''
+}
+
+/**
+ * Accept a bare version string or a service object carrying `.version`.
+ * @param {unknown} value
+ * @returns {string}
+ */
+function versionOf(value) {
+  if (typeof value === 'string') return value.trim()
+  if (value !== null && typeof value === 'object' && typeof value.version === 'string') {
+    return value.version.trim()
   }
   return ''
 }
