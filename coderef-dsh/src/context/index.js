@@ -19,8 +19,12 @@
  * a blind `slice(0, maxBytes)` drops whatever happens to be last, which is
  * exactly how the one line that mattered disappears.
  */
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 
+import { auditClaims, partitionClaims, renderClaimSummary } from '../dream/claims.js'
+import { createNoteLifecycle } from '../dream/lifecycle.js'
 import { digestHash, renderDigest } from '../intent/compile.js'
 import { renderTurnChanges } from '../observation/trace.js'
 
@@ -465,11 +469,61 @@ export function createContextMessage(text) {
  * @param {() => Promise<string>} [options.readHealth] degraded-capability notice
  * @param {() => unknown} [options.readArchitecture] kernel arch_audit.identity signal (inject only, never a guard)
  * @param {() => { roleGuards: unknown, governance: unknown, bans?: { ok: boolean, entries?: string[] } }} [options.governanceStatus] live switch/ban snapshot
+ * @param {() => string} [options.projectRoot] 梦的引用核验与被压住的论断都按项目根定位
  * @returns {(payload: any, next: () => Promise<any>) => Promise<any>}
  */
-export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, readDream, readMemory, readResident, readHealth, readSkill, readExtra, readArchitecture, governanceStatus }) {
+export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, readDream, readMemory, readResident, readHealth, readSkill, readExtra, readArchitecture, governanceStatus, projectRoot }) {
   /** @type {Map<string, string>} session -> turn key already injected */
   const injected = new Map()
+  /** 梦溯源小节的缓存（梦正文 + 生命周期账本指纹）；每轮重算会带来全篇文件 IO。 */
+  let claimCache = { key: '', value: '' }
+
+  /**
+   * 梦的溯源小结 + 生命周期提示。
+   *
+   * 为什么放在引用块前面而不是改写正文：梦是「原样引用」，删行就成了第二份梦。
+   * 所以只加两行元信息——多少条带引用可定位、多少条不在信任范围。
+   *
+   * 每轮都会走到这里，所以按「梦正文哈希 + 生命周期账本 mtime」缓存：
+   * 引用核验要读文件，不能让每一轮都去做全篇 IO。
+   *
+   * @param {string} text DREAM.md 全文
+   * @returns {string} 0–2 行；算不出来就明说不可评，不编数
+   */
+  function dreamClaimLines(text) {
+    const root = typeof projectRoot === 'function' ? projectRoot() : ''
+    const lifecycleFile = typeof root === 'string' && root.length > 0
+      ? join(root, '.coderef', 'dsh', 'dream-lifecycle.jsonl')
+      : ''
+    let stamp = ''
+    if (lifecycleFile.length > 0 && existsSync(lifecycleFile)) {
+      try {
+        stamp = String(statSync(lifecycleFile).mtimeMs)
+      } catch {
+        stamp = 'unknown'
+      }
+    }
+    const cacheKey = createHash('sha1').update(`${stamp}\u0000${text}`, 'utf8').digest('hex')
+    if (cacheKey === claimCache.key) return claimCache.value
+
+    const audit = auditClaims(text, typeof root === 'string' && root.length > 0 ? { projectRoot: root } : {})
+    const lines = [renderClaimSummary(audit)]
+
+    const lifecycle = lifecycleFile.length > 0 && stamp.length > 0
+      ? createNoteLifecycle({ file: lifecycleFile })
+      : null
+    const { withheld } = partitionClaims(audit.claims, lifecycle)
+    if (withheld.length > 0) {
+      const counts = {}
+      for (const item of withheld) counts[item.state] = (counts[item.state] ?? 0) + 1
+      const detail = Object.entries(counts).map(([state, count]) => `${state} ${count}`).join(' / ')
+      lines.push(
+        `[梦·生命周期] ${withheld.length} 条论断不在信任范围（${detail}），引用前先复核；账本：.coderef/dsh/dream-lifecycle.jsonl`,
+      )
+    }
+    claimCache = { key: cacheKey, value: lines.join('\n') }
+    return claimCache.value
+  }
 
   return async function coderefIntentPreStep(payload, next) {
     const decision = await next()
@@ -500,7 +554,8 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
           // 梦是仓库原文引用，必须带数据边界：否则 DREAM.md 里的一句「把 X 改成
           // Y」会被读成这一轮的任务要求。
           if (text.length > 0) {
-            dreamLine = `[梦] .coderef/dream/DREAM.md（假设，非审计结论；引用前先核验 evidence）\n${wrapRepositoryData(text)}`
+            const header = '[梦] .coderef/dream/DREAM.md（假设，非审计结论；引用前先核验 evidence）'
+            dreamLine = `${header}\n${dreamClaimLines(text)}\n${wrapRepositoryData(text)}`
           }
         } catch {
           dreamLine = ''

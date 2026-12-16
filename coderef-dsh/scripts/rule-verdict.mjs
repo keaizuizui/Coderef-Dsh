@@ -54,7 +54,7 @@ const by = flag('by', (() => {
   } catch {
     return 'human'
   }
-})()
+})())
 
 const ledger = createRuleLedger({ dir: resolve(root, '.coderef', 'dsh') })
 const result = ledger.recordHumanVerdict({

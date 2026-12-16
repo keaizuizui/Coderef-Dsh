@@ -1543,6 +1543,8 @@ export async function apply(ctx, config = {}) {
       maxBytes: maxDigestBytes,
       oncePerTurn: options.oncePerTurn !== false,
       trace,
+      // 梦的引用核验与生命周期账本都按项目根定位；缺省时只解析不核验。
+      projectRoot: () => projectRoot,
       governanceStatus: () => ({
         roleGuards: roleGuardsEnabled,
         governance: governanceEnabled,
