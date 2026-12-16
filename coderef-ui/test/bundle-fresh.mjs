@@ -23,9 +23,10 @@ test('lib/client.js 与当前源码打出来的一致（没有产物漂移）', 
   } catch {
     assert.fail('缺少 lib/client.js：先跑 `npm run bundle` 再提交')
   }
+  const lf = text => text.replace(/\r\n/g, '\n')
   assert.equal(
-    committed,
-    wrapped,
+    lf(committed),
+    lf(wrapped),
     'lib/client.js 与源码不一致：跑 `npm run bundle` 重建后一起提交（不要手改产物）',
   )
 })

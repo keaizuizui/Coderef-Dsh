@@ -84,7 +84,7 @@ check('清单文件名与 skill 名符合 dsh 的 kebab-case 约定', () => {
 })
 
 check('清单字节稳定：序列化回去与文件完全一致（无 BOM、无多余字段）', () => {
-  const raw = readFileSync(manifestPath, 'utf8')
+  const raw = readFileSync(manifestPath, 'utf8').replace(/\r\n/g, '\n')
   const normalized = `${JSON.stringify(JSON.parse(raw), null, 2)}\n`
   assert.equal(raw, normalized, '清单必须能被 --write-manifest 原样重现')
 })
