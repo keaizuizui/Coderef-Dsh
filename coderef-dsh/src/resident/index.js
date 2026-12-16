@@ -243,18 +243,108 @@ export function createResident({
   }
 
   /**
+   * 内核明确"跑过"的 change_guard 基线来源。`core/change_guard.py` 只在这三种
+   * source 下真正做过对比；`no-baseline` 是它自己的"未执行"契约值。
+   */
+  const CHANGE_SOURCES = new Set(['diff', 'baseline_dir', 'git-auto'])
+
+  /**
    * @param {any} settled
-   * @returns {{ at: number, findings: number, high: number, verdict: string }}
+   * @returns {{ at: number, findings: number, high: number, verdict: string, executed: boolean, degraded: boolean }}
    */
   function summarize(settled) {
     const payload = settled?.content ?? settled
     const body = typeof payload === 'string' ? safeParse(payload) : payload
-    const findings = Number(body?.findings ?? body?.summary?.total ?? 0)
-    const high = Number(body?.summary?.high ?? body?.high ?? 0)
     const at = Date.now()
-    if (body?.status === 'error') return { at, findings, high, verdict: `深检失败：${body.error ?? '未知'}` }
-    if (findings === 0) return { at, findings, high, verdict: '深检通过：未发现变更退化' }
-    return { at, findings, high, verdict: `深检发现 ${findings} 条退化（high ${high}）` }
+    const source = typeof body?.source === 'string' ? body.source : ''
+    const status = String(body?.status ?? '').toLowerCase()
+    const detail = oneLine(body?.summary)
+    const rawFindings = body?.findings
+    const findings = Array.isArray(rawFindings)
+      ? rawFindings.length
+      : toCount(rawFindings ?? body?.summary?.total)
+    const high = toCount(body?.summary?.high ?? body?.high)
+
+    if (status === 'error' || source === 'error') {
+      return {
+        at,
+        findings,
+        high,
+        executed: false,
+        degraded: true,
+        verdict: `深检失败：${oneLine(body?.error) || detail || '未知'}`,
+      }
+    }
+
+    // 内核报告"未执行"时，findings=[] 只说明没跑，不说明没问题。
+    // `source=no-baseline` 是 change_guard 的正式契约（见 core/change_guard.py
+    // `_build_summary`），必须原样转述，绝不能落进"通过"分支。
+    if (source === 'no-baseline' || (findings === 0 && /未执行/.test(detail))) {
+      // 内核 summary 自带"退化检测未执行："前缀时去掉，避免与本文前缀重复。
+      const reason = detail.replace(/^退化检测未执行[:：]\s*/, '')
+      return {
+        at,
+        findings,
+        high,
+        executed: false,
+        degraded: true,
+        verdict: `深检未执行：${reason || '内核未建立基线（source=no-baseline）'}`,
+      }
+    }
+
+    if (findings > 0) {
+      return {
+        at,
+        findings,
+        high,
+        executed: true,
+        degraded: false,
+        verdict: `深检发现 ${findings} 条退化（high ${high}）`,
+      }
+    }
+
+    // findings=0 时再问一次"这次结论由什么驱动"：只认内核明确报告的执行来源。
+    // 不再接受 status:'ok'/'completed' 作为逃生口——包装层的成功状态只说明
+    // "调用返回了"，不说明"退化检测跑过"。没有 source 就是未确认。
+    const executed = CHANGE_SOURCES.has(source)
+    if (body?.degraded === true) {
+      return {
+        at,
+        findings,
+        high,
+        executed: false,
+        degraded: true,
+        verdict: '深检未确认：内核标记 degraded=true 却未列出发现，本轮不下结论',
+      }
+    }
+    if (!executed) {
+      return {
+        at,
+        findings,
+        high,
+        executed: false,
+        degraded: true,
+        verdict: `深检未确认：内核未报告执行基线（source=${source || '缺失'}），本轮不下结论`,
+      }
+    }
+    return {
+      at,
+      findings,
+      high,
+      executed: true,
+      degraded: false,
+      verdict: '深检通过：未发现变更退化',
+    }
+  }
+
+  /**
+   * 把内核多行文本压成一行：注入行不能被换行拆开，也不能被原文伪造段落。
+   *
+   * @param {unknown} value
+   * @returns {string}
+   */
+  function oneLine(value) {
+    return typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''
   }
 
   /**

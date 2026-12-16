@@ -15,8 +15,10 @@ import { createHash } from 'node:crypto'
 import { watch, existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { createBackend } from './backend/client.js'
+import { createMissingKernelBackend, resolveKernelHome } from './backend/kernel-home.js'
 import { sessionKey } from './guards/deny.js'
 import { createPreStepHandler, renderBansFromIntentSet } from './context/index.js'
 import { readDream } from './dream/read.js'
@@ -74,7 +76,7 @@ import { createAssetChain, ASSET_STAGES, assetNote } from './skill/asset.js'
 // 别名：guards/index.js 已有同名 createIntentGuard（写入拒绝守卫），
 // 这里是 resident 侧的意图盘查，两者职责不同，不能覆盖。
 import { createIntentGuard as createResidentIntentGuard } from './resident/intent-guard.js'
-import { renderFourStates } from './context/four-states.js'
+import { auditStateFromResident, renderFourStates } from './context/four-states.js'
 import { auditConclusion } from './context/audit-conclusion.js'
 import { auditOneLine, auditTally } from './report/tech-plain.js'
 import { buildStateDetail } from './context/state-detail.js'
@@ -671,21 +673,33 @@ export async function apply(ctx, config = {}) {
 
   // Kernel bridge. Constructing it never spawns anything; the first call does.
   // A missing runtime therefore costs one unavailable tool, not a failed boot.
+  //
+  // The kernel is located by resolveKernelHome, never by projectRoot: the
+  // audited project is not the judgment layer. If no kernel is installed the
+  // bridge stays a stub whose error names what to set, instead of spawning
+  // `python -m core.mcp_server` inside the user's repository.
+  const kernelHome = resolveKernelHome({
+    explicit: options.kernelCwd,
+    env: process.env,
+    moduleDir: dirname(fileURLToPath(import.meta.url)),
+  })
   const backend = options.kernel === false
     ? null
-    : createBackend({
-      command: options.kernelCommand ?? process.env.CODEREF_PYTHON ?? 'python',
-      args: options.kernelArgs ?? ['-m', 'core.mcp_server'],
-      cwd: options.kernelCwd ?? process.env.CODEREF_HOME ?? projectRoot,
-      env: {
-        CODEREF_TOOL_PROFILE: options.kernelProfile ?? 'lite',
-        CODEREF_AUTO_SETUP: '0',
-        PYTHONUTF8: '1',
-        PYTHONIOENCODING: 'utf-8',
-      },
-      timeoutMs: Number(options.kernelTimeoutMs ?? 120_000),
-      onStderr: options.kernelStderr === 'log' ? line => log.debug?.(`coderef: ${line}`) : undefined,
-    })
+    : kernelHome.cwd === undefined
+      ? createMissingKernelBackend(kernelHome)
+      : createBackend({
+        command: options.kernelCommand ?? process.env.CODEREF_PYTHON ?? 'python',
+        args: options.kernelArgs ?? ['-m', 'core.mcp_server'],
+        cwd: kernelHome.cwd,
+        env: {
+          CODEREF_TOOL_PROFILE: options.kernelProfile ?? 'lite',
+          CODEREF_AUTO_SETUP: '0',
+          PYTHONUTF8: '1',
+          PYTHONIOENCODING: 'utf-8',
+        },
+        timeoutMs: Number(options.kernelTimeoutMs ?? 120_000),
+        onStderr: options.kernelStderr === 'log' ? line => log.debug?.(`coderef: ${line}`) : undefined,
+      })
   /**
    * 审计后的记分卡刷新器。实例化放在 reportProbe 之后（要读它的 scan_ts），
    * 这里先留空位，让早于那段定义的自动审计也能拿到它（运行时才调用）。
@@ -916,7 +930,9 @@ export async function apply(ctx, config = {}) {
   // 手改 profile、从别的机器搬来的 profile 都会绕过它。插件自己问一次，
   // 读不到版本就如实说「读不到」——不把「没能判断」冒充成「匹配」。
   // 支持的版本注入空串：每轮都报告「一切正常」只会训练用户忽略真正的告警。
-  const host = probeHost()
+  const host = probeHost({ ctx })
+  /** 会话 → 已提示过宿主版本问题；只在首次 pre-step 注入，避免每轮重复。 */
+  const hostNoticeSessions = new Set()
   if (host.supported === false) log.warn?.(`coderef-dsh ${host.line}`)
   else log.debug?.(`coderef-dsh: host ${host.version || 'unknown'} (${host.source})`)
 
@@ -1578,7 +1594,7 @@ export async function apply(ctx, config = {}) {
       // Always wired: degradations (including the default-off governance
       // switches) must be visible even when there is no kernel backend to
       // produce a capability line.
-      readHealth: async () => {
+      readHealth: async (session) => {
         const lines = []
         // 总纲必须是整段注入的第一行。
         //
@@ -1592,7 +1608,16 @@ export async function apply(ctx, config = {}) {
           if (capability.length > 0) lines.push(capability)
         }
         if (degradations.length > 0) lines.push(`[能力] ${degradations.join('；')}`)
-        if (host.line.length > 0) lines.push(host.line)
+        // 宿主版本读不到是「环境事实」，不是每轮都要复述的告警：同一会话只提示
+        // 一次，避免把真正会变化的注入行挤出预算。读到版本时 host.line 为 ''，
+        // 本分支本来就不会进。
+        if (host.line.length > 0) {
+          const key = String(session ?? 'global')
+          if (!hostNoticeSessions.has(key)) {
+            hostNoticeSessions.add(key)
+            lines.push(host.line)
+          }
+        }
         return lines.join('\n')
       },
       readExtra: async () => {
@@ -1736,11 +1761,15 @@ export async function apply(ctx, config = {}) {
                   summary: auditOneLine(reportState.tally, askHuman) || auditConclusion(reportState, askHuman),
                   fresh: reportState.fresh !== false,
                 }
-              : {
-                  status: residentState.high > 0 ? 'attention' : 'ok',
-                  summary: residentState.verdict,
-                  fresh: Date.now() - residentState.at < 300_000,
-                },
+              : (() => {
+                  // 未执行/未确认/degraded 不得显示为「正常」；正文仍用内核原文。
+                  const state = auditStateFromResident(residentState)
+                  return {
+                    status: state.status,
+                    summary: state.summary,
+                    fresh: Date.now() - residentState.at < 300_000,
+                  }
+                })(),
             report: reportState.available
               ? {
                   status: reportState.high > 0 ? 'attention' : 'ok',

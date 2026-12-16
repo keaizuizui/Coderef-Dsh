@@ -72,10 +72,15 @@ def module_of(node: dict, project_path: str = "") -> str:
     未传 project_path 或无法归到项目内时，回退到 basename。
     """
     fp = (node.get("file_path") or "").replace("\\", "/")
+    # project_path 也归一为 POSIX 分隔符：图谱/夹具里可能存着 Windows 风格路径
+    # （跨平台复用的 SQLite、外部导入的分析结果）。只归一 fp 会让
+    # `os.path.relpath` 在 Linux 上把 `D:\proj` 与 `D:/proj/app/x.py` 当成两条
+    # 无关相对路径，模块名退化为 basename，架构视图整块丢失。
+    project = (project_path or "").replace("\\", "/")
     base = os.path.basename(fp)
-    if fp and project_path:
+    if fp and project:
         try:
-            rel = os.path.relpath(fp, project_path).replace("\\", "/")
+            rel = os.path.relpath(fp, project).replace("\\", "/")
             if not rel.startswith(".."):
                 base = rel
         except Exception:

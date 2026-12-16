@@ -30,10 +30,17 @@ dependencies = [
 version = { attr = "core.version.__version__" }
 
 [project.optional-dependencies]
-# 多语言高级解析（可选，未安装时 code_analyzer 自动降级到标准库 ast）
+# 多语言高级解析（可选，未安装时 code_analyzer 自动降级到标准库 ast）。
+# 必须与会 import 的包一致：core/ast_parser_ts.py 与 core/ts_compat.py 用的是
+# 0.21+ 的「tree-sitter + 分语言语法包」API，旧的 tree-sitter-languages 聚合包
+# 代码根本用不上（0.20.4 的 Parser 构造签名也不同）。
 lang = [
-    "tree-sitter==0.20.4; python_version < '3.13'",
-    "tree-sitter-languages>=1.10.0; python_version < '3.13'",
+    # 0.27.0 在真实 PyPI 存在；上界只挡未验证的 0.28+，不挡 0.27。
+    "tree-sitter>=0.25.2,<0.28",
+    "tree-sitter-javascript>=0.21",
+    "tree-sitter-typescript>=0.21",
+    "tree-sitter-python>=0.21",
+    "tree-sitter-go>=0.21",
 ]
 
 [project.scripts]

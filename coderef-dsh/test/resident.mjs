@@ -48,7 +48,7 @@ function fakeKernel(response) {
 }
 
 /** A kernel stand-in that can answer both lines independently. */
-function dualKernel({ guard = { status: 'completed', findings: 0 }, dream = {}, guardDelayMs = 0, dreamThrows = false } = {}) {
+function dualKernel({ guard = { status: 'completed', findings: 0, source: 'diff' }, dream = {}, guardDelayMs = 0, dreamThrows = false } = {}) {
   const calls = []
   return {
     calls,
@@ -76,7 +76,7 @@ const guardCalls = backend => backend.calls.filter(c => c.name === 'coderef_chan
 
 console.log('\n# triggers')
 {
-  const backend = fakeKernel({ status: 'completed', findings: 0 })
+  const backend = fakeKernel({ status: 'completed', findings: 0, source: 'diff' })
   const resident = createResident({ backend, projectRoot: () => '/p', debounceMs: 20, minIntervalMs: 0, memoryCheck: false })
   resident.schedule('test')
   check('a clean project never wakes the kernel', () => assert.equal(backend.calls.length, 0))
@@ -86,7 +86,7 @@ console.log('\n# triggers')
 }
 
 {
-  const backend = fakeKernel({ status: 'completed', findings: 0 })
+  const backend = fakeKernel({ status: 'completed', findings: 0, source: 'diff' })
   const resident = createResident({ backend, projectRoot: () => '/p', debounceMs: 20, minIntervalMs: 0, memoryCheck: false })
   resident.markDirty()
   resident.schedule('test')
@@ -117,7 +117,7 @@ console.log('\n# triggers')
 
 console.log('\n# restraint')
 {
-  const backend = fakeKernel({ status: 'completed', findings: 0 })
+  const backend = fakeKernel({ status: 'completed', findings: 0, source: 'diff' })
   const resident = createResident({ backend, projectRoot: () => '/p', debounceMs: 10, minIntervalMs: 10_000, memoryCheck: false })
   resident.markDirty()
   resident.schedule('first')
@@ -134,7 +134,7 @@ console.log('\n# restraint')
 }
 
 {
-  const backend = fakeKernel({ status: 'completed', findings: 0 })
+  const backend = fakeKernel({ status: 'completed', findings: 0, source: 'diff' })
   const resident = createResident({ backend, projectRoot: () => '/p', debounceMs: 10, minIntervalMs: 0, memoryCheck: false })
   resident.markDirty()
   resident.schedule('a')
@@ -179,7 +179,7 @@ console.log('\n# failure containment')
 }
 
 {
-  const backend = fakeKernel({ status: 'completed', findings: 0 })
+  const backend = fakeKernel({ status: 'completed', findings: 0, source: 'diff' })
   const resident = createResident({ backend, projectRoot: () => '/p', debounceMs: 10, minIntervalMs: 0 })
   resident.markDirty()
   resident.schedule('test')

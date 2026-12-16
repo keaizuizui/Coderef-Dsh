@@ -469,7 +469,7 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
       let healthLine = ''
       if (readHealth !== undefined) {
         try {
-          healthLine = await readHealth()
+          healthLine = await readHealth(session)
         } catch {
           healthLine = ''
         }

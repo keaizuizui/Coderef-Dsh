@@ -85,7 +85,13 @@ function fakeContext(registerThrows = false) {
 try {
 console.log('\n# apply')
 const ctx = fakeContext()
-await apply(ctx, { projectRoot: root, intentDir: join(root, 'intent'), protectedPatterns: ['intent/**'], dream: false })
+// `kernelCwd` points at a nonexistent directory on every boot below: this is a
+// wiring test with a fake ctx. Once the default kernelCwd resolves to a real
+// kernel (P1-04), letting one start here turns a two-second guard/hook test into
+// a real 120s+ kernel call. The backend object still exists, so tool
+// registration is exercised; only spawning fails, and it fails fast.
+const NO_KERNEL = join(root, 'test-no-kernel')
+await apply(ctx, { projectRoot: root, intentDir: join(root, 'intent'), protectedPatterns: ['intent/**'], dream: false, kernelCwd: NO_KERNEL })
 
 check('registers five guards (confirm=auto 不挂人闸)', () => assert.equal(ctx.guards.length, 5))
 check('subscribes the pre-step hook, the tool observer, and the probe-chain feeder', () => {
@@ -207,7 +213,7 @@ writeFileSync(
   '# Dream\n## 坑\n- [假设] 改完先跑 change_guard\n',
   'utf8',
 )
-await apply(dreamCtx, { projectRoot: dreamRoot, intentDir: join(root, 'intent') })
+await apply(dreamCtx, { projectRoot: dreamRoot, intentDir: join(root, 'intent'), kernelCwd: NO_KERNEL })
 const dreamHook = dreamCtx.listeners.find(l => l.event === 'agent/pre-step').handler
 const dreamTurn = await dreamHook(
   { agent: { session: { id: 'd1' } }, turn: 1, step: 1, signal: { aborted: false } },
@@ -222,7 +228,7 @@ check('quotes the kernel dream into the turn', () => {
 
 console.log('\n# governance stage gate')
 const govCtx = fakeContext()
-await apply(govCtx, { projectRoot: root, intentDir: join(root, 'intent'), governance: true })
+await apply(govCtx, { projectRoot: root, intentDir: join(root, 'intent'), governance: true, kernelCwd: NO_KERNEL })
 check('registers the stage tool when governance is enabled', () => {
   assert.ok(govCtx.registered.some(t => t.name === 'coderef_stage'))
 })
@@ -240,7 +246,7 @@ check('the stage tool reports progress', () => {
 
 console.log('\n# registration failure is visible')
 const brokenCtx = fakeContext(true)
-await apply(brokenCtx, { projectRoot: root, intentDir: join(root, 'intent') })
+await apply(brokenCtx, { projectRoot: root, intentDir: join(root, 'intent'), kernelCwd: NO_KERNEL })
 const brokenHook = brokenCtx.listeners.find(l => l.event === 'agent/pre-step').handler
 const brokenTurn = await brokenHook(
   { agent: { session: { id: 'broken-1' } }, turn: 1, step: 1, signal: { aborted: false } },
@@ -254,7 +260,7 @@ check('a tool that failed to register is announced to the model', () => {
 
 console.log('\n# disabled')
 const off = fakeContext()
-await apply(off, { projectRoot: root, intentDir: join(root, 'intent'), enabled: false })
+await apply(off, { projectRoot: root, intentDir: join(root, 'intent'), enabled: false, kernelCwd: NO_KERNEL })
 check('enabled:false registers nothing', () => {
   assert.equal(off.guards.length, 0)
   assert.equal(off.listeners.length, 0)

@@ -70,13 +70,29 @@ export function relativeTo(absolutePath, root) {
 
 /**
  * First pattern matching the path, or undefined.
+ *
+ * Matching is case-insensitive on purpose: Windows (NTFS) and macOS (APFS by
+ * default) treat `Intent/L0-0005.json` and `intent/L0-0005.json` as the same
+ * file. A case-sensitive matcher therefore lets a model rename a forbidden path
+ * by one letter and write the human-owned asset anyway. Folding here keeps the
+ * guard's semantics aligned with the filesystem it runs on; `globToRegExp` stays
+ * exact so module-spec matching (npm package names) is unaffected.
+ *
+ * POSIX note: on a case-sensitive filesystem `Intent/` really is a *different*
+ * path from `intent/`, so folding denies a path that could not have touched the
+ * protected asset. That false denial is intentional and cheaper than the
+ * alternative on NTFS/APFS: a false allow loses the invariant, a false denial
+ * costs one retry with the exact spelling.
+ *
  * @param {string} path
  * @param {readonly string[]} patterns
  * @returns {string | undefined}
  */
 export function firstMatch(path, patterns) {
+  const folded = toPosix(String(path)).toLowerCase()
   for (const pattern of patterns) {
-    if (globToRegExp(pattern).test(path)) return pattern
+    // 非字符串 pattern 仍按原样抛错（调用方的 fail-open/fail-closed 包装依赖这一点）。
+    if (globToRegExp(pattern.toLowerCase()).test(folded)) return pattern
   }
   return undefined
 }

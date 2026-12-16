@@ -18,10 +18,18 @@ from core.path_key import project_key
 
 
 class ProjectKeyTest(unittest.TestCase):
-    def test_case_and_separator_variants_share_key(self):
+    def test_separator_and_case_variants_follow_platform_normcase(self):
+        """平台语义：Windows 折大小写，POSIX 不折（大小写是不同文件）。"""
         p = r"D:\CodeRef-GoodJob\Coderef-Ai-master"
-        self.assertEqual(project_key(p), project_key(p.lower()))
-        self.assertEqual(project_key(p), project_key(p.replace("\\", "/")))
+        if os.name == "nt":
+            self.assertEqual(project_key(p), project_key(p.lower()))
+            self.assertEqual(project_key(p), project_key(p.replace("\\", "/")))
+        else:
+            # POSIX 区分大小写，且反斜杠只是普通文件名字符：两种变体是不同的
+            # 路径。直接断言差异，而不是借 Windows 的 normcase 语义要求它们相等。
+            self.assertNotEqual(project_key(p), project_key(p.lower()))
+            self.assertNotEqual(project_key(p), project_key(p.replace("\\", "/")))
+        # 尾部分隔符在任何平台都由 abspath/normpath 消掉。
         self.assertEqual(project_key(p), project_key(p + os.sep))
 
     def test_relative_path_normalized(self):
@@ -36,48 +44,70 @@ class ProjectKeyTest(unittest.TestCase):
 
 
 class DerivedArtifactNameTest(unittest.TestCase):
-    def test_phash_stable_across_case(self):
+    def test_phash_follows_platform_case(self):
         from core.pr_whitelist import _phash
-        self.assertEqual(_phash(r"D:\proj"), _phash(r"d:\proj"))
+        if os.name == "nt":
+            self.assertEqual(_phash(r"D:\proj"), _phash(r"d:\proj"))
+        else:
+            self.assertNotEqual(_phash(r"D:\proj"), _phash(r"d:\proj"))
 
-    def test_memory_state_path_stable_across_case(self):
+    def test_memory_state_path_follows_platform_case(self):
         from core.memory_layer import memory_layer
         from core.review_strategy import review_advisor
         a = memory_layer._state_path(r"D:\proj")
         b = memory_layer._state_path(r"d:\proj")
-        self.assertEqual(a, b)
+        if os.name == "nt":
+            self.assertEqual(a, b)
+        else:
+            self.assertNotEqual(a, b)
         sel = getattr(review_advisor, "_state_path", None)
         if sel is not None:
-            self.assertEqual(sel(r"D:\proj"), sel(r"d:\proj"))
+            if os.name == "nt":
+                self.assertEqual(sel(r"D:\proj"), sel(r"d:\proj"))
+            else:
+                self.assertNotEqual(sel(r"D:\proj"), sel(r"d:\proj"))
 
 
 class KgDbCaseVariantTest(unittest.TestCase):
-    def test_kg_db_name_identical_for_case_variants(self):
+    """用例分两种平台语义：大小写不敏感则同一库，敏感则必须是两套库。"""
+
+    def _variants(self, tmp):
+        """同一目录名的大小写变体：不敏感 FS 指向同一目录，POSIX 指向另一目录。"""
+        lower = os.path.join(tmp, "proj")
+        os.makedirs(lower, exist_ok=True)
+        upper = os.path.join(tmp, "PROJ")
+        return lower, upper, os.path.exists(upper)
+
+    def test_kg_db_name_follows_filesystem_case_semantics(self):
         from core.code_knowledge_graph import CodeKnowledgeGraph
         with tempfile.TemporaryDirectory() as tmp:
-            upper = tmp.upper()
-            lower = tmp.lower()
-            if upper == lower:
-                self.skipTest("当前平台大小写不敏感或无大小写差异")
-            a = CodeKnowledgeGraph(upper).db_path
-            b = CodeKnowledgeGraph(lower).db_path
-            self.assertEqual(os.path.basename(a), os.path.basename(b))
+            lower, upper, insensitive = self._variants(tmp)
+            a = CodeKnowledgeGraph(lower).db_path
+            b = CodeKnowledgeGraph(upper).db_path
+            if insensitive:
+                self.assertEqual(os.path.basename(a), os.path.basename(b),
+                                 "大小写不敏感文件系统上，同一项目必须共用一套图谱库")
+            else:
+                self.assertNotEqual(os.path.basename(a), os.path.basename(b),
+                                    "区分大小写的文件系统上，两条路径是不同项目，不得共用图谱库")
             self.assertTrue(os.path.isdir(os.path.dirname(a)))
 
-    def test_locate_kg_db_finds_variant_built_db(self):
+    def test_locate_kg_db_follows_filesystem_case_semantics(self):
         from core.arch_audit import locate_kg_db
         from core.code_knowledge_graph import CodeKnowledgeGraph
         with tempfile.TemporaryDirectory() as tmp:
-            upper = tmp.upper()
-            lower = tmp.lower()
-            if upper == lower:
-                self.skipTest("当前平台大小写不敏感或无大小写差异")
-            kg = CodeKnowledgeGraph(upper)
+            lower, upper, insensitive = self._variants(tmp)
+            kg = CodeKnowledgeGraph(lower)
             kg._init_schema()
             kg.close()
-            self.assertEqual(
-                os.path.basename(locate_kg_db(lower) or ""),
-                os.path.basename(kg.db_path))
+            located = locate_kg_db(upper)
+            if insensitive:
+                self.assertEqual(os.path.basename(located or ""),
+                                 os.path.basename(kg.db_path),
+                                 "大小写变体应定位到同一库")
+            else:
+                self.assertIsNone(located,
+                                  "区分大小写的文件系统上，大小写变体不得定位到另一项目的库")
 
 
 class LegacyIndexDbTest(unittest.TestCase):

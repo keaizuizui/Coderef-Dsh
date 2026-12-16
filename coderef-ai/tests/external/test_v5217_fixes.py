@@ -241,29 +241,37 @@ class CaseVariantKgPathTest(unittest.TestCase):
         self.td = tempfile.mkdtemp(prefix="v5217case_")
         self.p = os.path.join(self.td, "proj")
         os.makedirs(self.p, exist_ok=True)
-        self.variant = self.p[0].lower() + self.p[1:]
-        self.assertNotEqual(self.p, self.variant, "需构造大小写变体（非 C: 盘时可用）")
+        # 同一目录名的大小写变体：Windows/macOS 指向同一目录，POSIX 指向另一个目录。
+        self.variant = os.path.join(self.td, "PROJ")
+        self.case_insensitive = os.path.exists(self.variant)
 
     def tearDown(self):
         shutil.rmtree(self.td, ignore_errors=True)
 
     @known_red("U-71", "_phash 未 normcase：大小写路径落到不同 db 文件")
-    def test_same_project_same_db_path(self):
+    def test_same_project_db_path_follows_filesystem_case(self):
         a = CodeKnowledgeGraph(self.p).db_path
         b = CodeKnowledgeGraph(self.variant).db_path
-        self.assertEqual(os.path.basename(a), os.path.basename(b),
-                         f"同一项目的图谱库名应一致: {a} vs {b}")
-        self.assertEqual(os.path.normcase(a), os.path.normcase(b),
-                         f"同一项目的图谱库路径应一致: {a} vs {b}")
+        if self.case_insensitive:
+            self.assertEqual(os.path.basename(a), os.path.basename(b),
+                             f"同一项目的图谱库名应一致: {a} vs {b}")
+            self.assertEqual(os.path.normcase(a), os.path.normcase(b),
+                             f"同一项目的图谱库路径应一致: {a} vs {b}")
+        else:
+            self.assertNotEqual(os.path.basename(a), os.path.basename(b),
+                                "区分大小写的文件系统上 PROJ 与 proj 是不同项目，不得共用库")
 
     @known_red("U-71", "locate_kg_db 按原始路径 hash 定位，大小写变体定位不到已建图谱")
-    def test_locate_finds_db_for_case_variant(self):
+    def test_locate_follows_filesystem_case(self):
         db = CodeKnowledgeGraph(self.p).db_path
         os.makedirs(os.path.dirname(db), exist_ok=True)
         with open(db, "w", encoding="utf-8") as f:
             f.write("")
-        self.assertIsNotNone(locate_kg_db(self.variant),
-                             f"大小写变体应能定位到同一库: {db}")
+        located = locate_kg_db(self.variant)
+        if self.case_insensitive:
+            self.assertIsNotNone(located, f"大小写变体应能定位到同一库: {db}")
+        else:
+            self.assertIsNone(located, "区分大小写的文件系统上不得定位到另一项目的库")
 
 
 class PathKeyNormalizationTest(unittest.TestCase):
@@ -273,7 +281,11 @@ class PathKeyNormalizationTest(unittest.TestCase):
         from core.path_key import project_key
         a = project_key(r"d:\本地工作区\demo")
         b = project_key(r"D:\本地工作区\demo")
-        self.assertEqual(a, b, "同一路径的大小写变体必须得到同一项目 key")
+        if os.name == "nt":
+            self.assertEqual(a, b, "同一路径的大小写变体必须得到同一项目 key")
+        else:
+            # POSIX 区分大小写：这是两条不同路径，不应被错误合并成同一个库。
+            self.assertNotEqual(a, b, "POSIX 上大小写变体是不同项目，不得误合并")
         self.assertEqual(a, a.strip(), "key 不应带首尾空白")
 
 

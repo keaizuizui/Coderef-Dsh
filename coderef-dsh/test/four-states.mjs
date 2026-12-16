@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict'
 
-import { STATE_KEYS, STATE_LABELS, renderFourStates } from '../src/context/four-states.js'
+import { STATE_KEYS, STATE_LABELS, auditStateFromResident, renderFourStates } from '../src/context/four-states.js'
 
 let passed = 0
 const check = (label, fn) => {
@@ -19,6 +19,64 @@ check('四态全缺：四行齐全且全标无法判断', () => {
   const lines = renderFourStates().split('\n')
   assert.equal(lines.length, 4)
   assert.ok(lines.every((line) => line.includes('无法判断')))
+})
+
+console.log('\n# 常驻审计：未执行不得显示「正常」')
+
+check('no-baseline：状态词是「无法判断」，正文保留「深检未执行」', () => {
+  const state = auditStateFromResident({
+    verdict: '深检未执行：未提供 diff，也未提供 baseline_dir',
+    findings: 0,
+    high: 0,
+    executed: false,
+    degraded: true,
+  })
+  assert.equal(state.status, 'unknown')
+  const line = renderFourStates({ audit: state }).split('\n')[0]
+  assert.match(line, /^常驻审计｜无法判断：/)
+  assert.match(line, /深检未执行/)
+  assert.doesNotMatch(line, /正常/)
+  assert.doesNotMatch(line, /｜ok/)
+})
+
+check('degraded / 未确认：同样不显示「正常」', () => {
+  for (const state of [
+    { verdict: '深检未确认：内核未报告执行基线（source=缺失）', high: 0, executed: false, degraded: true },
+    { verdict: '深检未确认：内核标记 degraded=true 却未列出发现', high: 0, degraded: true },
+  ]) {
+    const audit = auditStateFromResident(state)
+    assert.equal(audit.status, 'unknown')
+    assert.doesNotMatch(renderFourStates({ audit }).split('\n')[0], /正常/)
+  }
+})
+
+check('深检失败：给「注意」，不降成正常', () => {
+  const audit = auditStateFromResident({
+    verdict: '深检失败：kernel said no', findings: 0, high: 0, executed: false, degraded: true,
+  })
+  assert.equal(audit.status, 'attention')
+  assert.match(renderFourStates({ audit }).split('\n')[0], /注意/)
+})
+
+check('真正跑过且有 high：仍是「注意」（状态不变）', () => {
+  const audit = auditStateFromResident({
+    verdict: '深检发现 3 条退化（high 2）', findings: 3, high: 2, executed: true, degraded: false,
+  })
+  assert.equal(audit.status, 'attention')
+  assert.match(renderFourStates({ audit }).split('\n')[0], /注意/)
+})
+
+check('真正跑过且无 high：仍是「正常」', () => {
+  const audit = auditStateFromResident({
+    verdict: '深检通过：未发现变更退化', findings: 0, high: 0, executed: true, degraded: false,
+  })
+  assert.equal(audit.status, 'ok')
+  assert.match(renderFourStates({ audit }).split('\n')[0], /正常/)
+})
+
+check('兼容旧形状（只有 verdict/high）：high>0 注意、0 正常', () => {
+  assert.equal(auditStateFromResident({ verdict: '深检发现 1 条退化（high 1）', high: 1 }).status, 'attention')
+  assert.equal(auditStateFromResident({ verdict: '深检通过：未发现变更退化', high: 0 }).status, 'ok')
 })
 
 check('状态映射 ok / attention / not_applicable / unknown', () => {

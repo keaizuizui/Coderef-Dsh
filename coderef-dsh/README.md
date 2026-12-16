@@ -2,6 +2,9 @@
 
 CodeRef 的 DeepSeek Harness 宿主层。
 
+> **许可**：本包不是 OSI 开源许可，采用仓库根 [LICENSE](../LICENSE) 的《CodeRef 6.X 授权协议》
+> （SPDX：`LicenseRef-CodeRef-DSH`）。自用免费；对外售卖、收费服务、嵌入同类竞品需另行取得商业授权。
+
 **架构只有一句话**：Python 内核原样保留，插件只在宿主接缝处加东西。
 
 ```
@@ -276,6 +279,8 @@ dsh plugin --profile web add "file:<此目录绝对路径>"
 >
 > 判断是否装对了很简单：改一行源码，重装，看行为有没有跟着变。
 
+**判定层前置条件。** 发布包自带内嵌判定层快照（`vendor/coderef-ai`，由 `prepack` 从仓库同级的 `coderef-ai/` 复制），装插件即可用；从源码目录直接 `file:` 安装时，插件会依次查找包内 `vendor/coderef-ai`、包内 `coderef-ai`、仓库同级 `coderef-ai`。都不存在时**不会**把被审计项目当内核，而是在第一次工具调用时明确报错并列出已检查目录；此时请显式设置 `CODEREF_HOME` 指向含 `core/mcp_server.py` 的内核目录。
+
 ```yaml
 - insert:
     - id: coderef-dsh
@@ -304,7 +309,7 @@ dsh plugin --profile web add "file:<此目录绝对路径>"
 | `protectedPatterns` | `['intent/**']` | 只允许人改写的路径 |
 | `proposalPatterns` | `['intent/.proposals/**']` | 允许 AI 起草本的例外 |
 | `kernelCommand` | `env CODEREF_PYTHON` 或 `python` | 内核解释器 |
-| `kernelCwd` | `env CODEREF_HOME` 或 `projectRoot` | 内核检出根（`-m core.mcp_server` 要能 import） |
+| `kernelCwd` | 包内 `vendor/coderef-ai` → `env CODEREF_HOME` → 仓库同级 `coderef-ai`；都没有则明确报错 | 内核检出根（`-m core.mcp_server` 要能 import）。**不会**回退到 `projectRoot`：被审计项目不是判定层 |
 | `kernelProfile` | `'lite'` | 内核工具面（`lite` 12 / `full` 59） |
 | `kernel` | `true` | 关掉则完全不启动内核 |
 | `auditTool` | `true` | 是否注册 `coderef_audit` |
@@ -342,7 +347,7 @@ node test/kernel-bridge.mjs      # 真跑 Python 内核（握手 / 版本 / 真�
 ```
 
 每份测试的项数会随批次变化，**不要在文档里写死**——`run-all` 每跑一次就报一次真数。
-最近一次全量实测（装好内核 `CODEREF_PYTHON` + `CODEREF_HOME` + `DSH_ROOT`）：**125 个测试文件，PASS 125 / SKIP 0 / FAIL 0 / NOCHECK 0，通过断言 2133 项**；只装内核、未设 `DSH_ROOT` 时唯一 SKIP 是 `pipeline.mjs`（`scripts/setup-dsh-030.sh` 会备好它要求的目录形状）。缺内核的裸环境是 **PASS 113 / SKIP 7 / FAIL 3 / 2006 项**（三个 FAIL：`audit-real` / `declarations-arch` / `interpret-repro`，如实失败）；未装 `coderef-ui` 依赖时 `ui-suite.mjs` 会再 SKIP 一个。`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言（缺内核时会如实 FAIL）。`declarations-p0.mjs` 已按 5.X 语义收口：符号命中接受 `confirmed` / `partially_confirmed`，并要求「`file_exists_only` 不得判为 confirmed」。内核另有一套 unittest 套件（`coderef-ai/tests/`）。已注册 **58 条内核声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 62 个声明文件），另有默认注册的 **5 条宿主侧工具**，模型可见 **63 条**；开启治理阶段门后 64 条。全部经真 Host 的 `ctx.tools.getAll()` 验证注册成功（0.2 时代的 `definitions()` 已弃用；`test/metrics.mjs`、`test/pipeline.mjs` 两代都认）。其中一项是**自检**：遍历 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
+最近一次全量实测（装好内核 `CODEREF_PYTHON` + `CODEREF_HOME`，**未设 `DSH_ROOT`**）：**128 个测试文件，PASS 127 / SKIP 1 / FAIL 0 / NOCHECK 0，通过断言 2177 项**；唯一 SKIP 是 `pipeline.mjs`（本环境无真实 harness checkout，设 `DSH_ROOT` 指向普通仓库目录仍会如实 SKIP）。缺内核的裸环境会按缺件如实 SKIP/FAIL，不伪装 PASS；未装 `coderef-ui` 依赖时 `ui-suite.mjs` 会再 SKIP 一个。`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言（缺内核时会如实 FAIL）。`declarations-p0.mjs` 已按 5.X 语义收口：符号命中接受 `confirmed` / `partially_confirmed`，并要求「`file_exists_only` 不得判为 confirmed」。内核另有 pytest 套件（`coderef-ai/tests/`）：Linux 实测 **786 passed / 21 skipped / 0 failed**（21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。已注册 **58 条内核声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 62 个声明文件），另有默认注册的 **5 条宿主侧工具**，模型可见 **63 条**；开启治理阶段门后 64 条。全部经真 Host 的 `ctx.tools.getAll()` 验证注册成功（0.2 时代的 `definitions()` 已弃用；`test/metrics.mjs`、`test/pipeline.mjs` 两代都认）。其中一项是**自检**：独立扫描 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
 
 ### 为什么是 58 条内核声明：与 5.x 的 59 个相比收敛了什么
 
@@ -388,7 +393,7 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 - 真内核测试（含 `kernel-bridge`、`declarations-*`、`factory`、`graph-keeper`、`resident`、`dream-runner` 等）用 `CODEREF_PYTHON`（Python 解释器）与 `CODEREF_HOME`（内核检出根）定位内核；`pipeline.mjs` 用 `DSH_ROOT`。`CODEREF_PYTHON` 未设置时由 `test/helpers/kernel-python.mjs` 依次探测仓库 `.venv` / `venv` / `yilai/pyenv/{coderef,kev}` 与 PATH 上的 `python3` / `python`（Windows 为 `Scripts/python.exe`）；找不到则明确 SKIP 或失败，不报 PASS。换机器时仍建议显式设置 `CODEREF_PYTHON` / `CODEREF_HOME` 指向该环境的内核。
 - `node test/portability.mjs` 是 CI 自检：扫描 `test/*.mjs` 里的硬编码路径。注释、可覆盖的环境默认值、以及已在脚本内登记理由的纯断言/路径归一化用例不算违规；新增未标注路径或把硬编码路径直接传给外部命令会令其失败。
 - `node test/python-resolver.mjs` 自检内核解释器的可移植性：禁止测试里再写死作者机器的 Windows 解释器路径，并断言 env / `.venv` / `yilai pyenv` / PATH / 全部缺失五种解析场景的行为。
-- Linux CI 入口：`.github/workflows/ci-linux.yml`。它先安装 `coderef-ai/requirements-test.txt`，再跑 Node 全量与内核 pytest；`httpx` 与 tree-sitter 语法包由该文件统一提供，避免 Windows 本机依赖掩盖 Linux 缺件。
+- Linux CI 入口：`.github/workflows/ci-linux.yml`。它先安装 `coderef-ai/requirements-test.txt`，再跑 Node 全量与内核 pytest；`httpx` 与 tree-sitter 语法包由该文件统一提供，避免 Windows 本机依赖掩盖 Linux 缺件。tree-sitter 用 `>=0.25.2,<0.28` 区间：0.27.0 在真实 PyPI 存在（早前"0.27.0 装不上"是审计沙箱旧镜像造成的误判），上界只挡尚未验证的 0.28+。
 - `test/declarations-arch.mjs` 的真内核段要跑 8 次内核调用（含一次 `background:false` 全量 memory sync 与 scan）。**需要热缓存，首次冷缓存可能 >300s**；测试自身在末行输出耗时。可按维度分片：`ARCH_SHARD=audit|scan|verify node test/declarations-arch.mjs`（默认 `all`，全跑，断言一条不少）。
 
 ## 真实管线验证（不烧模型额度）

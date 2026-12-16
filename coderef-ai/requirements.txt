@@ -19,8 +19,9 @@ packaging>=23.0
 # ─── 可选依赖（非必需）────────────────────────────
 # tree-sitter 中文解析为可选能力：核心解析走 Python 标准库 ast.parse，无需第三方。
 # 未安装时自动降级，不影响任何分析功能（code_analyzer 内 try/except 容错）。
-# 如需启用多语言 tree-sitter 解析，自行安装：
-#   pip install tree-sitter==0.20.4 tree-sitter-languages>=1.10.0
-# 注意：0.20.x 仅覆盖 Python 3.10-3.12；Python 3.13+ 无预编译 wheel，需编译工具链。
-# tree-sitter==0.20.4
-# tree-sitter-languages>=1.10.0
+# 如需启用多语言 tree-sitter 解析，自行安装（与 requirements-test.txt 同一组区间）：
+#   pip install "tree-sitter>=0.25.2,<0.28" tree-sitter-javascript==0.25.0 \
+#       tree-sitter-typescript==0.23.2 tree-sitter-python==0.25.0 tree-sitter-go==0.25.0
+# 注意：代码使用 0.21+ 的分语言包 API（import tree_sitter_javascript 等）；
+# 旧的 tree-sitter-languages 聚合包与 0.20.4 不适用。0.27.0 在真实 PyPI 存在，
+# 早前"装不上"的结论来自旧镜像，不是 PyPI 事实。
