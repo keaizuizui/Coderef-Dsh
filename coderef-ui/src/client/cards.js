@@ -171,14 +171,21 @@ export function flattenText(content) {
 }
 
 /** 从 owner props 取本次结果；preparing/start 阶段还没有结果文本。 */
-function readResult(props) {
+export function readResult(props) {
   const block = props && props.block
-  const settled = (props && props.phase) === 'result'
+  const phase = props && props.phase
+  // dsh 0.3 的 toolview props 是 { phase, block:{content,isError} }；旧/单测形状
+  // 直接给 { content,isError } 且没有 phase。两种都认：只要拿到了结果载体就算 settled，
+  // 不能因为宿主换了取值位置就把已有结果读成「还没拿到」。
+  const hasResultShape = props !== undefined && props !== null
+    && (props.content !== undefined || block !== undefined)
+  const settled = phase === 'result' || (phase === undefined && hasResultShape)
+  const content = props && props.content !== undefined ? props.content : (block && block.content)
   return {
     settled,
-    text: settled ? flattenText(block && block.content) : '',
-    isError: !!(block && block.isError),
-    error: block && block.error ? block.error : undefined,
+    text: settled ? flattenText(content) : '',
+    isError: props?.isError === true || !!(block && block.isError),
+    error: props?.error ?? (block && block.error),
   }
 }
 

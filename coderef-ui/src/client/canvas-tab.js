@@ -11,7 +11,7 @@
  *   - 没有回放就写「未跑路径」，不写「正常」；
  *   - 文案走 t()，未翻译时回退到内置中文。
  */
-import { h, flattenText } from './cards.js'
+import { h, readResult } from './cards.js'
 
 /** 内置文案（dsh 未加载 coderefUi namespace 时 t() 会返回 key）。 */
 const COPY = {
@@ -68,14 +68,15 @@ export function parseCanvasReport(text) {
  */
 export function CanvasCard(props) {
   const t = makeT(props?.t)
-  const text = flattenText(props?.content)
-  const isError = props?.isError === true
-  const error = props?.error
+  const { text, isError, error, settled } = readResult(props)
   const parsed = isError ? null : parseCanvasReport(text)
 
   let state = 'ok'
   const summaryBits = []
-  if (isError) {
+  if (!settled) {
+    state = 'pending'
+    summaryBits.push(t('canvas.pending'))
+  } else if (isError) {
     state = 'failed'
     summaryBits.push(t('canvas.failed'))
   } else if (text.length === 0) {
@@ -100,12 +101,19 @@ export function CanvasCard(props) {
       h('pre', { className: 'coderef-card__raw' }, text || (isError ? String(error ?? '') : t('canvas.noText')))),
   ]
 
-  if (parsed !== null && parsed.path.length > 0 && typeof props?.openPath === 'function') {
+  // dsh 0.3 的 toolview owner 直接提供 openFile（宿主文件打开器，Web 下会开 blob 页）；
+  // 旧版/独立注入路径仍保留 openPath（走 remote.openWorkspacePath）。优先用宿主给的，
+  // 因为它才是当前宿主真正实现的那条接缝。
+  const open = typeof props?.openFile === 'function'
+    ? props.openFile
+    : (typeof props?.openPath === 'function' ? props.openPath : null)
+
+  if (parsed !== null && parsed.path.length > 0 && open !== null) {
     children.push(h('button', {
       type: 'button',
       className: 'coderef-card__inspect coderef-canvas__open',
       onClick: async (event) => {
-        const result = await props.openPath(parsed.path)
+        const result = await open(parsed.path)
         if (result !== null && typeof result === 'object' && result.ok === false) {
           const target = event?.currentTarget
           if (target) target.textContent = `${t('canvas.openFailed')}${String(result.error ?? '未知原因')}`

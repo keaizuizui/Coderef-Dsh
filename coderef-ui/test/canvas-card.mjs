@@ -129,4 +129,21 @@ await check('8. 打包产物包含画布卡（提交的 lib/client.js 不是旧�
   assert.match(bundle, /coderef-canvas__open/)
 })
 
+await check('9. 真实 dsh 0.3 形状：block.content + 宿主 openFile 优先', async () => {
+  const calls = []
+  const element = CanvasCard({
+    phase: 'result',
+    block: { content: [{ type: 'text', text: TEXT }], isError: false },
+    openFile: path => { calls.push(path) },
+    t: key => key,
+  })
+  assert.equal(element.props['data-state'], 'ok')
+  assert.match(textOf(element), /板 3 块 · 卡 9 张/)
+  const buttons = findAll(element, node => node?.type === 'button')
+  const open = buttons.find(button => textOf(button).includes('打开画布'))
+  assert.ok(open, '必须渲染「打开画布」按钮')
+  await open.props.onClick({ currentTarget: { textContent: '' } })
+  assert.deepEqual(calls, ['/proj/.coderef/canvas/boards.html'])
+})
+
 console.log(`\n${passed} checks passed`)
