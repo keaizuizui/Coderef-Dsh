@@ -26,7 +26,7 @@
     "intent",
     "guard"
   ],
-  "license": "MIT",
+  "license": "LicenseRef-CodeRef-DSH",
   "scripts": {
     "prepack": "node scripts/vendor-kernel.mjs",
     "test": "node test/smoke.mjs && node test/integration.mjs",
