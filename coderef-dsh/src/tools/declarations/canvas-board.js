@@ -1,0 +1,254 @@
+/**
+ * 业务画布（`coderef_canvas_board`）—— 模型侧声明。
+ *
+ * 什么时候该调：用户要「画业务怎么跑」「谁把什么交给谁」「按角色并排看几块板」
+ * 「沿一条路径走一遍看结论」时。它不是架构拓扑图：板 = 角色，卡 = 业务动作，
+ * 箭头 = 交接（不是调用），判断/结论各自带证据与分级。
+ *
+ * 产物纪律（沿用 `arch-canvas.js`）：
+ *   - HTML 落到 `<项目根>/.coderef/canvas/`，只把**路径 + 摘要 + 计数**交给模型；
+ *   - `render` 逐字段白名单取值，绝不 `JSON.stringify` 整个返回体（HTML 会把上下文挤爆）。
+ *
+ * 四道闸：
+ *   buildArgs（参数映射 + 输出路径落盘范围）→ 内核/本地装配 → assert（路径 + 结构 +
+ *   无悬空箭头 + 返回体不含 HTML）→ render（路径 + 人话摘要）。
+ *
+ * 数据来源（真实、可复现）：
+ *   L1 `.coderef/target_arch.json`（人写）→ L2 `.coderef/business_semantics.json` 或
+ *   内核 `coderef_arch_canvas format=data` → L3 内核 `coderef_flow_verify`（给了入口才跑）。
+ */
+import { join, resolve } from 'node:path'
+
+import { generateBoard } from '../../canvas/pipeline.js'
+import { createKernelTool } from '../factory.js'
+import { isCanvasPath, resolveCanvasOutput } from './arch-canvas.js'
+
+const TOOL_NAME = 'coderef_canvas_board'
+const DEFAULT_OUTPUT = 'boards.html'
+const MODES = ['declared', 'heuristic']
+
+/**
+ * @param {object} options
+ * @param {{ call: Function, available?: boolean } | null} options.backend 真内核桥
+ * @param {string | (() => string)} options.projectRoot
+ * @param {number} [options.timeoutMs]
+ * @returns {any} a Cordis tool definition
+ */
+export function createCanvasBoardToolDefinition({ backend, projectRoot, timeoutMs = 300_000 }) {
+  return createKernelTool(canvasBoardToolSpec({ backend, projectRoot, timeoutMs })).definition
+}
+
+/**
+ * @param {object} options
+ * @param {{ call: Function, available?: boolean } | null} options.backend
+ * @param {string | (() => string)} options.projectRoot
+ * @param {number} [options.timeoutMs]
+ * @param {Record<string, any>} [options.deps] 测试注入（exists/readFile/writeFile）
+ * @returns {any} a factory spec
+ */
+export function canvasBoardToolSpec({ backend, projectRoot, timeoutMs = 300_000, deps = {} }) {
+  const rootOf = () => (typeof projectRoot === 'function' ? projectRoot() : projectRoot)
+  const canvasDirOf = root => resolve(root, '.coderef', 'canvas')
+
+  // 本地实现：装配在本仓完成，但事实全部来自真内核（backend 是注入的那条桥）。
+  const localBackend = {
+    available: true,
+    async call(name, args, options) {
+      if (name !== TOOL_NAME) throw new Error(`${TOOL_NAME} 不转发 ${name} 到内核`)
+      // 断言按 args.project_path 的落盘目录检查，所以装配也必须用同一个项目根。
+      return generateBoard({
+        projectRoot: args.project_path ?? rootOf(),
+        backend,
+        args: {
+          entry: args.entry,
+          steps: args.steps,
+          depth: args.depth,
+          flow_id: args.flow_id,
+          title: args.title,
+          output: args.output,
+        },
+        timeoutMs: options?.timeoutMs ?? timeoutMs,
+        deps,
+      })
+    },
+  }
+
+  return {
+    name: TOOL_NAME,
+    description: [
+      '画一张「业务画布」：把项目按角色并排放成几块板，板上是业务动作卡，板间箭头是「交接」而不是调用；',
+      '还能沿一条真实路径走一遍（四态：确证/在链上/管线外/缺失），并展开「主干 ↓ + 旁支 ├── 条件? → 结论（分级）」的分支流。',
+      '业务口径来自人写的 .coderef/target_arch.json；没有它时退化为启发式板并在页面首屏明写「不是业务方确认」。',
+      '数据全部来自真实内核（business_semantics / flow_verify），不调用模型、不编造条件与结论。',
+      '产物是 .coderef/canvas/ 下的自包含 HTML；工具只回路径与计数，HTML 正文不返回。',
+      '要走一遍路径就传 entry + steps（与 coderef_flow_verify 同口径）；不传则卡片一律标「未跑路径」。',
+    ].join(''),
+    parameters: {
+      type: 'object',
+      properties: {
+        path: {
+          type: 'string',
+          description: '要画的项目目录（相对项目根或绝对路径）。省略则用项目根。',
+        },
+        entry: {
+          type: 'string',
+          description: '回放入口符号（可选），建议 相对目录名.符号名，如 replicate_engine.ReplicateEngine.apply；不传则不跑路径。',
+        },
+        steps: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '期望步骤的符号关键词列表（按期望顺序），与 coderef_flow_verify 的 steps 同口径；不传则不跑路径。',
+        },
+        depth: {
+          type: 'integer',
+          description: '调用链搜索深度（可选），默认由内核决定。',
+        },
+        flow_id: {
+          type: 'string',
+          description: '要展开的业务流 id（可选）；缺省取 target_arch 里的第一条 business_flows。',
+        },
+        title: {
+          type: 'string',
+          description: '画布标题（可选）。',
+        },
+        output: {
+          type: 'string',
+          description: '产物文件名，只能是 .coderef/canvas/ 下的纯 .html 文件名（默认 boards.html）。',
+        },
+      },
+      additionalProperties: false,
+    },
+    kernelTool: TOOL_NAME,
+    timeoutMs,
+    ctx: { backend: localBackend, projectRoot },
+    buildArgs: (args, ctx) => {
+      const root = typeof ctx.projectRoot === 'function' ? ctx.projectRoot() : ctx.projectRoot
+      if (typeof root !== 'string' || root.length === 0) {
+        throw new Error('项目根缺失，无法确定画布落盘目录')
+      }
+      const requested = typeof args?.path === 'string' && args.path.length > 0 ? args.path : root
+      const projectPath = resolve(root, requested)
+      // 输出路径在触达任何内核调用之前就拦下（越界写不可逆）。
+      const output = typeof args?.output === 'string' && args.output.length > 0 ? args.output : DEFAULT_OUTPUT
+      resolveCanvasOutput(projectPath, output)
+      const steps = Array.isArray(args?.steps)
+        ? args.steps.filter(item => typeof item === 'string' && item.trim().length > 0)
+        : []
+      if (steps.length > 0 && (typeof args?.entry !== 'string' || args.entry.trim().length === 0)) {
+        throw new Error('传了 steps 就必须给 entry：否则回放不知道从哪条链开始，只能算「未跑路径」')
+      }
+      return {
+        project_path: projectPath,
+        output,
+        ...(typeof args?.entry === 'string' && args.entry.trim().length > 0 ? { entry: args.entry.trim() } : {}),
+        ...(steps.length > 0 ? { steps } : {}),
+        ...(Number.isFinite(args?.depth) ? { depth: args.depth } : {}),
+        ...(typeof args?.flow_id === 'string' && args.flow_id.trim().length > 0 ? { flow_id: args.flow_id.trim() } : {}),
+        ...(typeof args?.title === 'string' && args.title.trim().length > 0 ? { title: args.title.trim() } : {}),
+      }
+    },
+    assert: result => assertCanvasBoard(
+      result,
+      canvasDirOf(typeof result?.project_path === 'string' && result.project_path.length > 0
+        ? result.project_path : rootOf()),
+    ),
+    render: renderCanvasBoard,
+  }
+}
+
+/**
+ * 内容断言：画布真的落盘了、结构自洽、返回体没夹带 HTML。
+ * @param {any} result
+ * @param {string} canvasDir
+ * @returns {{ ok: boolean, reason?: string, summary?: string }}
+ */
+export function assertCanvasBoard(result, canvasDir) {
+  if (result === null || typeof result !== 'object' || Array.isArray(result)) {
+    return { ok: false, reason: '内核返回的不是结构化对象，无法确认画布是否真的生成' }
+  }
+  if (result.status !== 'completed' || result.ok === false) {
+    const message = typeof result.error === 'string' ? result.error
+      : typeof result.message === 'string' ? result.message : '未知错误'
+    return { ok: false, reason: `画布未生成：${message}` }
+  }
+  if (!MODES.includes(result.mode)) {
+    return { ok: false, reason: `返回体 mode=${JSON.stringify(result.mode)} 不在 declared/heuristic 内，无法说明板的来源` }
+  }
+  const htmlPath = result.result_path
+  if (typeof htmlPath !== 'string' || htmlPath.length === 0) {
+    return { ok: false, reason: '返回体缺少 result_path，无法确认 HTML 已落盘' }
+  }
+  if (!isCanvasPath(htmlPath, canvasDir)) {
+    return { ok: false, reason: `产物路径不在 .coderef/canvas/ 内，拒绝交给模型：${htmlPath}` }
+  }
+  if (!Number.isFinite(result.boards) || result.boards <= 0) {
+    return { ok: false, reason: '画布没有任何画板：拒绝把空画布当产物' }
+  }
+  if (!Number.isFinite(result.cards) || result.cards <= 0) {
+    return { ok: false, reason: '画布没有任何卡片：拒绝把空画布当产物' }
+  }
+  if (!Number.isFinite(result.arrows) || result.arrows < 0) {
+    return { ok: false, reason: '返回体缺少板间箭头计数，无法判断是否画了悬空箭头' }
+  }
+  if (!Number.isFinite(result.conflicts) || result.conflicts < 0) {
+    return { ok: false, reason: '返回体缺少冲突计数：冲突必须并列展示，不许静默丢' }
+  }
+  if (typeof result.fingerprint !== 'string' || result.fingerprint.length === 0) {
+    return { ok: false, reason: '返回体缺少内容指纹，无法确认产物与数据一致' }
+  }
+  if (!Array.isArray(result.notes) || result.notes.length === 0) {
+    return { ok: false, reason: '返回体缺少 notes：数据边界（未标注/未跑路径/启发式）必须写出来' }
+  }
+  if (result.replay === null || typeof result.replay !== 'object') {
+    return { ok: false, reason: '返回体缺少 replay 段：不跑路径也要明说，不能留空' }
+  }
+  for (const key of ['html', 'html_body', 'html_str', 'graph_html', 'page', 'body']) {
+    if (key in result) {
+      return { ok: false, reason: `返回体夹带了 HTML 正文（${key}），拒绝进入模型上下文` }
+    }
+  }
+  const summary = typeof result.message === 'string' ? result.message : ''
+  if (summary.length === 0) return { ok: false, reason: '返回体缺少 message 摘要，无法给出人话结论' }
+  return { ok: true, summary }
+}
+
+/**
+ * 渲染：路径 + 人话摘要 + 计数 + 边界说明。绝不输出 HTML。
+ * @param {any} result
+ * @returns {Array<{ type: string, text: string }>}
+ */
+export function renderCanvasBoard(result) {
+  if (result === null || typeof result !== 'object') {
+    return [{ type: 'text', text: '画布未返回结果。' }]
+  }
+  const notes = Array.isArray(result.notes) ? result.notes : []
+  const lines = [
+    `业务画布已生成：${result.result_path ?? '（内核未回产物路径）'}`,
+    `业务口径：${result.mode === 'declared'
+      ? '人写的 .coderef/target_arch.json（板 = 角色，卡 = 业务动作）'
+      : '启发式（没有 target_arch：板来自 business_semantics 的 actor，不是业务方确认）'}`,
+  ]
+  if (typeof result.message === 'string' && result.message.length > 0) lines.push(result.message)
+  lines.push(`板 ${result.boards ?? '?'} 块 · 卡 ${result.cards ?? '?'} 张 · 板间方向 ${result.arrows ?? '?'} 个 · 冲突 ${result.conflicts ?? '?'} 条`)
+  if (typeof result.fingerprint === 'string') lines.push(`内容指纹：${result.fingerprint}`)
+  if (typeof result.data_age === 'string' && result.data_age.length > 0) {
+    lines.push(`语义数据时间：${result.data_age}`)
+  }
+  if (result.replay && result.replay.ran === true) {
+    lines.push(`回放：${result.replay.steps} 步，${result.replay.resolved} 步在标注卡上有落点，${result.replay.open} 步未落点${result.replay.truncated ? '（已按 30 步上限截断）' : ''}`)
+  } else {
+    lines.push('回放：本次没跑路径（卡片一律标「未跑路径」，不是「正常」）')
+  }
+  if (notes.length > 0) {
+    lines.push('数据边界：')
+    for (const note of notes.slice(0, 8)) lines.push(`- ${note}`)
+    if (notes.length > 8) lines.push(`- 还有 ${notes.length - 8} 条说明，见页面页脚`)
+  }
+  lines.push('HTML 正文未载入上下文；请打开上面的文件查看，原件不会随本回复返回。')
+  return [{ type: 'text', text: lines.join('\n') }]
+}
+
+/** 供测试与其它声明复用：画布目录。 */
+export function canvasDirOf(projectRoot) {
+  return join(resolve(projectRoot), '.coderef', 'canvas')
+}

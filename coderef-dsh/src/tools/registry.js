@@ -61,6 +61,7 @@ import { interpretToolSpec } from './declarations/interpret.js'
 import { frontendToolSpec } from './declarations/frontend.js'
 import { owaspToolSpec } from './declarations/owasp.js'
 import { archCanvasToolSpec } from './declarations/arch-canvas.js'
+import { canvasBoardToolSpec } from './declarations/canvas-board.js'
 import { flowCanvasToolSpec } from './declarations/flow-canvas.js'
 import { evalToolSpec } from './declarations/eval.js'
 import { docsToolSpec } from './declarations/docs.js'
@@ -215,6 +216,7 @@ export const KERNEL_TOOL_SPECS = [
   frontendToolSpec,
   owaspToolSpec,
   archCanvasToolSpec,
+  canvasBoardToolSpec,
   flowCanvasToolSpec,
   evalToolSpec,
   docsToolSpec,

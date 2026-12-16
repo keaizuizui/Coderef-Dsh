@@ -73,10 +73,10 @@ function build(spec, answer) {
 
 console.log('\n# 注册表：三个只读入口都在，且只出现一次')
 
-check('KERNEL_TOOL_SPECS 从 55 增至 58，三个新入口各一条', () => {
-  assert.equal(KERNEL_TOOL_SPECS.length, 58)
+check('KERNEL_TOOL_SPECS 从 58 增至 59，业务画布各一条', () => {
+  assert.equal(KERNEL_TOOL_SPECS.length, 59)
   const specs = KERNEL_TOOL_SPECS.map(buildSpec => buildSpec({ backend: { call: async () => ({}) }, projectRoot: '/project' }))
-  for (const name of ['coderef_query', 'coderef_memory', 'coderef_dream']) {
+  for (const name of ['coderef_query', 'coderef_memory', 'coderef_dream', 'coderef_canvas_board']) {
     const named = specs.filter(spec => spec.name === name)
     assert.equal(named.length, 1, `${name} 必须恰好一条声明`)
     assert.equal(named[0].kernelTool, name)
