@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 
 import { createBackend } from '../src/backend/client.js'
 import { createDreamRunner } from '../src/resident/dream.js'
+import { dreamProjectRoot } from './helpers/dream-temp.mjs'
 import { kernelPythonHint, resolveKernelPython } from './helpers/kernel-python.mjs'
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 
@@ -61,7 +62,7 @@ function fakeKernel({ status = DUE_FALSE, run = RUN_OK } = {}) {
 }
 
 function runnerFor(backend, options = {}) {
-  return createDreamRunner({ backend, projectRoot: '/tmp/project', log: quiet, options })
+  return createDreamRunner({ backend, projectRoot: dreamProjectRoot('dream-runner'), log: quiet, options })
 }
 
 console.log('\n# due()')

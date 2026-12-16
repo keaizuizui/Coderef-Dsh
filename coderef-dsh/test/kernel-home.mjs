@@ -6,7 +6,7 @@
  * test/skills-manifest.mjs（会实际执行 prepack 并检查 vendor/）。
  */
 import assert from 'node:assert/strict'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import { createMissingKernelBackend, resolveKernelHome } from '../src/backend/kernel-home.js'
 
@@ -17,16 +17,19 @@ const check = async (label, fn) => {
   console.log(`  ok  ${label}`)
 }
 
-const MODULE_DIR = '/plugin/src'
-const VENDOR = '/plugin/vendor/coderef-ai'
-const PLUGIN = '/plugin/coderef-ai'
-const CHECKOUT = '/coderef-ai'
+const abs = value => resolve(value)
+const MODULE_DIR = abs('/plugin/src')
+const VENDOR = abs('/plugin/vendor/coderef-ai')
+const PLUGIN = abs('/plugin/coderef-ai')
+const CHECKOUT = abs('/coderef-ai')
 
 /** @param {{ dirs?: string[], files?: string[] }} shape */
 function fakeFs({ dirs = [], files = [] } = {}) {
+  const dirSet = new Set(dirs.map(abs))
+  const fileSet = new Set(files.map(abs))
   return {
-    exists: path => dirs.includes(path) || files.includes(path),
-    isDirectory: path => dirs.includes(path),
+    exists: path => fileSet.has(abs(path)) || dirSet.has(abs(path)),
+    isDirectory: path => dirSet.has(abs(path)),
   }
 }
 
@@ -39,7 +42,7 @@ await check('显式 kernelCwd 最高优先（指向真实内核时采用）', ()
   const home = resolveKernelHome({
     explicit: '/custom/kernel', env: { CODEREF_HOME: '/env/kernel' }, moduleDir: MODULE_DIR, ...fs,
   })
-  assert.equal(home.cwd, '/custom/kernel')
+  assert.equal(home.cwd, abs('/custom/kernel'))
   assert.equal(home.source, 'options.kernelCwd')
 })
 
@@ -52,7 +55,7 @@ await check('显式 kernelCwd 指向非内核目录：报错，不静默改用�
   assert.equal(home.cwd, undefined)
   assert.equal(home.source, 'options.kernelCwd')
   assert.match(home.invalid, /不是内核/)
-  assert.deepEqual(home.checked, ['/custom/kernel'])
+  assert.deepEqual(home.checked, [abs('/custom/kernel')])
 })
 
 await check('CODEREF_HOME 指向非内核目录：同样报错，不回退候选', () => {
@@ -69,7 +72,7 @@ await check('CODEREF_HOME 优先于包内/检出候选', () => {
     files: [join('/env/kernel', 'core', 'mcp_server.py'), ...kernelAt(VENDOR)[1], kernelAt(CHECKOUT)[1]],
   })
   const home = resolveKernelHome({ env: { CODEREF_HOME: '/env/kernel' }, moduleDir: MODULE_DIR, ...fs })
-  assert.equal(home.cwd, '/env/kernel')
+  assert.equal(home.cwd, abs('/env/kernel'))
   assert.equal(home.source, 'CODEREF_HOME')
 })
 
@@ -119,7 +122,10 @@ await check('stub 不启动、调用报错并指出 CODEREF_HOME 与已检查目
   assert.deepEqual(await backend.list(), [])
   assert.match(backend.error, /CODEREF_HOME/)
   await assert.rejects(() => backend.call('coderef_version'), /kernel unavailable/)
-  await assert.rejects(() => backend.call('coderef_version'), new RegExp(VENDOR.replace(/[/.]/g, '\\$&')))
+  await assert.rejects(() => backend.call('coderef_version'), error => {
+    assert.ok(String(error?.message ?? error).includes(VENDOR))
+    return true
+  })
 })
 
 await check('stub 优先转述「配置指向非内核」的具体原因', async () => {

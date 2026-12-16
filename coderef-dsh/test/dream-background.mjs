@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { createDreamRunner } from '../src/resident/dream.js'
+import { dreamProjectRoot } from './helpers/dream-temp.mjs'
 
 let passed = 0
 const check = async (label, fn) => {
@@ -73,7 +74,7 @@ function fakeKernel({ status = DUE_FALSE, run = RUN_OK } = {}) {
 function runnerFor(backend, options = {}) {
   // 本文件测的是「定时器会不会敲内核」，不是「静默期判断」——后者在 dream-material.mjs。
   // 静默期设为 0：markActivity 之后下一拍就该问，不必再等 40ms（也会让用例快很多）。
-  return createDreamRunner({ backend, projectRoot: '/proj', log: quiet, options: { quietMs: 0, ...options } })
+  return createDreamRunner({ backend, projectRoot: dreamProjectRoot('dream-background'), log: quiet, options: { quietMs: 0, ...options } })
 }
 
 console.log('\n# 默认关闭')

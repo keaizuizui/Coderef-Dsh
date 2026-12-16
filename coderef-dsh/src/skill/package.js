@@ -63,7 +63,9 @@ export class SkillUsageError extends Error {
 /** @param {string} path */
 export function sha256File(path) {
   try {
-    return createHash('sha256').update(readFileSync(path)).digest('hex')
+    // 技能文件都是文本；按 LF 归一后哈希，Windows 检出（CRLF）与 Linux CI（LF）才一致。
+    const text = readFileSync(path, 'utf8').replace(/\r\n/g, '\n')
+    return createHash('sha256').update(text, 'utf8').digest('hex')
   } catch {
     return ''
   }

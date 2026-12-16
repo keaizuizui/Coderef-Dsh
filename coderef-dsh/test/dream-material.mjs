@@ -14,6 +14,7 @@
 import assert from 'node:assert/strict'
 
 import { createDreamRunner } from '../src/resident/dream.js'
+import { dreamProjectRoot } from './helpers/dream-temp.mjs'
 
 const quiet = { debug() {}, info() {}, warn() {} }
 
@@ -39,7 +40,7 @@ function makeRunner(overrides = {}, clock = fakeClock()) {
         return { status: 'ok', notes: { added: [], verified: [], rejected: [] } }
       },
     },
-    projectRoot: () => '/proj',
+    projectRoot: dreamProjectRoot('dream-material'),
     log: quiet,
     options: {
       background: true,

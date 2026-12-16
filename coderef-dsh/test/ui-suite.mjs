@@ -26,11 +26,11 @@ if (!existsSync(UI_TEST_DIR) || !existsSync(join(UI_ROOT, 'node_modules'))) {
 const files = readdirSync(UI_TEST_DIR).filter(name => name.endsWith('.mjs')).sort()
 const timeoutMs = Number(process.env.TEST_TIMEOUT_MS ?? 330_000)
 
-/** 解析单个用例的通过数：自研计数器优先，node:test 的 TAP 汇总兜底。 */
+/** 解析单个用例的通过数：自研计数器优先，node:test 的 TAP / spec 汇总兜底。 */
 function passCount(output) {
   const custom = [...output.matchAll(/(\d+)\s*checks passed/g)].map(m => Number(m[1]))
   if (custom.length > 0) return custom[custom.length - 1]
-  const tap = [...output.matchAll(/^# pass (\d+)$/gm)].map(m => Number(m[1]))
+  const tap = [...output.matchAll(/^(?:#|ℹ)\s+pass\s+(\d+)\s*$/gm)].map(m => Number(m[1]))
   if (tap.length > 0) return tap[tap.length - 1]
   return null
 }

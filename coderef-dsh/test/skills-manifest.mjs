@@ -15,6 +15,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
@@ -35,7 +36,7 @@ const check = (label, fn) => {
 const manifestPath = join(SKILL_PACKAGE_DIR, MANIFEST_NAME)
 const manifest = readManifest()
 const skillPath = join(SKILL_PACKAGE_DIR, 'coderef', 'SKILL.md')
-const skill = readFileSync(skillPath, 'utf8')
+const skill = readFileSync(skillPath, 'utf8').replace(/\r\n/g, '\n')
 const pkg = JSON.parse(readFileSync(join(SKILL_PACKAGE_DIR, '..', 'package.json'), 'utf8'))
 
 /** 递归找「像时间」的键：清单里出现任何一个都算破坏可复现性。 */
@@ -89,10 +90,13 @@ check('清单字节稳定：序列化回去与文件完全一致（无 BOM、无
 })
 
 check('npm pack 真的把安装器、技能包与内嵌判定层打进发布物（不是只写进 package.json）', () => {
-  const result = spawnSync('npm', ['pack', '--dry-run', '--json'], {
-    cwd: join(SKILL_PACKAGE_DIR, '..'),
+  const result = spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', [
+    'pack', '--dry-run', '--json', join(SKILL_PACKAGE_DIR, '..'),
+  ], {
+    cwd: tmpdir(),
     encoding: 'utf8',
     env: process.env,
+    shell: process.platform === 'win32',
   })
   assert.equal(result.status, 0, `npm pack 失败：${result.stderr ?? ''}`)
   const [pkg] = JSON.parse(result.stdout)
