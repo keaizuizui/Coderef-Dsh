@@ -256,7 +256,9 @@ class CallsConsistencyTest(_Base):
             import tree_sitter_javascript  # noqa: F401
             import tree_sitter_typescript  # noqa: F401
         except Exception as exc:  # noqa: BLE001 —— 可选语法包缺失时如实跳过
-            self.skipTest(f"需要 tree-sitter JS/TS 语法包（requirements-test.txt）：{exc}")
+            self.skipTest(
+                "需要 tree-sitter JS/TS 语法包（CI 由 requirements-test.txt 统一安装；"
+                f"本地请 pip install -r coderef-ai/requirements-test.txt）：{exc}")
 
         p = self.project("js_calls")
         self.write(p, "src/util.js", "export function helper() { return 1 }\n")
@@ -287,6 +289,21 @@ class CallsConsistencyTest(_Base):
                 int(audit_stats.get(key) or 0), int(mem_stats.get(key) or 0),
                 f"{key} 在 JS/TS 两条建图路径不一致: "
                 f"audit={audit_stats.get(key)}, mem={mem_stats.get(key)}")
+
+
+class JsRegressionPreconditionTest(unittest.TestCase):
+    """P1-02 回归不能靠"缺包就 skip"被悄悄绕过。
+
+    测试环境（CI）由 requirements-test.txt 统一安装 tree-sitter；这里把这条
+    前提变成断言，避免有人删掉依赖后回归静默失效。
+    """
+
+    def test_requirements_test_declares_js_parser(self):
+        path = os.path.join(PROJECT_ROOT, "requirements-test.txt")
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+        for pkg in ("tree-sitter", "tree-sitter-javascript", "tree-sitter-typescript"):
+            self.assertIn(pkg, text, f"requirements-test.txt 必须声明 {pkg}")
 
 
 class V5221RemainderTest(unittest.TestCase):

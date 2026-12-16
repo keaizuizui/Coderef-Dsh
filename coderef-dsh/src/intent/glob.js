@@ -78,6 +78,12 @@ export function relativeTo(absolutePath, root) {
  * guard's semantics aligned with the filesystem it runs on; `globToRegExp` stays
  * exact so module-spec matching (npm package names) is unaffected.
  *
+ * POSIX note: on a case-sensitive filesystem `Intent/` really is a *different*
+ * path from `intent/`, so folding denies a path that could not have touched the
+ * protected asset. That false denial is intentional and cheaper than the
+ * alternative on NTFS/APFS: a false allow loses the invariant, a false denial
+ * costs one retry with the exact spelling.
+ *
  * @param {string} path
  * @param {readonly string[]} patterns
  * @returns {string | undefined}

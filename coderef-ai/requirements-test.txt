@@ -8,9 +8,13 @@ pytest-cov>=5.0
 
 # 图谱对 JS/TS 符号的确定性核验依赖：不装时图谱只有文件节点，
 # coderef_verify_findings 会把「符号存在」诚实降级为 partially_confirmed，
-# declarations-p0 的真内核段因此失败。版本为 PyPI 上实际存在且与
-# core/ast_parser_ts.py / core/ts_compat.py 的 0.21+ 分语言包 API 一致的一组。
-tree-sitter==0.25.2
+# declarations-p0 的真内核段因此失败。
+#
+# 版本说明（更正）：tree-sitter 0.27.0 在真实 PyPI 是存在的；早前"0.27.0 装不上"
+# 的结论来自审计沙箱的旧镜像（最高只同步到 0.25.2），不是 PyPI 的事实。
+# 这里用区间而不是钉死单个版本：0.25.2 是可验证的下限，0.27.x 允许安装，
+# 0.28+ 先挡住（未验证过 API），避免上游主版本变化悄悄击穿解析层。
+tree-sitter>=0.25.2,<0.28
 tree-sitter-javascript==0.25.0
 tree-sitter-python==0.25.0
 tree-sitter-typescript==0.23.2

@@ -107,6 +107,15 @@ check('npm pack 真的把安装器、技能包与内嵌判定层打进发布物�
   ]) {
     assert.ok(packed.has(required), `发布物里没有 ${required}（package.json 的 files 需要包含它）`)
   }
+  // vendor 只放运行所需：测试依赖/测试目录/缓存不得被打进发布物。
+  const leaked = [...packed].filter(path => path.startsWith('vendor/') && (
+    path.includes('/tests/') || path.includes('/__pycache__/')
+    || path.endsWith('requirements-test.txt') || path.endsWith('requirements-dev.txt')
+    || path.endsWith('.pyc')))
+  assert.deepEqual(leaked, [], `vendor 里混进了非运行时文件: ${leaked.join(', ')}`)
+  // 体积预算：判定层约 4MB；超过 8MB 说明把缓存/测试/构建产物带进来了。
+  assert.ok(pkg.unpackedSize < 8 * 1024 * 1024,
+    `发布物 ${(pkg.unpackedSize / 1024 / 1024).toFixed(1)}MB 超过 8MB 预算`)
 })
 
 console.log('\n# 清单校验：坏清单必须报错，不能被当成「全是 drift」')

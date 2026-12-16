@@ -28,10 +28,10 @@ if (!existsSync(join(source, 'core', 'mcp_server.py'))) {
   process.exit(1)
 }
 
-/** 运行内核所需的文件；测试/缓存/虚拟环境不进发布物。 */
+/** 运行内核所需的文件；测试/缓存/虚拟环境/测试依赖不进发布物。 */
 const KEEP = [
   'core', 'config', '__init__.py', 'LICENSE',
-  'pyproject.toml', 'requirements.txt', 'requirements-test.txt', 'requirements-dev.txt',
+  'pyproject.toml', 'requirements.txt',
 ]
 const EXCLUDE = /(^|[\\/])(\.venv|venv|__pycache__|\.pytest_cache|tests?|data|cache|node_modules|\.git|\.coderef)([\\/]|$)|\.py[co]$/
 

@@ -34,13 +34,33 @@ const kernelAt = dir => [dir, join(dir, 'core', 'mcp_server.py')]
 
 console.log('\n# 优先级')
 
-await check('显式 kernelCwd 最高优先，原样采用', () => {
-  const fs = fakeFs()
+await check('显式 kernelCwd 最高优先（指向真实内核时采用）', () => {
+  const fs = fakeFs({ dirs: ['/custom/kernel'], files: [kernelAt('/custom/kernel')[1]] })
   const home = resolveKernelHome({
     explicit: '/custom/kernel', env: { CODEREF_HOME: '/env/kernel' }, moduleDir: MODULE_DIR, ...fs,
   })
   assert.equal(home.cwd, '/custom/kernel')
   assert.equal(home.source, 'options.kernelCwd')
+})
+
+await check('显式 kernelCwd 指向非内核目录：报错，不静默改用其他候选', () => {
+  const fs = fakeFs({
+    dirs: ['/custom/kernel', VENDOR],
+    files: [kernelAt(VENDOR)[1]],
+  })
+  const home = resolveKernelHome({ explicit: '/custom/kernel', moduleDir: MODULE_DIR, ...fs })
+  assert.equal(home.cwd, undefined)
+  assert.equal(home.source, 'options.kernelCwd')
+  assert.match(home.invalid, /不是内核/)
+  assert.deepEqual(home.checked, ['/custom/kernel'])
+})
+
+await check('CODEREF_HOME 指向非内核目录：同样报错，不回退候选', () => {
+  const fs = fakeFs({ dirs: ['/env/kernel', CHECKOUT], files: [kernelAt(CHECKOUT)[1]] })
+  const home = resolveKernelHome({ env: { CODEREF_HOME: '/env/kernel' }, moduleDir: MODULE_DIR, ...fs })
+  assert.equal(home.cwd, undefined)
+  assert.equal(home.source, 'CODEREF_HOME')
+  assert.match(home.invalid, /CODEREF_HOME/)
 })
 
 await check('CODEREF_HOME 优先于包内/检出候选', () => {
@@ -100,6 +120,16 @@ await check('stub 不启动、调用报错并指出 CODEREF_HOME 与已检查目
   assert.match(backend.error, /CODEREF_HOME/)
   await assert.rejects(() => backend.call('coderef_version'), /kernel unavailable/)
   await assert.rejects(() => backend.call('coderef_version'), new RegExp(VENDOR.replace(/[/.]/g, '\\$&')))
+})
+
+await check('stub 优先转述「配置指向非内核」的具体原因', async () => {
+  const backend = createMissingKernelBackend({
+    checked: ['/bad/kernel'],
+    invalid: 'CODEREF_HOME 指向的目录不是内核（缺 core/mcp_server.py）：/bad/kernel',
+  })
+  assert.match(backend.error, /CODEREF_HOME 指向的目录不是内核/)
+  assert.match(backend.error, /缺 core\/mcp_server.py/)
+  await assert.rejects(() => backend.call('coderef_version'), /不是内核/)
 })
 
 console.log(`\n${passed} checks passed\n`)

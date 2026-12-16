@@ -27,7 +27,7 @@ import { join, resolve } from 'node:path'
  * @param {string} options.moduleDir directory of the running module (`src/`)
  * @param {(path: string) => boolean} [options.exists]
  * @param {(path: string) => boolean} [options.isDirectory]
- * @returns {{ cwd: string | undefined, source: string, checked: string[] }}
+ * @returns {{ cwd: string | undefined, source: string, checked: string[], invalid?: string }}
  */
 export function resolveKernelHome({
   explicit,
@@ -45,13 +45,28 @@ export function resolveKernelHome({
   })
   const hasKernel = dir => isDir(dir) && exists(join(dir, 'core', 'mcp_server.py'))
   const accept = (dir, source) => ({ cwd: resolve(dir), source, checked: [] })
+  /**
+   * 显式配置要校验，但不能静默覆盖：指向非内核目录时返回 undefined + 原因，
+   * 让启动期报错直接说"你配的路径不含 core/mcp_server.py"，而不是 spawn 一个
+   * 必然 import 失败的进程，也不是悄悄换用别的目录。
+   */
+  const configured = (value, source) => {
+    const dir = resolve(value.trim())
+    if (hasKernel(dir)) return accept(dir, source)
+    return {
+      cwd: undefined,
+      source,
+      checked: [dir],
+      invalid: `${source} 指向的目录不是内核（缺 core/mcp_server.py）：${dir}`,
+    }
+  }
 
   if (typeof explicit === 'string' && explicit.trim().length > 0) {
-    return accept(explicit.trim(), 'options.kernelCwd')
+    return configured(explicit, 'options.kernelCwd')
   }
   const fromEnv = env.CODEREF_HOME
   if (typeof fromEnv === 'string' && fromEnv.trim().length > 0) {
-    return accept(fromEnv.trim(), 'CODEREF_HOME')
+    return configured(fromEnv, 'CODEREF_HOME')
   }
 
   const checked = []
@@ -74,13 +89,15 @@ export function resolveKernelHome({
  * capability probe reports one honest, actionable error instead of spawning a
  * kernel in the wrong directory.
  *
- * @param {{ checked: string[] }} home
+ * @param {{ checked: string[], invalid?: string }} home
  */
 export function createMissingKernelBackend(home) {
   const checked = home.checked.length > 0 ? home.checked.join('、') : '无候选目录'
-  const reason = '未找到内嵌判定层 coderef-ai（需要含 core/mcp_server.py 的目录）：'
-    + '请设置 CODEREF_HOME，或安装包含 vendor/coderef-ai 的发行包；'
-    + `已检查：${checked}`
+  const reason = home.invalid
+    ? `${home.invalid}。请修正 CODEREF_HOME / kernelCwd，或安装包含 vendor/coderef-ai 的发行包`
+    : '未找到内嵌判定层 coderef-ai（需要含 core/mcp_server.py 的目录）：'
+      + '请设置 CODEREF_HOME，或安装包含 vendor/coderef-ai 的发行包；'
+      + `已检查：${checked}`
   return {
     available: false,
     error: reason,
