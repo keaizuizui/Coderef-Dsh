@@ -76,9 +76,9 @@ const harness = {
 
 const guards = []
 await apply(mkCtx(guards), harness)
-await check('模板 opt-in 才生效：加载后注册 8 道 guard（5 路径 + auditor + 写权 + sub）', () => {
+await check('模板 opt-in 才生效：加载后注册 9 道 guard（5 路径 + auditor + 写权 + sub + 链尾参数判据）', () => {
   // confirm=auto（默认）不挂治理人闸，比原来少一道
-  assert.equal(guards.length, 8)
+  assert.equal(guards.length, 9)
 })
 
 const unconfigured = []
@@ -88,9 +88,9 @@ await apply(mkCtx(unconfigured), {
   kernel: false,
   dream: false,
 })
-await check('不加载模板时仍只有 6 道 guard（含治理确认人闸），默认配置没有变安全', () => {
-  // 只有五道路径 guard：默认配置下既无角色守卫，也不再挂人闸
-  assert.equal(unconfigured.length, 5)
+await check('不加载模板时仍只有 6 道 guard（五道路径 + 链尾参数判据），默认配置没有变安全', () => {
+  // 五道路径 guard + 链尾参数判据：默认配置下既无角色守卫，也不挂人闸
+  assert.equal(unconfigured.length, 6)
 })
 
 const verdicts = exec => guards.map(g => g(exec)).filter(v => typeof v === 'string' && v.length > 0)

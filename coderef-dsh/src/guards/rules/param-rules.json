@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "note": "参数形态类判据。判据即数据：加一条只改这份 JSON，不改 JS。change.js 里那 6 条需要改前/改后对比的判断继续留在代码里（它们不是参数形态）。",
+  "rules": [
+    {
+      "id": "PARAM-EXEC-01",
+      "title": "空的 shell 命令",
+      "when": "tool:pre",
+      "appliesTo": { "tool": ["bash", "pwsh"] },
+      "condition": {
+        "any": [
+          { "type": "missingAll", "in": ["arguments.command", "arguments.cmd", "arguments.script"] },
+          { "type": "emptyString", "in": ["arguments.command", "arguments.cmd", "arguments.script"] }
+        ]
+      },
+      "action": "block",
+      "severity": "B",
+      "scope": "contract",
+      "message": "这次 shell 调用没有任何命令内容，执行它不会产生结果，也无法判断意图",
+      "fix": "补上要执行的命令；想确认状态就用明确的只读命令",
+      "testedOn": ["test/guard-rules-data.mjs"]
+    },
+    {
+      "id": "PARAM-WRITE-01",
+      "title": "写文件调用缺少目标路径",
+      "when": "tool:pre",
+      "appliesTo": { "tool": ["write", "edit", "str_replace_editor"] },
+      "condition": {
+        "any": [
+          { "type": "missingAll", "in": ["arguments.file_path", "arguments.path"] },
+          { "type": "emptyString", "in": ["arguments.file_path", "arguments.path"] }
+        ]
+      },
+      "action": "block",
+      "severity": "B",
+      "scope": "contract",
+      "message": "写文件调用没有给出目标路径（file_path / path 都缺），落点未知",
+      "fix": "补上 file_path（相对项目根的路径）",
+      "testedOn": ["test/guard-rules-data.mjs"]
+    },
+    {
+      "id": "PARAM-PATCH-01",
+      "title": "空的补丁体",
+      "when": "tool:pre",
+      "appliesTo": { "tool": ["apply_patch"] },
+      "condition": {
+        "any": [
+          { "type": "missingAll", "in": ["arguments.input"] },
+          { "type": "emptyString", "in": ["arguments.input"] }
+        ]
+      },
+      "action": "block",
+      "severity": "B",
+      "scope": "contract",
+      "message": "apply_patch 没有补丁内容，调用它不会改动任何文件",
+      "fix": "给出完整的 *** Begin Patch 补丁体",
+      "testedOn": ["test/guard-rules-data.mjs"]
+    },
+    {
+      "id": "CROSS-ARG-01",
+      "title": "同一调用原样重复",
+      "when": "tool:pre",
+      "appliesTo": { "tool": "*" },
+      "condition": { "type": "argRepeat", "min": 3, "windowMs": 600000 },
+      "action": "warn",
+      "severity": "C",
+      "scope": "contract",
+      "message": "同一工具、同一参数在 10 分钟内已重复 3 次；宿主没有向插件提供工具结果事件，因此这里只提醒，不判断成功或失败",
+      "fix": "若是轮询，请说明在等什么；若上一步没生效，先看当次返回再决定重试",
+      "testedOn": ["test/guard-rules-data.mjs"]
+    },
+    {
+      "id": "CROSS-RETRY-01",
+      "title": "失败后原样重发",
+      "when": "tool:pre",
+      "appliesTo": { "tool": "*" },
+      "condition": { "type": "failRepeat", "min": 1 },
+      "action": "warn",
+      "severity": "C",
+      "scope": "contract",
+      "message": "上一次同参数调用被标记为失败，这一次是原样重发；重发同样的调用通常得到同样的失败",
+      "fix": "先改参数或先读清失败原因，再重试",
+      "testedOn": ["test/guard-rules-data.mjs"]
+    }
+  ]
+}

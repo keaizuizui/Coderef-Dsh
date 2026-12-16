@@ -67,7 +67,7 @@ console.log('\n# all five guards share the fail-open wrapper')
 check('apply registers five guards', () => {
   // +1：链尾多了一道治理确认人闸
   // confirm=auto（默认）不挂治理人闸：五道路径/业务 guard。
-  assert.equal(ctx.guards.length, 5)
+  assert.equal(ctx.guards.length, 6)
 })
 check('all five guards are the same guarded() wrapper (fail-open is structural)', () => {
   for (const [index, guard] of ctx.guards.entries()) {

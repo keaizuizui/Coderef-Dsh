@@ -206,12 +206,13 @@ const on = await boot(true)
 check('默认（confirm=auto）不挂治理人闸', () => {
   // 这条曾经断言 6（五道路径 + 一道人闸）。加了 confirm 策略之后，
   // 默认 auto = 「不用你点头」，人闸**不该**注册——否则它拦的是没人要拦的东西。
-  assert.equal(off.length, 5, 'confirm=auto：只有五道路径 guard')
-  assert.equal(missing.length, 5, '未显式开启角色守卫时同样只有五道')
+  // 现在再多一道链尾参数判据（判据即数据，src/guards/rules/），所以是 5 + 1。
+  assert.equal(off.length, 6, 'confirm=auto：五道路径 guard + 链尾参数判据')
+  assert.equal(missing.length, 6, '未显式开启角色守卫时同样只有五道路径 + 参数判据')
 })
 
 check('显式开启角色守卫只多两道', () => {
-  assert.equal(on.length, 7, '五道路径 + 两道角色 guard（auto 下无人闸）')
+  assert.equal(on.length, 8, '五道路径 + 两道角色 guard + 链尾参数判据（auto 下无人闸）')
   // 按行为找 role guard，不按索引：人闸的有无会让索引整体前移一位，
   // 用固定下标会让这条断言在策略变化时莫名其妙地失败。
   const reasons = on

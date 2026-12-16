@@ -12,6 +12,10 @@
  * 特别注意：内部闸门通过率从原始计数重算，绝不消费内核预计算的命中率字段
  * （内核在无检查时会把它写成 0，是「0 拦截=健康」误读的源头）。
  */
+import { join } from 'node:path'
+
+import { createDenialLog } from '../observation/denial-log.js'
+import { createRuleLedger } from '../observation/rule-ledger.js'
 import { createMetricsCollector } from './collector.js'
 
 /** 本名指标名（中文，用户可见）。 */
@@ -306,8 +310,7 @@ function renderMetric(metric) {
  */
 export function renderReport(raw, action) {
   const kind = String(action ?? 'indicators')
-  if (kind === 'raw') {
-    return JSON.stringify({
+  if (kind === 'raw') {    return JSON.stringify({
       window: raw?.window ?? '7d',
       sources: raw?.sources ?? [],
       counts: {
@@ -326,6 +329,26 @@ export function renderReport(raw, action) {
 }
 
 /**
+ * 单条判据的账与生命周期结论（只读）。
+ *
+ * 数据源两处：`dsh-guard.jsonl`（拦下的命中）与 `.coderef/dsh/rule-events.jsonl`
+ * （提醒 / 判不了）。误报判定只来自人跑的 `scripts/rule-verdict.mjs`——模型没有
+ * 任何写入口，账本只出「该降 / 该撤 / 该留 / 再观察」。
+ *
+ * @param {{ root: string | (() => string) }} options
+ * @returns {string}
+ */
+export function renderRuleLedgerReport({ root }) {
+  const resolved = typeof root === 'function' ? root() : root
+  const denialLog = createDenialLog({ dir: join(String(resolved), '.coderef', 'audit_log') })
+  const ledger = createRuleLedger({
+    dir: join(String(resolved), '.coderef', 'dsh'),
+    readDenials: () => denialLog.read(),
+  })
+  return ledger.report()
+}
+
+/**
  * 只读工具定义：默认开启，零分母一律输出「不可算」。
  * @param {object} options
  * @param {string | (() => string)} options.root 项目根目录
@@ -335,16 +358,17 @@ export function createMetricsToolDefinition({ root, days } = {}) {
   return {
     name: 'coderef_metrics_report',
     description: [
-      '只读度量报告，不新增埋点：indicators=四个本名指标；approx=四个已改名的近似口径；raw=原始计数与数据源。',
+      '只读度量报告，不新增埋点：indicators=四个本名指标；approx=四个已改名的近似口径；raw=原始计数与数据源；rules=单条判据的命中/误报/生命周期结论。',
       '只从已落盘的 guard 判定、阶段 attempt、意图绑定、内核审计日志与 git 历史采集。',
       '任何分母为 0 的指标一律输出「不可算」，绝不写 0% 或健康结论；近似口径带 isApproximation，不冒充本名指标。',
+      'rules 只出「该降 / 该撤 / 该留 / 再观察」，不改判据；误报登记是人的动作（scripts/rule-verdict.mjs），模型没有写入口。',
     ].join(''),
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          description: 'indicators=本名指标；approx=近似口径；raw=原始计数。默认 indicators。',
+          description: 'indicators=本名指标；approx=近似口径；raw=原始计数；rules=规则账本。默认 indicators。',
         },
       },
       required: ['action'],
@@ -360,10 +384,12 @@ export function createMetricsToolDefinition({ root, days } = {}) {
       render: (_args, value) => [{ type: 'text', text: String(value?.report ?? '') }],
     },
     async execute(args) {
+      const action = String(args?.action ?? 'indicators')
+      if (action === 'rules') return { report: renderRuleLedgerReport({ root }) }
       const resolved = typeof root === 'function' ? root() : root
       const collector = createMetricsCollector({ root: resolved, days })
       const raw = collector.collectRaw()
-      return { report: renderReport(raw, String(args?.action ?? 'indicators')) }
+      return { report: renderReport(raw, action) }
     },
   }
 }

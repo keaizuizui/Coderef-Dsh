@@ -34,12 +34,14 @@ import {
   createShellGuard,
 } from './guards/index.js'
 import { createGovConfirmGuard } from './guards/gov-confirm.js'
+import { createCallHistory, createParamRuleGuard, loadRulePack } from './guards/evaluate.js'
 import { buildRetrofitSignTool } from './tools/declarations/retrofit-sign.js'
 import { buildGovConfirmTool } from './tools/declarations/gov-confirm-tool.js'
 import { buildAssetChainTool } from './tools/declarations/asset-chain-tool.js'
 import { touchedPaths } from './guards/patch.js'
 import { loadIntents } from './intent/load.js'
 import { createDenialLog } from './observation/denial-log.js'
+import { createRuleLedger } from './observation/rule-ledger.js'
 import { createToolObserver } from './observation/observe.js'
 import { createMetricsToolDefinition } from './metrics/indicators.js'
 import { createSnapshotToolDefinition } from './metrics/snapshot.js'
@@ -1108,6 +1110,35 @@ export async function apply(ctx, config = {}) {
     })))
   } else if (askHuman === false) {
     log.info?.('coderef-dsh: 治理人闸未启用（confirm=auto，AI 自己推进）')
+  }
+
+  // 参数形态判据（判据即数据）。挂在链尾：既有测试用 `guards[N]` 取具体那一道闸，
+  // 插在中途会把索引错位；链尾只影响「同时命中时先报哪一条」。
+  //
+  // 判据包是随包发布的 JSON（src/guards/rules/），坏判据在装载期被拒装并说明原因，
+  // 一条坏判据不会让整包失效，也不会让插件启动失败。
+  // 账本只读 + 追加；误报登记只由人跑 scripts/rule-verdict.mjs。
+  let paramRules = { version: 0, rules: [], rejected: [] }
+  if (options.paramRules !== false) {
+    paramRules = loadRulePack()
+    for (const rejected of paramRules.rejected) {
+      log.warn?.(`coderef-dsh: 判据拒装 ${rejected.id || '(无 id)'} —— ${rejected.reason}`)
+    }
+    if (typeof paramRules.error === 'string') log.warn?.(`coderef-dsh: ${paramRules.error}`)
+    const ruleHistory = createCallHistory()
+    const ruleLedger = createRuleLedger({
+      dir: join(projectRoot, '.coderef', 'dsh'),
+      log,
+      readDenials: () => denialLog.read(),
+    })
+    ctx.tools.guard(guarded(createParamRuleGuard({
+      pack: paramRules,
+      trace,
+      ledger: ruleLedger,
+      history: ruleHistory,
+      projectRoot: () => projectRoot,
+    })))
+    log.info?.(`coderef-dsh: 参数判据 ${paramRules.rules.length} 条（拒装 ${paramRules.rejected.length}）`)
   }
 
   const stageMachine = createPersistentStageMachine({

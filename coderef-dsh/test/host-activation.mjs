@@ -94,7 +94,7 @@ await check('没有 version 服务时 apply() 不抛，插件成功激活', asyn
     governance: false,
     resident: false,
   }))
-  assert.equal(bag.guards.length, 5, '五道 guard 必须全部注册')
+  assert.equal(bag.guards.length, 6, '五道路径/角色 guard + 链尾参数判据必须全部注册')
   assert.equal(bag.registered.length, 63, `应有 63 条工具，实际 ${bag.registered.length}`)
   assert.ok(bag.registered.some(t => t.name === 'coderef_audit'), 'coderef_audit 必须恢复')
   assert.ok(bag.listeners.some(l => l.event === 'agent/pre-step'), 'pre-step 必须挂上')

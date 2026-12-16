@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "coderef-dsh 参数形态判据包",
+  "description": "判据即数据。这条 schema 是形状的唯一权威；evaluate.js 的 validateRule 与它一一对应（不引第三方校验库）。",
+  "type": "object",
+  "required": ["version", "rules"],
+  "additionalProperties": true,
+  "properties": {
+    "version": { "type": "integer", "minimum": 1 },
+    "note": { "type": "string" },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "when", "appliesTo", "condition", "action", "severity", "scope", "message", "fix"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Z][A-Z0-9-]{2,48}$" },
+          "title": { "type": "string", "minLength": 2 },
+          "when": { "enum": ["tool:pre"] },
+          "appliesTo": {
+            "type": "object",
+            "required": ["tool"],
+            "additionalProperties": false,
+            "properties": {
+              "tool": {
+                "oneOf": [
+                  { "type": "string", "minLength": 1 },
+                  { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+                ]
+              }
+            }
+          },
+          "condition": { "$ref": "#/$defs/condition" },
+          "action": { "enum": ["block", "warn"] },
+          "severity": { "enum": ["A", "B", "C"] },
+          "scope": { "enum": ["contract", "policy"] },
+          "message": { "type": "string", "minLength": 4 },
+          "fix": { "type": "string", "minLength": 2 },
+          "testedOn": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "condition": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["any"],
+          "additionalProperties": false,
+          "properties": { "any": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/condition" } } }
+        },
+        {
+          "type": "object",
+          "required": ["all"],
+          "additionalProperties": false,
+          "properties": { "all": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/condition" } } }
+        },
+        {
+          "type": "object",
+          "required": ["not"],
+          "additionalProperties": false,
+          "properties": { "not": { "$ref": "#/$defs/condition" } }
+        },
+        {
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "enum": [
+                "missingAll",
+                "emptyString",
+                "regexHit",
+                "regexMiss",
+                "pathOutside",
+                "argRepeat",
+                "failRepeat",
+                "callCountSince"
+              ]
+            },
+            "in": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+            "pattern": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "flags": { "type": "string", "pattern": "^[imsu]*$" },
+            "min": { "type": "integer", "minimum": 1 },
+            "windowMs": { "type": "integer", "minimum": 1 }
+          }
+        }
+      ]
+    }
+  }
+}

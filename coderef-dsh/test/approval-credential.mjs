@@ -102,7 +102,7 @@ await apply({
 for (const cleanup of cleanups) cleanup()
 
 await check('2. 审计者批准被拒：复用已有角色守卫，理由点名批准权', async () => {
-  assert.equal(guards.length, 8, '路径/角色守卫 + 治理确认人闸')
+  assert.equal(guards.length, 9, '路径/角色守卫 + 治理确认人闸')
   const verdict = guards[5](execFor(AUDIT_SESSION))
   assert.equal(typeof verdict, 'string')
   assert.match(String(verdict), /批准权/)
