@@ -161,12 +161,50 @@ check('refusal points at the proposals channel', () => {
   assert.match(reason, /intent\/\.proposals\//)
 })
 
+console.log('\n# path guards are case-insensitive (Windows/macOS semantics)')
+// NTFS 与默认 APFS 都不区分大小写：`Intent/` 与 `intent/` 是同一个目录。
+// 这些用例锁住"换个大小写就能改写人维护的意图资产"这条绕过。
+check('blocks a case-variant asset path', () => {
+  for (const p of ['Intent/L0-0005.json', 'INTENT/L0-0005.json', 'InTeNt/L0-0005.json']) {
+    assert.match(assetGuard({ name: 'write', arguments: { file_path: join(root, p) } }) ?? '', /只由人维护/, p)
+  }
+})
+check('blocks a case-variant asset path arriving through apply_patch', () => {
+  const reason = assetGuard({
+    name: 'apply_patch',
+    arguments: { input: '*** Begin Patch\n*** Update File: Intent/L0-0005.json\n+x\n*** End Patch' },
+  })
+  assert.ok(reason)
+  assert.match(reason, /只由人维护/)
+})
+check('still allows the proposals channel regardless of case', () => {
+  assert.equal(assetGuard({ name: 'write', arguments: { file_path: join(root, 'Intent/.proposals/L1-0006.json') } }), undefined)
+})
+check('a case-insensitive match does not spread to unrelated paths', () => {
+  for (const p of ['src/intent/L0-0001.json', 'docs/Intent.md', 'src/ok.js']) {
+    assert.equal(assetGuard({ name: 'write', arguments: { file_path: join(root, p) } }), undefined, p)
+  }
+})
+check('blocks a case-variant forbidden path through write', () => {
+  for (const p of ['MCP/server.js', 'mcp/SERVER.js']) {
+    assert.ok(guard({ name: 'write', arguments: { file_path: join(root, p) } }), p)
+  }
+})
+check('keeps an ordinary path allowed', () => {
+  assert.equal(guard({ name: 'write', arguments: { file_path: join(root, 'src/Mcp-notes.js') } }), undefined)
+})
+
 console.log('\n# shell guard')
 const shell = createShellGuard({ intentSet: () => set })
 check('denies a redirect into a forbidden path', () => {
   const reason = shell({ name: 'bash', arguments: { command: "echo 'x' > mcp/server.js" } })
   assert.ok(reason)
   assert.match(reason, /L0-0001/)
+})
+check('denies a case-variant redirect into a forbidden path', () => {
+  for (const command of ['printf x > MCP/server.js', "echo x > 'Mcp/server.js'", 'New-Item -Path MCP/a.js']) {
+    assert.ok(shell({ name: 'bash', arguments: { command } }), command)
+  }
 })
 check('denies pwsh Out-File into a forbidden path', () => {
   assert.ok(shell({ name: 'pwsh', arguments: { command: 'New-Item -Path mcp/server.js -Value x' } }))
