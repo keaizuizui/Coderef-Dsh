@@ -1,3 +1,5 @@
 .coderef/
 .coderef-dsh/
 cache/
+# prepack 生成的内嵌判定层副本，由 scripts/vendor-kernel.mjs 重建
+vendor/

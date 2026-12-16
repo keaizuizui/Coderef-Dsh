@@ -88,7 +88,7 @@ check('清单字节稳定：序列化回去与文件完全一致（无 BOM、无
   assert.equal(raw, normalized, '清单必须能被 --write-manifest 原样重现')
 })
 
-check('npm pack 真的把安装器与技能包打进发布物（不是只写进 package.json）', () => {
+check('npm pack 真的把安装器、技能包与内嵌判定层打进发布物（不是只写进 package.json）', () => {
   const result = spawnSync('npm', ['pack', '--dry-run', '--json'], {
     cwd: join(SKILL_PACKAGE_DIR, '..'),
     encoding: 'utf8',
@@ -97,7 +97,14 @@ check('npm pack 真的把安装器与技能包打进发布物（不是只写进 
   assert.equal(result.status, 0, `npm pack 失败：${result.stderr ?? ''}`)
   const [pkg] = JSON.parse(result.stdout)
   const packed = new Set((pkg.files ?? []).map(file => file.path))
-  for (const required of ['scripts/install-skills.mjs', 'skills/manifest.json', 'skills/coderef/SKILL.md']) {
+  for (const required of [
+    'scripts/install-skills.mjs',
+    'skills/manifest.json',
+    'skills/coderef/SKILL.md',
+    // P1-04：插件包必须自带判定层，否则默认 kernelCwd 会落回被审计项目根。
+    'vendor/coderef-ai/core/mcp_server.py',
+    'vendor/coderef-ai/core/pr_whitelist.py',
+  ]) {
     assert.ok(packed.has(required), `发布物里没有 ${required}（package.json 的 files 需要包含它）`)
   }
 })

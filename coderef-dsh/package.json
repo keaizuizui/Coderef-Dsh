@@ -13,6 +13,7 @@
     "intent",
     "skills",
     "scripts",
+    "vendor/coderef-ai",
     "README.md"
   ],
   "engines": {
@@ -27,6 +28,7 @@
   ],
   "license": "MIT",
   "scripts": {
+    "prepack": "node scripts/vendor-kernel.mjs",
     "test": "node test/smoke.mjs && node test/integration.mjs",
     "test:all": "node test/run-all.mjs"
   }

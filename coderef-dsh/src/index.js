@@ -15,8 +15,10 @@ import { createHash } from 'node:crypto'
 import { watch, existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { createBackend } from './backend/client.js'
+import { createMissingKernelBackend, resolveKernelHome } from './backend/kernel-home.js'
 import { sessionKey } from './guards/deny.js'
 import { createPreStepHandler, renderBansFromIntentSet } from './context/index.js'
 import { readDream } from './dream/read.js'
@@ -671,21 +673,33 @@ export async function apply(ctx, config = {}) {
 
   // Kernel bridge. Constructing it never spawns anything; the first call does.
   // A missing runtime therefore costs one unavailable tool, not a failed boot.
+  //
+  // The kernel is located by resolveKernelHome, never by projectRoot: the
+  // audited project is not the judgment layer. If no kernel is installed the
+  // bridge stays a stub whose error names what to set, instead of spawning
+  // `python -m core.mcp_server` inside the user's repository.
+  const kernelHome = resolveKernelHome({
+    explicit: options.kernelCwd,
+    env: process.env,
+    moduleDir: dirname(fileURLToPath(import.meta.url)),
+  })
   const backend = options.kernel === false
     ? null
-    : createBackend({
-      command: options.kernelCommand ?? process.env.CODEREF_PYTHON ?? 'python',
-      args: options.kernelArgs ?? ['-m', 'core.mcp_server'],
-      cwd: options.kernelCwd ?? process.env.CODEREF_HOME ?? projectRoot,
-      env: {
-        CODEREF_TOOL_PROFILE: options.kernelProfile ?? 'lite',
-        CODEREF_AUTO_SETUP: '0',
-        PYTHONUTF8: '1',
-        PYTHONIOENCODING: 'utf-8',
-      },
-      timeoutMs: Number(options.kernelTimeoutMs ?? 120_000),
-      onStderr: options.kernelStderr === 'log' ? line => log.debug?.(`coderef: ${line}`) : undefined,
-    })
+    : kernelHome.cwd === undefined
+      ? createMissingKernelBackend(kernelHome)
+      : createBackend({
+        command: options.kernelCommand ?? process.env.CODEREF_PYTHON ?? 'python',
+        args: options.kernelArgs ?? ['-m', 'core.mcp_server'],
+        cwd: kernelHome.cwd,
+        env: {
+          CODEREF_TOOL_PROFILE: options.kernelProfile ?? 'lite',
+          CODEREF_AUTO_SETUP: '0',
+          PYTHONUTF8: '1',
+          PYTHONIOENCODING: 'utf-8',
+        },
+        timeoutMs: Number(options.kernelTimeoutMs ?? 120_000),
+        onStderr: options.kernelStderr === 'log' ? line => log.debug?.(`coderef: ${line}`) : undefined,
+      })
   /**
    * 审计后的记分卡刷新器。实例化放在 reportProbe 之后（要读它的 scan_ts），
    * 这里先留空位，让早于那段定义的自动审计也能拿到它（运行时才调用）。

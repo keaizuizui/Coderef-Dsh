@@ -276,6 +276,8 @@ dsh plugin --profile web add "file:<此目录绝对路径>"
 >
 > 判断是否装对了很简单：改一行源码，重装，看行为有没有跟着变。
 
+**判定层前置条件。** 发布包自带内嵌判定层快照（`vendor/coderef-ai`，由 `prepack` 从仓库同级的 `coderef-ai/` 复制），装插件即可用；从源码目录直接 `file:` 安装时，插件会依次查找包内 `vendor/coderef-ai`、包内 `coderef-ai`、仓库同级 `coderef-ai`。都不存在时**不会**把被审计项目当内核，而是在第一次工具调用时明确报错并列出已检查目录；此时请显式设置 `CODEREF_HOME` 指向含 `core/mcp_server.py` 的内核目录。
+
 ```yaml
 - insert:
     - id: coderef-dsh
@@ -304,7 +306,7 @@ dsh plugin --profile web add "file:<此目录绝对路径>"
 | `protectedPatterns` | `['intent/**']` | 只允许人改写的路径 |
 | `proposalPatterns` | `['intent/.proposals/**']` | 允许 AI 起草本的例外 |
 | `kernelCommand` | `env CODEREF_PYTHON` 或 `python` | 内核解释器 |
-| `kernelCwd` | `env CODEREF_HOME` 或 `projectRoot` | 内核检出根（`-m core.mcp_server` 要能 import） |
+| `kernelCwd` | 包内 `vendor/coderef-ai` → `env CODEREF_HOME` → 仓库同级 `coderef-ai`；都没有则明确报错 | 内核检出根（`-m core.mcp_server` 要能 import）。**不会**回退到 `projectRoot`：被审计项目不是判定层 |
 | `kernelProfile` | `'lite'` | 内核工具面（`lite` 12 / `full` 59） |
 | `kernel` | `true` | 关掉则完全不启动内核 |
 | `auditTool` | `true` | 是否注册 `coderef_audit` |
