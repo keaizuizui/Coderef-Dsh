@@ -1610,7 +1610,7 @@ export async function apply(ctx, config = {}) {
       // Reading is also the scheduling point: a turn is starting, so whatever the
       // previous turn left dirty gets consolidated in the background, and this
       // turn reports the result from the run before it.
-      readResident: async () => {
+      readResident: async (payload) => {
         const lines = [
           resident?.summary?.(payload?.turn),
           graph?.summary?.(),

@@ -11,7 +11,7 @@
  *   2. 宿主版本读不到只在该会话首次 pre-step 提示一次，不再每轮刷。
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -149,6 +149,14 @@ await check('宿主通过 version 服务注入版本时，不产生「读不到�
   assert.doesNotMatch(text, /\[宿主\]/)
   assert.equal(bag.registered.length, 65)
   disposeAll(bag)
+})
+
+await check('pre-step 的 readResident 接收 payload 并把 turn 传给 resident.summary', () => {
+  // 真实宿主把 pre-step payload 传进来；readResident 漏掉参数会在运行时抛
+  // ReferenceError，被 context 的 try/catch 吞成空串，常驻行永远不出现。
+  const source = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8')
+  assert.match(source, /readResident:\s*async\s*\(payload\)/)
+  assert.match(source, /resident\?\.summary\?\.\(payload\?\.turn\)/)
 })
 
 console.log(`\n${passed} checks passed\n`)
