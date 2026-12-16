@@ -223,4 +223,92 @@ await check('checked 缺失或为 0 时不注入记忆无问题', async () => {
   }
 })
 
+console.log('\n# change_guard 未执行不得冒充通过')
+
+/** 只回答 change_guard 的假内核。 */
+function guardBackend(reply) {
+  return {
+    available: true,
+    error: '',
+    start: async () => true,
+    async call(name) {
+      if (name === 'coderef_change_guard') return reply
+      return {}
+    },
+  }
+}
+
+function guardResident(backend) {
+  return createResident({
+    backend,
+    projectRoot: () => '/p',
+    log: quiet,
+    minIntervalMs: 0,
+    debounceMs: 0,
+    memoryCheck: false,
+  })
+}
+
+/** 审计报告 §P0-01 记录的真实内核回包（逐字段照抄）。 */
+const NO_BASELINE = {
+  findings: [],
+  summary: '退化检测未执行：未提供 diff，也未提供 baseline_dir，且无法从 git 历史自动提取基线改动。',
+  degraded: false,
+  source: 'no-baseline',
+  git_ready: true,
+  health_baseline: null,
+  action: 'guard',
+}
+
+await check('真实 no-baseline 回包不注入「通过」', async () => {
+  const resident = guardResident(guardBackend(NO_BASELINE))
+  resident.markDirty()
+  await resident.consolidate('probe')
+  const line = resident.summary()
+  assert.doesNotMatch(line, /通过/)
+  assert.match(line, /深检未执行/)
+  assert.match(line, /未提供 diff/)
+  resident.close()
+})
+
+await check('缺 source 且 findings 为空时不判通过', async () => {
+  const resident = guardResident(guardBackend({ findings: [], summary: '' }))
+  resident.markDirty()
+  await resident.consolidate('probe')
+  assert.doesNotMatch(resident.summary(), /通过/)
+  assert.match(resident.summary(), /深检未确认/)
+  resident.close()
+})
+
+await check('degraded=true 却无发现时不判通过', async () => {
+  const resident = guardResident(guardBackend({ findings: [], degraded: true, source: 'diff' }))
+  resident.markDirty()
+  await resident.consolidate('probe')
+  assert.doesNotMatch(resident.summary(), /通过/)
+  assert.match(resident.summary(), /深检未确认/)
+  resident.close()
+})
+
+await check('真正跑过的 diff 基线才判通过', async () => {
+  const resident = guardResident(guardBackend({ findings: [], summary: '本次变更未检测到明显的代码退化。', source: 'diff' }))
+  resident.markDirty()
+  await resident.consolidate('probe')
+  assert.match(resident.summary(), /深检通过/)
+  resident.close()
+})
+
+await check('findings 数组按长度计数，不产生 NaN', async () => {
+  const resident = guardResident(guardBackend({
+    findings: [{ tier: 'high' }, { tier: 'low' }],
+    summary: '共 2 条',
+    degraded: true,
+    source: 'git-auto',
+  }))
+  resident.markDirty()
+  await resident.consolidate('probe')
+  assert.match(resident.summary(), /深检发现 2 条退化/)
+  assert.doesNotMatch(resident.summary(), /NaN/)
+  resident.close()
+})
+
 console.log(`\n${passed} checks passed\n`)
