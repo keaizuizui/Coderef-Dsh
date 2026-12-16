@@ -47,6 +47,9 @@ export async function buildClientBundle() {
   if (script === undefined) throw new Error('esbuild 没有产出 client.js')
 
   // 与宿主发布格式对齐：factory 拿到 module/exports 与 require，返回 module.exports。
-  const wrapped = `window.__ModuleLoader__.load({id:\`${name}\`,factory:require=>{var module={exports:{}};var exports=module.exports;Object.defineProperty(exports,Symbol.toStringTag,{value:\`Module\`});\n${script.text}\nreturn module.exports}});\n//# sourceMappingURL=client.js.map\n`
+  // CJS 外壳显式声明严格模式：源码是 ESM（天然严格），打成 CJS 后若丢掉这一行，
+  // `this === undefined`、静默失败的赋值等语义会跟着变；历史产物也一直带这行。
+  // bundle-fresh 之前就是被"产物多一行 use strict"卡住的，现在由构建器统一产出。
+  const wrapped = `window.__ModuleLoader__.load({id:\`${name}\`,factory:require=>{var module={exports:{}};var exports=module.exports;Object.defineProperty(exports,Symbol.toStringTag,{value:\`Module\`});"use strict";\n${script.text}\nreturn module.exports}});\n//# sourceMappingURL=client.js.map\n`
   return { wrapped, map: map?.text, name }
 }

@@ -8,20 +8,17 @@
     "card.inspect": "See the basis",
     "card.technical": "These are technical details; you can skip them and still understand the summary above:",
     "card.noText": "There is no result text to show this time, so I won't draw a conclusion yet.",
-
     "metrics.title": "This round's measurements",
     "metrics.ok": "This round's measurements came back; open to see how each item was counted.",
     "metrics.uncomputable": "These numbers can't be computed this time — the denominator is 0, so I won't write 0% or call it healthy.",
     "metrics.failed": "The measurement didn't finish this time, so I won't draw a conclusion yet.",
     "metrics.pending": "The measurement is still running; let's wait for the result.",
-
     "gov.title": "This round's project check-up",
     "gov.ok": "This round's project check-up is out and the file has been generated; open to see the numbers.",
     "gov.unreadable": "The payload couldn't be read back this time, so this round can't be assessed — don't treat the raw file as a conclusion.",
     "gov.notFiled": "This project has never been registered, so there's no check-up result to give — this doesn't mean 'nothing got done this round'.",
     "gov.failed": "The project check-up didn't produce a result this time, so I won't draw a conclusion yet.",
     "gov.pending": "The check-up is still running; let's wait for the result.",
-
     "mem.title": "Let me bring back what this project has noted down before",
     "mem.ok": "I brought back what this project had noted down — {count} things that are confirmed facts; open to read them.",
     "mem.okNoCount": "I brought back what this project had noted down; open to read the result.",
@@ -34,7 +31,6 @@
     "mem.conventions": "Conventions the team agreed on",
     "mem.pitfalls": "Pitfalls noted before",
     "mem.notes": "Observations I noted down",
-
     "states.title": "Four states",
     "states.foot": "Each row is the conclusion the system injects every round. Open a row to see where it came from; when the row has entries, up to 5 are listed in place, and the full report is a separate entry. Turning a row off only hides it — nothing is deleted.",
     "states.off": "Off · the data is still here; use the switch on the right to restore",
@@ -55,6 +51,16 @@
     "assistant.retrofitConfirm": "Confirm this step: {title}",
     "assistant.retrofitConfirmPrompt": "Show me the original text of this step \"{title}\" first. After I read it, I will tell you my name; write that name as the person who confirmed it, and do not fill it in for me.",
     "assistant.confirmFailed": "That request could not be sent; the session may be disconnected. Refresh and try again.",
-    "assistant.retrofitConfirmFailed": "That request could not be sent; the session may be disconnected. Refresh and try again."
+    "assistant.retrofitConfirmFailed": "That request could not be sent; the session may be disconnected. Refresh and try again.",
+    "canvas.title": "This business canvas",
+    "canvas.ok": "The canvas was generated. Expand it to see the data boundaries; open the file in a system browser to view it.",
+    "canvas.heuristic": "This project has no business definition (target_arch): boards are heuristic, not confirmed by the business owner.",
+    "canvas.noReplay": "No path was replayed this time: cards say \"path not run\", not \"normal\".",
+    "canvas.failed": "The canvas was not generated this time. Read the reason before retrying.",
+    "canvas.pending": "Generating the canvas…",
+    "canvas.noText": "No canvas result was returned; no conclusion yet.",
+    "canvas.open": "Open canvas",
+    "canvas.openFailed": "Open failed: ",
+    "canvas.expand": "Show data boundaries"
   }
 }

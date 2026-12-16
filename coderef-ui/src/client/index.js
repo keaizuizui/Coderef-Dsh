@@ -6,6 +6,7 @@
  */
 import { slots, SLOT, SIDEBAR, sidebar, sendPrompt, createElement, useEffect } from '../harness-api.js'
 import { MetricsCard, GovCard, OperationMemoryCard, DreamCard, setElementFactory, setCardHooks } from './cards.js'
+import { CanvasCard } from './canvas-tab.js'
 import { AssistantBody, AssistantTitle, AssistantGuide } from './sidebar.js'
 import { snapshotFor, subscribe, recordObservation, publishStates, publishTestEnv } from './store.js'
 import { observe } from './observer.js'
@@ -23,6 +24,8 @@ const TOOL_CARDS = [
   ['coderef_gov_report', GovCard, 'coderef-ui.gov-toolview'],
   ['coderef_operation_memory', OperationMemoryCard, 'coderef-ui.operation-memory-toolview'],
   ['coderef_dream', DreamCard, 'coderef-ui.dream-toolview'],
+  // 业务画布：不做侧栏内嵌（12b §一.7），卡片只给摘要 + 「打开画布」按钮。
+  ['coderef_canvas_board', CanvasCard, 'coderef-ui.canvas-toolview'],
 ]
 
 /**
@@ -226,6 +229,22 @@ export function apply(ctx) {
     return hooks
   }
 
+  // 用系统默认程序打开一个工作区内的文件（人话报告页 / 业务画布页）。
+  // 走 session/openWorkspacePath：路径由 Host 解析，Client 不直接碰文件系统。
+  const openWorkspacePath = async (path) => {
+    try {
+      const remote = ctx.remote?.session
+      if (remote === undefined || typeof remote.openWorkspacePath !== 'function') {
+        return { ok: false, error: '当前宿主不支持打开文件' }
+      }
+      const result = await remote.openWorkspacePath({ path })
+      const failed = result !== null && typeof result === 'object' && result.ok === false
+      return failed ? { ok: false, error: String(result.error ?? '打开失败') } : { ok: true }
+    } catch (error) {
+      return { ok: false, error: String(error?.message ?? error) }
+    }
+  }
+
   const injectAssistant = (sessionId) => ({
     sessionId,
     // 面板挂载后由 useEffect 调一次（渲染期调用会形成写→通知→渲染的闭环）。
@@ -238,21 +257,7 @@ export function apply(ctx) {
       if (session === undefined) return Promise.resolve({ ok: false, error: '这个会话没连上，先刷新试试' })
       return sendPrompt(session, text)
     },
-    // 用系统默认程序打开一个工作区内的文件（人话报告页）。
-    // 走 session/openWorkspacePath：路径由 Host 解析，Client 不直接碰文件系统。
-    openPath: async (path) => {
-      try {
-        const remote = ctx.remote?.session
-        if (remote === undefined || typeof remote.openWorkspacePath !== 'function') {
-          return { ok: false, error: '当前宿主不支持打开文件' }
-        }
-        const result = await remote.openWorkspacePath({ path })
-        const failed = result !== null && typeof result === 'object' && result.ok === false
-        return failed ? { ok: false, error: String(result.error ?? '打开失败') } : { ok: true }
-      } catch (error) {
-        return { ok: false, error: String(error?.message ?? error) }
-      }
-    },
+    openPath: openWorkspacePath,
     hooks: {
       assistant: hooksFor(sessionId),
     },
@@ -293,7 +298,10 @@ export function apply(ctx) {
         key: wireName,
         locale: 'coderefUi',
         // 卡片要把结果写进按会话分桶的快照，侧栏助理才能读到。
-        inject: (sessionId) => ({ sessionId }),
+        // 画布卡片还要「打开画布」：openPath 由入口注入，卡片不碰文件系统。
+        inject: (sessionId) => (wireName === 'coderef_canvas_board'
+          ? { sessionId, openPath: openWorkspacePath }
+          : { sessionId }),
       }, Card),
       effectKey,
     )

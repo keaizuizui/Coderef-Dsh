@@ -8,20 +8,17 @@
     "card.inspect": "看依据",
     "card.technical": "这是技术细节，不用看也能理解上面的话：",
     "card.noText": "这次没有拿到能展示的结果文本，先不下结论。",
-
     "metrics.title": "这次的度量结果",
     "metrics.ok": "这次度量拿到了结果，点开看每一项的口径。",
     "metrics.uncomputable": "这次这些数还算不出来——分母是 0 我不能写成 0%，也没有健康结论。",
     "metrics.failed": "这次度量没能跑完，先不下结论。",
     "metrics.pending": "这次的度量还在算，结果出来再说。",
-
     "gov.title": "这次的项目体检结果",
     "gov.ok": "这次的项目体检结果出来了，文件已经生成；数字点开看。",
     "gov.unreadable": "这次的载荷读不回来，本次不可评——别把原始文件当结论。",
     "gov.notFiled": "这个项目还没建过档，这次没有能给的体检结果——不是『这一期没做完』。",
     "gov.failed": "这次的项目体检没能出结果，先不下结论。",
     "gov.pending": "这次的体检还在做，结果出来再说。",
-
     "mem.title": "把这个项目之前记下的东西取回来看看",
     "mem.ok": "我去把这个项目以前记下的东西取回来看看——找到了 {count} 项确实的事，点开看。",
     "mem.okNoCount": "我去把这个项目以前记下的东西取回来看看——点开看结果。",
@@ -34,7 +31,6 @@
     "mem.conventions": "大家约好的规矩",
     "mem.pitfalls": "踩过的坑",
     "mem.notes": "我记下的观察",
-
     "states.title": "四态",
     "states.foot": "每一行都是系统每轮注入的结论。点开看它从哪来；有条目就就地看前 5 条，完整报告是另一个入口。关掉只是不看，数据没删。",
     "states.off": "已关闭 · 数据还在，点右边开关恢复",
@@ -55,6 +51,16 @@
     "assistant.retrofitConfirm": "确认这一步：{title}",
     "assistant.retrofitConfirmPrompt": "先把这一步「{title}」要我确认的内容原文念给我听。我看过后再告诉你我的称呼，你把确认人写成我本人，不要替我写。",
     "assistant.confirmFailed": "没能发出这条请求，可能是会话没连上。刷新试试。",
-    "assistant.retrofitConfirmFailed": "没能发出这条请求，可能是会话没连上。刷新试试。"
+    "assistant.retrofitConfirmFailed": "没能发出这条请求，可能是会话没连上。刷新试试。",
+    "canvas.title": "这次的业务画布",
+    "canvas.ok": "画布已生成，点开看数据边界；要看得用系统浏览器打开文件。",
+    "canvas.heuristic": "这个项目还没有业务定义（target_arch）：板来自启发式，不是业务方确认。",
+    "canvas.noReplay": "这次没跑路径：卡片都标「未跑路径」，不是「正常」。",
+    "canvas.failed": "这次画布没生成，先看原因再重试。",
+    "canvas.pending": "正在生成画布…",
+    "canvas.noText": "这次没有拿到画布结果，先不下结论。",
+    "canvas.open": "打开画布",
+    "canvas.openFailed": "打开失败：",
+    "canvas.expand": "点开看数据边界"
   }
 }

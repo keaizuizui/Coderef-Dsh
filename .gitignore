@@ -37,3 +37,6 @@ Thumbs.db
 
 # E2E 截图等证据：只在本地产出，不进版本控制
 /e2e-evidence/
+
+# Phase 2 画布 GUI 截图（本地验收证据，不进版本控制）
+/artifacts/
