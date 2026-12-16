@@ -263,11 +263,23 @@ def _find_workflow_graph(project_path: str) -> Optional[str]:
 
 def _wiki_href(wiki_abs: str, out_dir: str) -> str:
     """wiki 文件相对产物的 href；跨盘符时回退为 file:// 绝对路径。"""
+    wiki = str(wiki_abs).replace("\\", "/")
+    out = str(out_dir).replace("\\", "/")
+
+    def _drive(path: str) -> str:
+        matched = re.match(r"^([A-Za-z]):", path)
+        return matched.group(1).lower() if matched else ""
+
+    # 显式判盘符：Windows 上 os.path.relpath 跨盘会抛 ValueError；而在 Linux 上
+    # 两个 `d:/…` / `c:/…` 只是普通相对路径，relpath 会算出一串无意义的 ../..
+    # 而不是回退。平台差异不该决定链接是否可用。
+    if _drive(wiki) and _drive(out) and _drive(wiki) != _drive(out):
+        return _esc("file:///" + wiki.lstrip("/"))
     try:
-        rel = os.path.relpath(wiki_abs, out_dir).replace(os.sep, "/")
+        rel = os.path.relpath(wiki, out).replace(os.sep, "/")
         return _esc(rel)
     except ValueError:  # 跨盘符无相对路径
-        return _esc("file:///" + wiki_abs.replace(os.sep, "/"))
+        return _esc("file:///" + wiki.lstrip("/"))
 
 
 def _wiki_sections(project_path: str) -> Dict[str, Any]:
