@@ -1598,7 +1598,7 @@ export async function apply(ctx, config = {}) {
       // turn reports the result from the run before it.
       readResident: async () => {
         const lines = [
-          resident?.summary?.(),
+          resident?.summary?.(payload?.turn),
           graph?.summary?.(),
           dreamRunner?.summary?.(),
         ].filter(line => typeof line === 'string' && line.length > 0)

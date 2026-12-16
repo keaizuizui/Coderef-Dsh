@@ -26,6 +26,8 @@
  */
 
 import { createEmptyGate } from './gates.js'
+import { createOutbox } from './outbox.js'
+import { triggerTable } from './triggers.js'
 
 /** Below this gap between consolidations, the answer would not have changed. */
 const DEFAULT_MIN_INTERVAL_MS = 180_000
@@ -62,6 +64,8 @@ export function createResident({
   memoryCheck = true,
   memoryCheckIntervalMs = DEFAULT_MEMORY_CHECK_INTERVAL_MS,
   memoryCheckDeadlineMs = DEFAULT_MEMORY_CHECK_DEADLINE_MS,
+  outboxDedupeTurns = 5,
+  outboxMaxPerTurn = 3,
 }) {
   let closed = false
   /** Set once this process has seen a write; never cleared, unlike `dirty`. */
@@ -122,6 +126,10 @@ export function createResident({
   // checked 缺失或为 0 时，"无失效"是没数据，不是结论，降级为不可评。
   // 这是对既有 memoryCheck 行的闸门加固，不新增第二条巡检（避免重复跑）。
   const memoryGate = createEmptyGate()
+
+  // 发件箱：同一句结论在 N 轮内只投递一次。只有调用方给出 turn 时才启用——
+  // 不给 turn 的调用（既有单测、状态查询）行为完全不变。
+  const outbox = createOutbox({ dedupeTurns: outboxDedupeTurns, maxPerTurn: outboxMaxPerTurn })
 
   /**
    * Mark the project as changed by this turn. `sawChange` is what the memory
@@ -463,14 +471,27 @@ export function createResident({
      * say. Empty lines are omitted rather than injected as blanks.
      * @returns {string}
      */
-    summary() {
-      const lines = []
+    summary(turn) {
+      /** @type {Array<{ key: string, text: string }>} */
+      const items = []
       if (lastResult !== null) {
         const age = Math.round((Date.now() - lastResult.at) / 1000)
-        lines.push(`[常驻] ${lastResult.verdict}（${age}s 前，回合结束后自动执行）`)
+        items.push({
+          key: `resident:${lastResult.verdict}`,
+          text: `[常驻] ${lastResult.verdict}（${age}s 前，回合结束后自动执行）`,
+        })
       }
-      if (lastCheckResult !== null) lines.push(`[常驻] ${lastCheckResult.verdict}`)
-      return lines.join('\n')
+      if (lastCheckResult !== null) {
+        items.push({ key: `resident:${lastCheckResult.verdict}`, text: `[常驻] ${lastCheckResult.verdict}` })
+      }
+      // 没有 turn 就没有「第几轮」的概念，按老行为原样返回（不猜、不节流）。
+      if (turn === undefined || turn === null) return items.map(item => item.text).join('\n')
+      outbox.beginTurn(turn)
+      const kept = []
+      for (const item of items) {
+        if (outbox.offer(item).delivered) kept.push(item.text)
+      }
+      return kept.join('\n')
     },
 
     /** @returns {{ runs: number, last: any, lastError: string, pending: boolean, checking: boolean, lastCheck: any, checkError: string, checkPending: boolean }} */
@@ -484,6 +505,8 @@ export function createResident({
         lastCheck: lastCheckResult,
         checkError: lastCheckError,
         checkPending: checkTimer !== null,
+        // 常驻触发面体检表（谁在叫醒插件、哪一格在插件形态下做不到）。
+        triggers: triggerTable(),
       }
     },
 

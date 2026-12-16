@@ -574,7 +574,7 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
       let residentLine = ''
       if (readResident !== undefined) {
         try {
-          residentLine = await readResident()
+          residentLine = await readResident(payload)
         } catch {
           residentLine = ''
         }

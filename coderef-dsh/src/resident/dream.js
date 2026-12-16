@@ -38,6 +38,7 @@ import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { createDreamLock } from './dream-lock.js'
+import { createWakeGate } from './triggers.js'
 
 /** Below this gap between runs, another dream would mostly repeat the last one. */
 const DEFAULT_MIN_INTERVAL_MS = 2 * 3600_000
@@ -137,28 +138,11 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
    * 完全不问「有没有新东西」。所以插件侧必须自己判一层，否则：
    *   - 长期不编程 → 时间一到就空转一次 LLM（纯烧钱）
    *   - 高强度编程 → 干到一半被叫醒，整理的是半成品
-   */
-  let dirty = false
-  let lastActivityAt = 0
-  let activeSince = 0
-  /**
-   * 「有人在对话之外动了这个项目」的标记。
    *
-   * 与 `dirty` 分开记，因为两者含义不同：
-   *   - dirty    = 有过对话，可能产生新材料
-   *   - external = 没对话，但项目文件真的变了（比如用户自己写代码、
-   *                或别的工具改了仓库）
-   * 梦吃的是「项目里发生的事」，不是「有人说话」。混成一个标记会丢掉后者。
+   * 判据本身抽到 `resident/triggers.js` 的 `createWakeGate`：巡检与图谱两条线
+   * 也要用同一份，避免各写一套间隔后出现「只写代码不说话就永远不醒」的分叉。
    */
-  let externalMaterial = false
-  let lastExternalAt = 0
-  /**
-   * 连续动手的起点：第一次 markExternal 时记下，整段连续动手不再改。
-   *
-   * 为什么不能复用 `activeSince`：它只在有人说话时置位，而这里要回答的正是
-   * 「没人说话、但一直有文件在变」——那段活动的起点只能由外部材料自己记。
-   */
-  let externalSince = 0
+  const wake = createWakeGate({ quietMs, maxActiveMs, now })
 
   /** Sibling modules pass a getter; a plain string is accepted for direct use. */
   function root() {
@@ -306,12 +290,8 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
         lastSummary = `${tag} 补梦完成：新增 ${added} 条（已验证 ${verified}，拒绝 ${rejected}）`
         log?.info?.(`coderef-dsh: dream ran (${trigger}) — ${lastSummary}`)
         note('ok', { added, verified, rejected })
-        // 材料已整理：清掉 dirty，免得下一拍把同一批再整理一遍（重复烧钱）。
-        dirty = false
-        // 外部材料也一起清：这一轮已经把当时那批东西整理进去了。
-        externalMaterial = false
-        externalSince = 0
-        activeSince = 0
+        // 材料已整理：清掉活动标记，免得下一拍把同一批再整理一遍（重复烧钱）。
+        wake.reset()
         return true
       }
 
@@ -403,17 +383,7 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
    * @returns {boolean} 该不该去问内核 `due()`
    */
   function hasFreshMaterial() {
-    const at = now()
-    const idle = at - lastActivityAt >= quietMs
-    const overrun = activeSince > 0 && at - activeSince >= maxActiveMs
-    if (dirty) return idle || overrun
-    // 没有对话，但如果有人写过代码（外部置位），静默够了也该跑
-    if (externalMaterial) {
-      const sinceWrite = at - lastExternalAt
-      if (sinceWrite >= quietMs) return true
-      return externalSince > 0 && at - externalSince >= maxActiveMs
-    }
-    return false
+    return wake.shouldWake()
   }
 
   /**
@@ -424,12 +394,7 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
    * @param {string} [kind] 来源，只用于日志
    */
   function markActivity(kind = 'turn') {
-    const at = now()
-    if (!dirty) {
-      dirty = true
-      activeSince = at
-    }
-    lastActivityAt = at
+    wake.markActivity(kind)
     log?.debug?.(`coderef-dsh: dream activity (${kind})`)
   }
 
@@ -441,12 +406,7 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
    * @param {string} [kind] 来源，只用于日志
    */
   function markExternal(kind = 'write') {
-    const at = now()
-    // 连续动手的起点只在整段活动的第一次记下；之后每次写都刷新 lastExternalAt
-    // （静默判断用），但不刷新 externalSince（连续上限判断用）。
-    if (!externalMaterial) externalSince = at
-    externalMaterial = true
-    lastExternalAt = at
+    wake.markExternal(kind)
     log?.debug?.(`coderef-dsh: dream external material (${kind})`)
   }
 
