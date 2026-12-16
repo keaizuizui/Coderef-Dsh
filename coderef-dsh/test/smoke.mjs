@@ -315,15 +315,47 @@ check('allows unrelated dependencies', () => {
     arguments: { file_path: join(root, 'src/ok.js'), content: "import { readFile } from 'node:fs'\n" },
   }), undefined)
 })
-check('the plugin itself obeys the rule', () => {
-  // Self-check: no source file may import the host. This is the same intent
-  // that guards the model now guarding the repository.
+check('denies require.resolve of a host subpath', () => {
+  const reason = importGuard({
+    name: 'write',
+    arguments: { file_path: join(root, 'src/nope.js'), content: "const p = require.resolve('@deepseek-ai/dsh/package.json')\n" },
+  })
+  assert.ok(reason)
+  assert.match(reason, /L0-0005/)
+})
+check('denies createRequire(...).resolve of a host subpath', () => {
+  const reason = importGuard({
+    name: 'write',
+    arguments: {
+      file_path: join(root, 'src/nope.js'),
+      content: "import { createRequire } from 'node:module'\nconst r = createRequire(import.meta.url)\nr.resolve('@deepseek-ai/dsh/package.json')\n",
+    },
+  })
+  assert.ok(reason)
+  assert.match(reason, /L0-0005/)
+})
+check('denies import.meta.resolve of a host package', () => {
+  const reason = importGuard({
+    name: 'write',
+    arguments: { file_path: join(root, 'src/nope.js'), content: "import.meta.resolve('@deepseek-ai/dsh')\n" },
+  })
+  assert.ok(reason)
+})
+check('the plugin itself obeys the rule (independent scan, not the guard)', () => {
+  // 独立实现：刻意不复用 importGuard / extractImports。用被测对象证明被测对象
+  // 在原理上发现不了它自己的盲区（P1-05 就是这么漏掉 require.resolve 的）。
+  const HOST_REFERENCE = /(?:from\s*|import\s*\(\s*|require\s*\(\s*|\.\s*resolve\s*\(\s*)['"](@deepseek-ai\/[^'"]+)['"]/g
+  const stripComments = text => text
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/(^|[^:])\/\/[^\n]*/g, '$1')
   const walk = dir => readdirSync(dir, { withFileTypes: true }).flatMap(e =>
     e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)])
+  const violations = []
   for (const file of walk(join(root, 'src'))) {
-    const text = readFileSync(file, 'utf8')
-    assert.equal(importGuard({ name: 'write', arguments: { file_path: file, content: text } }), undefined, file)
+    const code = stripComments(readFileSync(file, 'utf8'))
+    for (const match of code.matchAll(HOST_REFERENCE)) violations.push(`${file}: ${match[1]}`)
   }
+  assert.deepEqual(violations, [], `src/ 不得引用宿主包：${violations.join('; ')}`)
 })
 
 console.log('\n# observation trace')

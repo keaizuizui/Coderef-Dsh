@@ -96,6 +96,20 @@ console.log('\n# 探针结论三分')
     const verdict = probeHost({ env: {}, resolve: () => '', range: RANGE })
     assert.equal(verdict.supported, null)
   })
+  check('宿主经 ctx 注入的版本优先，来源标 ctx', () => {
+    const detected = detectHostVersion({ env: { DSH_VERSION: '9.9.9' }, ctx: { version: '0.3.0-rc.1' } })
+    assert.equal(detected.version, '0.3.0-rc.1')
+    assert.equal(detected.source, 'ctx')
+  })
+  check('ctx 没有版本时回落到 DSH_VERSION', () => {
+    const detected = detectHostVersion({ env: { DSH_VERSION: '0.3.0-rc.1' }, ctx: {} })
+    assert.equal(detected.source, 'env')
+  })
+  check('既无 ctx 也无环境变量时如实说读不到（不解析宿主包）', () => {
+    const detected = detectHostVersion({ env: {} })
+    assert.equal(detected.version, '')
+    assert.equal(detected.source, 'none')
+  })
 }
 
 console.log('\n# 区间来源不漂移')

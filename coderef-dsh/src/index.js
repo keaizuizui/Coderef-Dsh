@@ -930,7 +930,7 @@ export async function apply(ctx, config = {}) {
   // 手改 profile、从别的机器搬来的 profile 都会绕过它。插件自己问一次，
   // 读不到版本就如实说「读不到」——不把「没能判断」冒充成「匹配」。
   // 支持的版本注入空串：每轮都报告「一切正常」只会训练用户忽略真正的告警。
-  const host = probeHost()
+  const host = probeHost({ ctx })
   if (host.supported === false) log.warn?.(`coderef-dsh ${host.line}`)
   else log.debug?.(`coderef-dsh: host ${host.version || 'unknown'} (${host.source})`)
 

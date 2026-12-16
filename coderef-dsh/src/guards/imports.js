@@ -14,11 +14,15 @@ import { importRules } from '../intent/compile.js'
 import { firstMatch, globToRegExp, relativeTo, toPosix } from '../intent/glob.js'
 import { deny } from './deny.js'
 
-/** ES imports, dynamic imports, CJS require, and Python imports. */
+/** ES imports, dynamic imports, CJS require, resolution helpers, and Python imports. */
 const IMPORT_PATTERNS = [
   /\bfrom\s+['"]([^'"]+)['"]/g,
   /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
   /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+  // 解析类调用：require.resolve(...) / import.meta.resolve(...) /
+  // createRequire(...).resolve(...)。这三类都不含 `require(`，旧规则一条都看不见；
+  // 宿主包常以 `@deepseek-ai/dsh/package.json` 这种子路径被这样解析。
+  /\.\s*resolve\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
   /^\s*import\s+([\w.]+)/gm,
   /^\s*from\s+([\w.]+)\s+import\b/gm,
 ]

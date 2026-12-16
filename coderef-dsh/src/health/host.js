@@ -14,7 +14,6 @@
  *   - an unreadable version is reported as unknown, not as supported. "I could
  *     not tell" and "it fits" are different answers.
  */
-import { createRequire } from 'node:module'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -105,33 +104,49 @@ export function satisfiesRange(version, range) {
 /**
  * Ask the running host what version it is.
  *
- * Order: an explicit `DSH_VERSION` (tests, exotic launchers), then the host's
- * own manifest resolved from the process entry. Resolution failing is normal for
- * a source checkout mounted by path, so it degrades to unknown with the reason.
- * @param {{ env?: Record<string, string | undefined>, resolve?: () => string | null }} [options]
+ * Order: the version the host injected through `ctx`, then an explicit
+ * `DSH_VERSION` (tests, exotic launchers), then an injected `resolve` (tests).
+ *
+ * Deliberately **no** `require.resolve('@deepseek-ai/dsh/package.json')`: that
+ * reaches into host internals and is exactly what intent L0-0005 forbids. The
+ * host can change its package layout at any time; a missing version is reported
+ * as unknown, not guessed from a path that may not exist.
+ *
+ * @param {{ env?: Record<string, string | undefined>, resolve?: () => string | null, ctx?: any }} [options]
  * @returns {{ version: string, source: string, error: string }}
  */
-export function detectHostVersion({ env = process.env, resolve } = {}) {
+export function detectHostVersion({ env = process.env, resolve, ctx } = {}) {
+  const injected = versionFromContext(ctx)
+  if (injected.length > 0) return { version: injected, source: 'ctx', error: '' }
   const explicit = String(env?.DSH_VERSION ?? '').trim()
   if (explicit.length > 0) return { version: explicit, source: 'env', error: '' }
-  const reader = typeof resolve === 'function' ? resolve : defaultResolve
-  try {
-    const version = reader()
-    if (typeof version === 'string' && version.length > 0) {
-      return { version, source: 'manifest', error: '' }
+  if (typeof resolve === 'function') {
+    try {
+      const version = resolve()
+      if (typeof version === 'string' && version.length > 0) {
+        return { version, source: 'manifest', error: '' }
+      }
+      return { version: '', source: 'none', error: '' }
+    } catch (error) {
+      return { version: '', source: 'none', error: String(error?.message ?? error) }
     }
-    return { version: '', source: 'none', error: '' }
-  } catch (error) {
-    return { version: '', source: 'none', error: String(error?.message ?? error) }
   }
+  return { version: '', source: 'none', error: '' }
 }
 
-/** @returns {string} host version as npm published it, or '' when not resolvable */
-function defaultResolve() {
-  const require = createRequire(process.argv[1] ?? join(process.cwd(), 'noop.js'))
-  const manifest = require.resolve('@deepseek-ai/dsh/package.json')
-  const parsed = JSON.parse(readFileSync(manifest, 'utf8'))
-  return typeof parsed?.version === 'string' ? parsed.version : ''
+/**
+ * The version a host may expose on the Cordis `ctx`. Duck-typed on purpose:
+ * the plugin does not import host types, so it accepts the shapes a host can
+ * reasonably use and ignores anything else.
+ * @param {any} ctx
+ * @returns {string}
+ */
+function versionFromContext(ctx) {
+  if (ctx === null || typeof ctx !== 'object') return ''
+  for (const value of [ctx.version, ctx.app?.version, ctx.host?.version, ctx.dsh?.version]) {
+    if (typeof value === 'string' && value.trim().length > 0) return value.trim()
+  }
+  return ''
 }
 
 /**
@@ -139,12 +154,12 @@ function defaultResolve() {
  *
  * Supported hosts inject nothing: a line saying "everything is fine" every turn
  * is noise, and noise is what makes the real warnings ignorable.
- * @param {{ env?: Record<string, string | undefined>, resolve?: () => string | null, range?: string }} [options]
+ * @param {{ env?: Record<string, string | undefined>, resolve?: () => string | null, range?: string, ctx?: any }} [options]
  * @returns {{ version: string, source: string, range: string, supported: boolean | null, line: string }}
  */
-export function probeHost({ env = process.env, resolve, range } = {}) {
+export function probeHost({ env = process.env, resolve, range, ctx } = {}) {
   const declared = typeof range === 'string' && range.length > 0 ? range : declaredHostRange()
-  const detected = detectHostVersion({ env, resolve })
+  const detected = detectHostVersion({ env, resolve, ctx })
   const version = detected.version
   if (version.length === 0 || declared.length === 0) {
     return {
