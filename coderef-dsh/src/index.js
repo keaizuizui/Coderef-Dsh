@@ -71,6 +71,8 @@ import { createStageMachine, createPersistentStageMachine } from './skill/stages
 import { createTaskQueue } from './skill/task-queue.js'
 import { createProbeChain, PROBE_STAGES, probeNote } from './skill/probe.js'
 import { createSkillStatus } from './skill/package.js'
+import { createProposalOnce } from './skill/proposal-once.js'
+import { readKernelVersion, versionGate } from './skill/version-gate.js'
 // 工具声明里的 probe 默认自建一条链；宿主必须把真链绑上去，
 // 否则模型调 coderef_probe 看到的是另一条链的进度——和注入里说的对不上。
 import { bindProbeChain } from './tools/declarations/probe.js'
@@ -779,7 +781,24 @@ export async function apply(ctx, config = {}) {
 
   // 技能包安装态：`skills/` 随插件发布，但 dsh 读的是项目里装下的那一份。
   // 只在「装了但落后 / 被人改过」时说话（missing 静默），判定 10 分钟一次。
-  const skillStatus = createSkillStatus({ projectRoot: () => projectRoot })
+  //
+  // 提议纪律：同一会话只提议一次（Koin 的 "propose once per conversation"）。
+  // 状态没变就不重复；状态变了（文件数/漂移类型）才允许再提一次。
+  const proposals = createProposalOnce()
+  const skillStatus = createSkillStatus({ projectRoot: () => projectRoot, proposals })
+
+  // 版本门槛：内核版本取自 core/version.py（唯一真源）。读不到就 known:false，
+  // 不猜兼容。主版本不一致时只提议一次对齐，不拒绝任何调用。
+  const pluginVersion = (() => {
+    try {
+      return JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8')).version ?? ''
+    } catch {
+      return ''
+    }
+  })()
+  const kernelVersion = kernelHome.cwd === undefined
+    ? { version: '', known: false, reason: 'kernel not installed' }
+    : readKernelVersion(kernelHome.cwd)
 
   const dreamRunner = backend === null || options.dreamAutoRun !== true
     ? null
@@ -1699,7 +1718,19 @@ export async function apply(ctx, config = {}) {
 
         // 技能包落后/被改过才说话：模型拿着一份过期的说明书编排工具，
         // 比没有说明书更糟。missing 静默——还没装是常见起点，不是错误。
-        await safe('skill-package', () => skillStatus.summary())
+        // 同一会话只提议一次：状态没变就不重复（proposals 门）。
+        await safe('skill-package', () => skillStatus.summary(sessionId))
+
+        // 版本门槛：主版本不一致只提议一次，不拦任何调用。
+        await safe('kernel-version', () => {
+          if (kernelVersion.known !== true || pluginVersion.length === 0) return ''
+          const gate = versionGate({ plugin: pluginVersion, kernel: kernelVersion.version })
+          if (gate.shouldPropose !== true) return ''
+          const signature = `${kernelVersion.version}->${pluginVersion}`
+          if (!proposals.shouldOffer(sessionId, 'kernel-version', signature)) return ''
+          proposals.markOffered(sessionId, 'kernel-version', signature)
+          return gate.message
+        })
 
         // 编排链常驻投影：只报状态与人话结论，不拒绝任何动作。
         await safe('chains', () => {

@@ -297,7 +297,7 @@ export function formatInspection(inspection) {
  * @param {number} [options.ttlMs]
  * @returns {{ summary: () => string, refresh: (force?: boolean) => string }}
  */
-export function createSkillStatus({ packageDir = SKILL_PACKAGE_DIR, projectRoot, now = () => Date.now(), ttlMs = 600_000 } = {}) {
+export function createSkillStatus({ packageDir = SKILL_PACKAGE_DIR, projectRoot, now = () => Date.now(), ttlMs = 600_000, proposals, proposalKind = 'skill-update' } = {}) {
   const rootOf = typeof projectRoot === 'function' ? projectRoot : () => projectRoot
   let at = 0
   let judged = false
@@ -336,7 +336,22 @@ export function createSkillStatus({ packageDir = SKILL_PACKAGE_DIR, projectRoot,
 
   // 不用 `this`：`const { summary } = createSkillStatus(...)` 这种解构很常见，
   // 一旦依赖 this，解构出来调用就会抛错。
-  return { refresh, summary: () => refresh(false) }
+  //
+  // `proposals` 是可选的门（`skill/proposal-once.js`）：不传时行为与以前完全一致
+  // （每次调用都返回判定结果）；传了之后同一会话同一状态只提议一次——
+  // 「每轮都提醒一遍」正是把真正重要的注入挤出预算的原因。
+  const summary = (session) => {
+    const line = refresh(false)
+    if (line.length === 0) return ''
+    if (proposals === undefined || proposals === null) return line
+    const key = String(session ?? 'global')
+    // 用整行文本当状态签名：落后文件数变了、drift 与 outdated 互换了，都算新状态。
+    if (!proposals.shouldOffer(key, proposalKind, line)) return ''
+    proposals.markOffered(key, proposalKind, line)
+    return line
+  }
+
+  return { refresh, summary }
 }
 
 /**

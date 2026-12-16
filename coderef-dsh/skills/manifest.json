@@ -2,6 +2,11 @@
   "skillVersion": "6.0.1",
   "name": "coderef",
   "files": {
-    "coderef/SKILL.md": "29715ba9b16da88d5a0dfbde30caf5caa926164386531067a6265fbfa4d9ce20"
+    "coderef/SKILL.md": "549c9c7ad991f296e069cc75b1a7b0b5dd7eeb116f4e50ad489a5d2ab9845d74",
+    "coderef/references/asset.md": "dfd20635e36aaf7162ce8853b234427eba0ada4644861f56e2820f61e28ebd65",
+    "coderef/references/governance.md": "5845486debf223881f012e61b19e644f9f5ec0998f3994676f746e72a11b1616",
+    "coderef/references/index.md": "4e64a7683d0f1431f9201e03a484bec96731c76a20450f46420e52570d7fe9c7",
+    "coderef/references/probe.md": "4f4a12a2cd5ce89751565823f6b4fd4c99965777491238311224b3cf6c3d64d7",
+    "coderef/references/rules.md": "70572141226509a64b3980143d603a65b50688af1c36caf30a302f1c61f6eb5d"
   }
 }
