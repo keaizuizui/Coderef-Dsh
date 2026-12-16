@@ -250,7 +250,7 @@ export function createResident({
 
   /**
    * @param {any} settled
-   * @returns {{ at: number, findings: number, high: number, verdict: string }}
+   * @returns {{ at: number, findings: number, high: number, verdict: string, executed: boolean, degraded: boolean }}
    */
   function summarize(settled) {
     const payload = settled?.content ?? settled
@@ -266,7 +266,14 @@ export function createResident({
     const high = toCount(body?.summary?.high ?? body?.high)
 
     if (status === 'error' || source === 'error') {
-      return { at, findings, high, verdict: `深检失败：${oneLine(body?.error) || detail || '未知'}` }
+      return {
+        at,
+        findings,
+        high,
+        executed: false,
+        degraded: true,
+        verdict: `深检失败：${oneLine(body?.error) || detail || '未知'}`,
+      }
     }
 
     // 内核报告"未执行"时，findings=[] 只说明没跑，不说明没问题。
@@ -279,12 +286,21 @@ export function createResident({
         at,
         findings,
         high,
+        executed: false,
+        degraded: true,
         verdict: `深检未执行：${reason || '内核未建立基线（source=no-baseline）'}`,
       }
     }
 
     if (findings > 0) {
-      return { at, findings, high, verdict: `深检发现 ${findings} 条退化（high ${high}）` }
+      return {
+        at,
+        findings,
+        high,
+        executed: true,
+        degraded: false,
+        verdict: `深检发现 ${findings} 条退化（high ${high}）`,
+      }
     }
 
     // findings=0 时再问一次"这次结论由什么驱动"：只认内核明确报告的执行来源。
@@ -292,17 +308,33 @@ export function createResident({
     // "调用返回了"，不说明"退化检测跑过"。没有 source 就是未确认。
     const executed = CHANGE_SOURCES.has(source)
     if (body?.degraded === true) {
-      return { at, findings, high, verdict: '深检未确认：内核标记 degraded=true 却未列出发现，本轮不下结论' }
+      return {
+        at,
+        findings,
+        high,
+        executed: false,
+        degraded: true,
+        verdict: '深检未确认：内核标记 degraded=true 却未列出发现，本轮不下结论',
+      }
     }
     if (!executed) {
       return {
         at,
         findings,
         high,
+        executed: false,
+        degraded: true,
         verdict: `深检未确认：内核未报告执行基线（source=${source || '缺失'}），本轮不下结论`,
       }
     }
-    return { at, findings, high, verdict: '深检通过：未发现变更退化' }
+    return {
+      at,
+      findings,
+      high,
+      executed: true,
+      degraded: false,
+      verdict: '深检通过：未发现变更退化',
+    }
   }
 
   /**

@@ -99,3 +99,44 @@ export function toFourStateItems(states = {}) {
     }
   })
 }
+
+/**
+ * 常驻深检结论（`resident.status().last`）→ 审计态。
+ *
+ * 旧实现只看 `high > 0`：内核明确说"退化检测未执行"时 high=0，于是状态词
+ * 显示「正常」，正文却是「深检未执行」——同一行自相矛盾，且是每轮注入里
+ * 最容易被读成"没问题"的位置。
+ *
+ * 判定顺序（先否定，后肯定）：
+ *   1. `深检失败` → attention（失败是要人管的）；
+ *   2. 未执行 / 未确认 / degraded / executed=false → unknown（无法判断，
+ *      绝不说「正常」）；
+ *   3. 真正跑过且 high>0 → attention；
+ *   4. 真正跑过且无 high → ok。
+ *
+ * 兼容旧形状：没有 executed/degraded 字段时按 verdict 判断，不补造结论。
+ *
+ * @param {any} state
+ * @returns {{ status: 'ok'|'attention'|'unknown', summary: string } | null}
+ */
+export function auditStateFromResident(state) {
+  if (state === null || typeof state !== 'object') return null
+  const verdict = asText(state.verdict)
+  const high = Number(state.high)
+  const known = verdict.length > 0
+    || typeof state.executed === 'boolean'
+    || typeof state.degraded === 'boolean'
+    || Number.isFinite(high)
+  if (!known) return { status: 'unknown', summary: '' }
+
+  const failed = /^深检失败/.test(verdict)
+  const notRun = state.executed === false
+    || state.degraded === true
+    || /深检未执行|深检未确认|未执行/.test(verdict)
+
+  let status = 'ok'
+  if (failed) status = 'attention'
+  else if (notRun) status = 'unknown'
+  else if (Number.isFinite(high) && high > 0) status = 'attention'
+  return { status, summary: verdict }
+}

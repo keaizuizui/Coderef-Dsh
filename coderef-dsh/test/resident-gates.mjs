@@ -268,6 +268,8 @@ await check('真实 no-baseline 回包不注入「通过」', async () => {
   assert.doesNotMatch(line, /通过/)
   assert.match(line, /深检未执行/)
   assert.match(line, /未提供 diff/)
+  assert.equal(resident.status().last.executed, false, '未执行必须标记 executed=false')
+  assert.equal(resident.status().last.degraded, true, '未执行必须标记 degraded=true')
   resident.close()
 })
 
@@ -305,6 +307,8 @@ await check('真正跑过的 diff 基线才判通过', async () => {
   resident.markDirty()
   await resident.consolidate('probe')
   assert.match(resident.summary(), /深检通过/)
+  assert.equal(resident.status().last.executed, true)
+  assert.equal(resident.status().last.degraded, false)
   resident.close()
 })
 

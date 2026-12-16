@@ -76,7 +76,7 @@ import { createAssetChain, ASSET_STAGES, assetNote } from './skill/asset.js'
 // 别名：guards/index.js 已有同名 createIntentGuard（写入拒绝守卫），
 // 这里是 resident 侧的意图盘查，两者职责不同，不能覆盖。
 import { createIntentGuard as createResidentIntentGuard } from './resident/intent-guard.js'
-import { renderFourStates } from './context/four-states.js'
+import { auditStateFromResident, renderFourStates } from './context/four-states.js'
 import { auditConclusion } from './context/audit-conclusion.js'
 import { auditOneLine, auditTally } from './report/tech-plain.js'
 import { buildStateDetail } from './context/state-detail.js'
@@ -1761,11 +1761,15 @@ export async function apply(ctx, config = {}) {
                   summary: auditOneLine(reportState.tally, askHuman) || auditConclusion(reportState, askHuman),
                   fresh: reportState.fresh !== false,
                 }
-              : {
-                  status: residentState.high > 0 ? 'attention' : 'ok',
-                  summary: residentState.verdict,
-                  fresh: Date.now() - residentState.at < 300_000,
-                },
+              : (() => {
+                  // 未执行/未确认/degraded 不得显示为「正常」；正文仍用内核原文。
+                  const state = auditStateFromResident(residentState)
+                  return {
+                    status: state.status,
+                    summary: state.summary,
+                    fresh: Date.now() - residentState.at < 300_000,
+                  }
+                })(),
             report: reportState.available
               ? {
                   status: reportState.high > 0 ? 'attention' : 'ok',
