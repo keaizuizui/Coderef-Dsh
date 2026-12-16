@@ -37,6 +37,7 @@ import { createGovConfirmGuard } from './guards/gov-confirm.js'
 import { createCallHistory, createParamRuleGuard, loadRulePack } from './guards/evaluate.js'
 import { buildRetrofitSignTool } from './tools/declarations/retrofit-sign.js'
 import { buildGovConfirmTool } from './tools/declarations/gov-confirm-tool.js'
+import { createCanvasAnnotateTool } from './tools/declarations/canvas-annotate.js'
 import { buildAssetChainTool } from './tools/declarations/asset-chain-tool.js'
 import { touchedPaths } from './guards/patch.js'
 import { loadIntents } from './intent/load.js'
@@ -1322,6 +1323,19 @@ export async function apply(ctx, config = {}) {
     const reason = String(error?.message ?? error)
     log.warn?.(`coderef-dsh: 治理签字工具注册失败：${reason}`)
     degradations.push(`coderef_gov_confirm 工具未注册成功：${reason}`)
+  }
+
+  // 画布标注写回（R8）：草案 → 人确认 → 写 target_arch。AI 不得自确认，
+  // 所以它必须是独立入口，不能混在「生成画布」里顺手改配置。
+  try {
+    if (typeof ctx.tools?.register === 'function') {
+      ctx.tools.register(createCanvasAnnotateTool({ projectRoot: () => projectRoot }))
+      log.info?.('coderef-dsh: coderef_canvas_annotate registered (host-side)')
+    }
+  } catch (error) {
+    const reason = String(error?.message ?? error)
+    log.warn?.(`coderef-dsh: 画布标注工具注册失败：${reason}`)
+    degradations.push(`coderef_canvas_annotate 工具未注册成功：${reason}`)
   }
 
   // 资产链的入口：注入里说「哪些做法值得留下来，还没记下一条」，
