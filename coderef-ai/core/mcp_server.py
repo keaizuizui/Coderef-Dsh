@@ -1054,6 +1054,28 @@ class Server:
                 gate = {}
 
         _trace("run dispatch enter", f"tool={n}  ← 派发前最后一步")
+        # 先判定是否重工具，并在派发前取 memory_digest。
+        #
+        # 为什么必须前置：`coderef_query` 在 _run_inner 里发现图谱陈旧会启动
+        # 后台 sync，后台的 `coderef_memory` 同样走 _run → inject_once(p)。
+        # 如果前台等派发完再取，后台线程可能先把该项目的"首次"标记消费掉，
+        # 前台响应就随机缺 procedure_card（U-63 实测约 20% 概率）。
+        # 先把卡片取到手，保证同步调用方一定拿到；阻塞路径在更早处已返回，
+        # 不会出现"取了但没返回"的消耗。
+        try:
+            from core.session_guard import HEAVY_TOOLS as GUARD_TOOLS
+            heavy = n in GUARD_TOOLS or n in getattr(self, "HEAVY_TOOLS", ())
+        except Exception:  # noqa: BLE001
+            GUARD_TOOLS = frozenset()
+            heavy = None
+        digest = None
+        if heavy:
+            try:
+                from core.memory_digest import inject_once
+                digest = inject_once(p)
+            except Exception as e:  # noqa: BLE001
+                logger.debug(f"[session] 记忆摘要注入失败: {e}")
+
         raw = self._run_inner(n, a, progress_cb)
         _trace("run dispatch done", f"tool={n}")
         raw = _attach_setup(raw, setup_info)
@@ -1062,16 +1084,14 @@ class Server:
         entry = {"tool": n,
                  "gate": _audit_gate(gate, checked=bool(gate.get("checked"))),
                  "scope": _audit_scope(p)}
-        try:
-            from core.session_guard import HEAVY_TOOLS as GUARD_TOOLS, guard_if_needed
-        except Exception:  # noqa: BLE001
+        if heavy is None:
             if audit is not None:
                 audit.record(p, entry)
             return raw
         # U-63：注入判定与后台化重工具取并集。此前只看 session_guard 的 7 个
         # 守卫工具，architecture/change_guard/docs 等 20 个后台重工具首调拿不到
         # memory_digest/procedure_card；两处集合不再分叉。
-        if n not in GUARD_TOOLS and n not in getattr(self, "HEAVY_TOOLS", ()):
+        if not heavy:
             entry["freshness"] = _audit_freshness(raw)
             if audit is not None:
                 audit.record(p, entry)
@@ -1081,29 +1101,25 @@ class Server:
             ctx["gate_warnings"] = gate["hits"]
         if n in GUARD_TOOLS:
             try:
+                from core.session_guard import guard_if_needed
                 guard = guard_if_needed(p)
                 if guard:
                     ctx["guard"] = guard
             except Exception as e:  # noqa: BLE001
                 logger.debug(f"[session] 自动守卫失败: {e}")
-        try:
-            from core.memory_digest import inject_once
-            digest = inject_once(p)
-            if digest is not None:
-                ctx["memory_digest"] = digest
-                entry["memory_digest"] = {
-                    "injected": True,
-                    "available": bool(digest.get("available")),
-                    "items": len(digest.get("items") or []),
-                }
-                # G-A 的事实来源：只有操作记忆 recover 成功才算完成 recover；
-                # 梦单独可用（recovered_from=dream）不代表操作记忆已恢复。
-                if "operation_memory" in str(digest.get("recovered_from") or ""):
-                    from core.session_guard import mark_fact
-                    mark_fact(p, "memory_recovered_at",
-                              {"items": len(digest.get("items") or [])})
-        except Exception as e:  # noqa: BLE001
-            logger.debug(f"[session] 记忆摘要注入失败: {e}")
+        if digest is not None:
+            ctx["memory_digest"] = digest
+            entry["memory_digest"] = {
+                "injected": True,
+                "available": bool(digest.get("available")),
+                "items": len(digest.get("items") or []),
+            }
+            # G-A 的事实来源：只有操作记忆 recover 成功才算完成 recover；
+            # 梦单独可用（recovered_from=dream）不代表操作记忆已恢复。
+            if "operation_memory" in str(digest.get("recovered_from") or ""):
+                from core.session_guard import mark_fact
+                mark_fact(p, "memory_recovered_at",
+                          {"items": len(digest.get("items") or [])})
         entry["freshness"] = _audit_freshness(raw)
         if audit is not None:
             audit.record(p, entry)
