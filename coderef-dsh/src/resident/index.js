@@ -247,8 +247,6 @@ export function createResident({
    * source 下真正做过对比；`no-baseline` 是它自己的"未执行"契约值。
    */
   const CHANGE_SOURCES = new Set(['diff', 'baseline_dir', 'git-auto'])
-  /** 旧形态/包装层可能给出的终态成功标记。 */
-  const TERMINAL_STATUS = new Set(['completed', 'ok', 'success', 'done'])
 
   /**
    * @param {any} settled
@@ -289,9 +287,10 @@ export function createResident({
       return { at, findings, high, verdict: `深检发现 ${findings} 条退化（high ${high}）` }
     }
 
-    // findings=0 时再问一次"这次结论由什么驱动"：没有执行证据就不放行，
-    // 与记忆复核线同口径——宁可这一轮不说，也不说错。
-    const executed = CHANGE_SOURCES.has(source) || TERMINAL_STATUS.has(status)
+    // findings=0 时再问一次"这次结论由什么驱动"：只认内核明确报告的执行来源。
+    // 不再接受 status:'ok'/'completed' 作为逃生口——包装层的成功状态只说明
+    // "调用返回了"，不说明"退化检测跑过"。没有 source 就是未确认。
+    const executed = CHANGE_SOURCES.has(source)
     if (body?.degraded === true) {
       return { at, findings, high, verdict: '深检未确认：内核标记 degraded=true 却未列出发现，本轮不下结论' }
     }

@@ -280,6 +280,17 @@ await check('缺 source 且 findings 为空时不判通过', async () => {
   resident.close()
 })
 
+await check('status:ok / completed 不能替代 source 判通过', async () => {
+  for (const status of ['ok', 'completed', 'success', 'done']) {
+    const resident = guardResident(guardBackend({ status, findings: [], summary: '' }))
+    resident.markDirty()
+    await resident.consolidate('probe')
+    assert.doesNotMatch(resident.summary(), /通过/, `status=${status} 不得判通过`)
+    assert.match(resident.summary(), /深检未确认/, `status=${status}`)
+    resident.close()
+  }
+})
+
 await check('degraded=true 却无发现时不判通过', async () => {
   const resident = guardResident(guardBackend({ findings: [], degraded: true, source: 'diff' }))
   resident.markDirty()
