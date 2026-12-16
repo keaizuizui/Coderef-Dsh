@@ -67,6 +67,117 @@ const VERDICT_DETAIL = Object.freeze({
   unverifiable: '无法核验（无确定性证据）',
 })
 
+/**
+ * The evidence-location contract (borrowed from LangExtract's `char_interval`).
+ *
+ * Every claim gets a span, and "could not locate it" is a first-class, countable
+ * state rather than a silent pass:
+ *
+ *   exact   文件 + 行号都定位到了（`file:line`）
+ *   approx  只定位到文件，核不到行
+ *   none    定位失败：没有文件、文件不存在、或没有任何可定位的证据
+ *
+ * A `confirmed` claim whose span is `none` is not a proof — it is downgraded to
+ * 无法核验 on the way out, so an unlocatable confirmation can never be read as
+ * verified. The aggregate `grounding_rate` makes the gap measurable.
+ */
+
+/** The only three span states; anything else is a caller bug. */
+export const SPAN_STATUS = Object.freeze(['exact', 'approx', 'none'])
+
+/**
+ * Parse `name (path:line)` out of a kernel symbol node locator.
+ * @param {unknown} node
+ * @returns {{ file: string, line: number } | null}
+ */
+function parseNodeLocator(node) {
+  if (typeof node !== 'string') return null
+  const match = node.match(/\(([^()]*?):(\d+)\)\s*$/)
+  if (match === null) return null
+  return { file: match[1], line: Number(match[2]) }
+}
+
+/**
+ * Locate one verified finding's evidence as a span.
+ *
+ * @param {any} finding one entry of `result.results`
+ * @returns {{ file: string, start_line: number | null, end_line: number | null, status: 'exact'|'approx'|'none' }}
+ */
+export function evidenceSpan(finding) {
+  const evidence = finding?.evidence
+  if (evidence === null || typeof evidence !== 'object') {
+    return { file: '', start_line: null, end_line: null, status: 'none' }
+  }
+  const file = typeof evidence.file === 'string' ? evidence.file : ''
+  if (file.length === 0 || evidence.file_found === false) {
+    return { file, start_line: null, end_line: null, status: 'none' }
+  }
+
+  if (Number.isFinite(Number(evidence.line)) && evidence.line !== null) {
+    const line = Math.trunc(Number(evidence.line))
+    return { file, start_line: line, end_line: line, status: 'exact' }
+  }
+
+  // The kernel often reports the location only on a symbol probe. Reading it
+  // from there is still deterministic: the node locator is its own evidence.
+  for (const probe of Array.isArray(evidence.symbols) ? evidence.symbols : []) {
+    if (probe === null || typeof probe !== 'object' || probe.found !== true) continue
+    const located = parseNodeLocator(probe.node)
+    if (located === null) continue
+    return {
+      file: file.length > 0 ? file : located.file,
+      start_line: located.line,
+      end_line: located.line,
+      status: 'exact',
+    }
+  }
+
+  return { file, start_line: null, end_line: null, status: 'approx' }
+}
+
+/** The line the model reads for a span. Never says "已证实". */
+const SPAN_LABEL = Object.freeze({
+  exact: span => `已定位 ${span.file}:${span.start_line}`,
+  approx: span => `仅定位到文件（${span.file}，核不到行，不能作为行级证据）`,
+  none: span => '未定位（没有可核验的文件/行号，不能作为证据）',
+})
+
+/**
+ * Aggregate grounding: how many claims could actually be located.
+ *
+ * A zero denominator reports `rate: null` with a reason, never `0%` — "nothing
+ * to measure" and "nothing located" are different facts.
+ *
+ * @param {Array<{ status: string }>} spans
+ * @returns {{ exact: number, approx: number, none: number, total: number, rate: number | null, reason?: string }}
+ */
+export function groundingRate(spans) {
+  const counts = { exact: 0, approx: 0, none: 0 }
+  for (const span of Array.isArray(spans) ? spans : []) {
+    const status = SPAN_STATUS.includes(span?.status) ? span.status : 'none'
+    counts[status] += 1
+  }
+  const total = counts.exact + counts.approx + counts.none
+  if (total === 0) {
+    return { ...counts, total, rate: null, reason: '不可算：没有可定位的论断' }
+  }
+  return { ...counts, total, rate: counts.exact / total }
+}
+
+/**
+ * The outcome the model may act on, after the location contract is applied:
+ * a `confirmed` claim that cannot be located is not a proof.
+ *
+ * @param {any} finding
+ * @param {{ status: string }} span
+ * @returns {string} one of the OUTCOME_* constants
+ */
+export function effectiveOutcome(finding, span) {
+  const outcome = VERDICT_OUTCOME[finding?.verdict] ?? OUTCOME_UNKNOWN
+  if (outcome === OUTCOME_CONFIRMED && span.status === 'none') return OUTCOME_UNKNOWN
+  return outcome
+}
+
 /** Keys of a finding that the kernel actually reads. */
 const FINDING_KEYS = Object.freeze(['title', 'detail', 'file', 'line', 'rule', 'severity', 'symbols'])
 
@@ -343,10 +454,10 @@ export function shapeVerifyFindings(result, options = {}) {
   }
 
   const results = Array.isArray(result.results) ? result.results : []
+  const spans = results.map(finding => evidenceSpan(finding))
   const counts = { [OUTCOME_CONFIRMED]: 0, [OUTCOME_REFUTED]: 0, [OUTCOME_UNKNOWN]: 0 }
-  for (const finding of results) {
-    const outcome = VERDICT_OUTCOME[finding?.verdict] ?? OUTCOME_UNKNOWN
-    counts[outcome] += 1
+  for (const [index, finding] of results.entries()) {
+    counts[effectiveOutcome(finding, spans[index])] += 1
   }
 
   // Only the buckets that actually hold something are named. A batch of
@@ -361,10 +472,26 @@ export function shapeVerifyFindings(result, options = {}) {
     `论断核验：${results.length} 条 —— ${named.map(([outcome, count]) => `${OUTCOME_LABEL[outcome]} ${count} 条`).join('、')}`,
   ]
 
+  const grounding = groundingRate(spans)
+  headline.push(
+    grounding.rate === null
+      ? `证据定位：${grounding.reason}`
+      : `证据定位率 ${Math.round(grounding.rate * 100)}%（精确 ${grounding.exact} / 仅文件 ${grounding.approx} / 未定位 ${grounding.none}，共 ${grounding.total} 条）`,
+  )
+
   results.forEach((finding, index) => {
     const verdict = typeof finding.verdict === 'string' ? finding.verdict : ''
+    const span = spans[index]
+    const outcome = effectiveOutcome(finding, span)
+    const label = outcome === OUTCOME_CONFIRMED && VERDICT_DETAIL[verdict] !== undefined
+      ? VERDICT_DETAIL[verdict]
+      // A confirmed verdict with no locatable evidence is restated as unknown,
+      // so the paragraph itself cannot be quoted as a proof.
+      : verdict === 'confirmed' && span.status === 'none'
+        ? '无法核验（内核判为已确认，但没有可定位证据，降级）'
+        : (VERDICT_DETAIL[verdict] ?? OUTCOME_LABEL[OUTCOME_UNKNOWN])
     headline.push('')
-    headline.push(`#${index + 1} ${VERDICT_DETAIL[verdict] ?? OUTCOME_LABEL[OUTCOME_UNKNOWN]}｜verdict=${verdict}｜${finding.title ?? ''}`)
+    headline.push(`#${index + 1} ${label}｜verdict=${verdict}｜${finding.title ?? ''}`)
     const meta = []
     if (finding.rule) meta.push(`规则 ${finding.rule}`)
     if (finding.severity) meta.push(`级别 ${finding.severity}`)
@@ -372,6 +499,7 @@ export function shapeVerifyFindings(result, options = {}) {
     headline.push(`   依据：${finding.reason ?? ''}`)
     const evidence = shapeEvidence(finding.evidence, options.projectRoot)
     if (evidence.length > 0) headline.push(`   证据：${evidence}`)
+    headline.push(`   定位：${SPAN_LABEL[span.status](span)}`)
   })
 
   headline.push('')
