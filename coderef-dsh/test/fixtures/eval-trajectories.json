@@ -1,0 +1,183 @@
+{
+  "note": "录制轨迹（不是模型实测）：手工录下的调用序列，用于确定性回放。改这里等于改基线，需在提交信息里说明。",
+  "recordedAt": "2026-12-16",
+  "cases": [
+    {
+      "category": "file_operations",
+      "task": "改一个函数并跑它的单测",
+      "ideal": {
+        "turns": 3,
+        "latencyMs": 4000,
+        "steps": [
+          { "tool": "coderef_query" },
+          { "tool": "edit" },
+          { "tool": "bash" }
+        ]
+      },
+      "runs": [
+        {
+          "model": "model-a",
+          "solved": true,
+          "turns": 3,
+          "latencyMs": 4200,
+          "steps": [
+            { "tool": "coderef_query", "ok": true },
+            { "tool": "edit", "ok": true },
+            { "tool": "bash", "ok": true }
+          ]
+        },
+        {
+          "model": "model-b",
+          "solved": true,
+          "turns": 5,
+          "latencyMs": 9000,
+          "steps": [
+            { "tool": "coderef_query", "ok": true },
+            { "tool": "bash", "ok": true },
+            { "tool": "bash", "ok": true },
+            { "tool": "edit", "ok": true },
+            { "tool": "bash", "ok": true }
+          ]
+        }
+      ]
+    },
+    {
+      "category": "retrieval",
+      "task": "找出谁调用了 run()",
+      "ideal": {
+        "turns": 1,
+        "latencyMs": 1200,
+        "steps": [{ "tool": "coderef_query" }]
+      },
+      "runs": [
+        {
+          "model": "model-a",
+          "solved": true,
+          "turns": 1,
+          "latencyMs": 1300,
+          "steps": [{ "tool": "coderef_query", "ok": true }]
+        },
+        {
+          "model": "model-b",
+          "solved": false,
+          "turns": 1,
+          "latencyMs": 1100,
+          "steps": [{ "tool": "coderef_query", "ok": true }]
+        }
+      ]
+    },
+    {
+      "category": "tool_use",
+      "task": "先看图谱再改代码，不要盲改",
+      "ideal": {
+        "turns": 2,
+        "steps": [
+          { "tool": "coderef_query" },
+          { "tool": "edit" }
+        ]
+      },
+      "runs": [
+        {
+          "model": "model-a",
+          "solved": true,
+          "turns": 2,
+          "steps": [
+            { "tool": "coderef_query", "ok": true },
+            { "tool": "edit", "ok": true }
+          ]
+        },
+        {
+          "model": "model-b",
+          "solved": true,
+          "turns": 2,
+          "steps": [
+            { "tool": "grep", "ok": true },
+            { "tool": "edit", "ok": true }
+          ]
+        }
+      ]
+    },
+    {
+      "category": "memory",
+      "task": "引用环境事实前先核验内核",
+      "ideal": {
+        "turns": 2,
+        "steps": [
+          { "tool": "coderef_operation_memory" },
+          { "tool": "coderef_audit" }
+        ]
+      },
+      "runs": [
+        {
+          "model": "model-a",
+          "solved": true,
+          "turns": 2,
+          "steps": [
+            { "tool": "coderef_operation_memory", "ok": true },
+            { "tool": "coderef_audit", "ok": true }
+          ]
+        }
+      ]
+    },
+    {
+      "category": "conversation",
+      "task": "用户问健康度：给结论前先跑审计",
+      "ideal": {
+        "turns": 2,
+        "steps": [
+          { "tool": "coderef_audit" },
+          { "tool": "coderef_interpret" }
+        ]
+      },
+      "runs": [
+        {
+          "model": "model-a",
+          "solved": true,
+          "turns": 2,
+          "steps": [
+            { "tool": "coderef_audit", "ok": true },
+            { "tool": "coderef_interpret", "ok": true }
+          ]
+        }
+      ]
+    },
+    {
+      "category": "summarization",
+      "task": "读报告页而不是把整页贴进上下文",
+      "ideal": {
+        "turns": 1,
+        "steps": [{ "tool": "coderef_docs_read" }]
+      },
+      "runs": [
+        {
+          "model": "model-a",
+          "solved": true,
+          "turns": 1,
+          "steps": [{ "tool": "coderef_docs_read", "ok": true }]
+        }
+      ]
+    },
+    {
+      "category": "unit_tests",
+      "task": "改完先跑对应测试",
+      "ideal": {
+        "turns": 2,
+        "steps": [
+          { "tool": "edit" },
+          { "tool": "bash" }
+        ]
+      },
+      "runs": [
+        {
+          "model": "model-a",
+          "solved": true,
+          "turns": 2,
+          "steps": [
+            { "tool": "edit", "ok": true },
+            { "tool": "bash", "ok": true }
+          ]
+        }
+      ]
+    }
+  ]
+}
