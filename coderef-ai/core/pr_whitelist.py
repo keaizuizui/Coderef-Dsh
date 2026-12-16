@@ -271,6 +271,21 @@ def list_single_tools() -> list:
     """列出所有可单独运行的审计工具（短名 + 展示名）"""
     return tool_registry.list_single_tools()
 
+def _is_ast_parsable(code_file, ast_parser_ts) -> bool:
+    """该文件是否值得交给 AstParser 预热解析。
+
+    Python 由标准库 ast 负责，JS/TS 由 tree-sitter 后端负责；其余扩展名
+    （markdown/json/图片等）解析必然失败，提前跳过以免把日志刷满。
+    """
+    path = getattr(code_file, "file_path", "") or ""
+    if path.lower().endswith((".py", ".pyi")):
+        return True
+    try:
+        return bool(ast_parser_ts.supports(path))
+    except Exception:  # noqa: BLE001 —— 后端异常时按"不解析"处理
+        return False
+
+
 def _build_kg(project_path: str, analysis) -> dict:
     """构建知识图谱（异步，不影响主流程）"""
     try:
@@ -284,12 +299,18 @@ def _build_kg(project_path: str, analysis) -> dict:
         exclude_dirs = [e["dir"] for e in whitelist_list(project_path)
                         if e.get("dir")]
 
-        # 批量 AST 解析 Python 文件
+        # 批量 AST 解析：Python 走标准库 ast，JS/TS 走 tree-sitter。
+        # 旧实现只挑 `.py`，于是 `coderef_audit` 重建的图谱里 JS/TS 符号全被
+        # 丢掉（节点/ast_files/function 归零），而 `coderef_memory(sync)` 走
+        # AstParser.parse 全量分派、符号齐全。同一事实两套答案，且 audit 是
+        # 6.X 最常用的入口——这正是"安静地没有分析"。这里与 memory 路径同口径：
+        # 交给 AstParser 按扩展名分派，不在这里另设 PL 白名单。
+        from core import ast_parser_ts
+        parse_files = [cf for cf in getattr(analysis, "files", [])
+                       if _is_ast_parsable(cf, ast_parser_ts)]
         ast_results = {}
-        py_files = [cf for cf in getattr(analysis, "files", [])
-                    if getattr(cf, "file_path", "").endswith(".py")]
         parsed_count = 0
-        for cf in py_files:
+        for cf in parse_files:
             file_path = cf.file_path
             try:
                 ar = AstParser().parse(file_path)
@@ -305,7 +326,7 @@ def _build_kg(project_path: str, analysis) -> dict:
         total_assigns = sum(
             len(getattr(ar, "assignments", [])) for ar in ast_results.values())
         logger.info(
-            f"[KG] AST 解析: {parsed_count}/{len(py_files)} 个 Python 文件, "
+            f"[KG] AST 解析: {parsed_count}/{len(parse_files)} 个可解析文件, "
             f"提取 {total_calls} 条 CALLS 边, {total_assigns} 个 Config/Constant 节点"
         )
 

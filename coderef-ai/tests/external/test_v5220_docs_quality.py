@@ -245,6 +245,49 @@ class CallsConsistencyTest(_Base):
                       ("memory_sync_full", "mcp_memory_sync"),
                       f"memory sync 后应有溯源标签: {mem_stats}")
 
+    def test_audit_vs_memory_sync_identical_for_js_ts(self):
+        """真实 JS/TS fixture：audit 与 memory sync 都必须产出符号节点。
+
+        审计报告 P1-02：`_build_kg` 曾只挑 `.py`，于是 `coderef_audit` 重建图谱
+        时把 JS/TS 符号全部丢掉，而 `memory(sync)` 走 AstParser 分派、符号齐全。
+        这里锁住两条路径的一致性，并显式断言 function 节点不为 0。
+        """
+        try:
+            import tree_sitter_javascript  # noqa: F401
+            import tree_sitter_typescript  # noqa: F401
+        except Exception as exc:  # noqa: BLE001 —— 可选语法包缺失时如实跳过
+            self.skipTest(f"需要 tree-sitter JS/TS 语法包（requirements-test.txt）：{exc}")
+
+        p = self.project("js_calls")
+        self.write(p, "src/util.js", "export function helper() { return 1 }\n")
+        self.write(p, "src/main.js",
+                   "import { helper } from './util.js'\n"
+                   "export function run() { return helper() }\n")
+        self.write(p, "src/types.ts",
+                   "export function typed(n: number): number { return n + 1 }\n")
+
+        from core.pr_whitelist import _build_kg
+        analysis = CodeAnalyzer().analyze_project(p, force_reanalyze=True)
+        _build_kg(p, analysis)          # 审计链路
+        audit_stats = CodeKnowledgeGraph(p).get_stats()
+
+        audit_functions = int((audit_stats.get("node_types") or {}).get("function") or 0)
+        self.assertGreaterEqual(
+            audit_functions, 3,
+            f"audit 建图必须包含 JS/TS 顶层函数，实际 {audit_functions}: {audit_stats}")
+        self.assertGreaterEqual(
+            int(audit_stats.get("ast_files") or 0), 3,
+            f"ast_files 必须覆盖全部可解析文件: {audit_stats}")
+
+        MemoryLayer().sync(p, mode="full")   # 记忆链路
+        mem_stats = CodeKnowledgeGraph(p).get_stats()
+
+        for key in ("node_count", "edge_count", "calls", "ast_files"):
+            self.assertEqual(
+                int(audit_stats.get(key) or 0), int(mem_stats.get(key) or 0),
+                f"{key} 在 JS/TS 两条建图路径不一致: "
+                f"audit={audit_stats.get(key)}, mem={mem_stats.get(key)}")
+
 
 class V5221RemainderTest(unittest.TestCase):
     """v5.21.21 残留处置：元数据真实总数 / 入口优先采样 / 强特征推理链 / 旧页清理。"""
