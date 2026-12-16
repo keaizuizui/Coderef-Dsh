@@ -8,7 +8,16 @@
  *
  * Cached because it scans the environment: the facts change on the scale of
  * machines, not turns.
+ *
+ * 12-16 补的一层（Graphiti 的 episode + 事实有效期）：每轮扫描记一条 episode，
+ * 事实都指向它；同一事实再次被看到时旧记录**失效而非删除**。所以「这条环境事实
+ * 是什么时候学到的、依据哪次扫描、有没有被推翻」查得回来。注入只列仍然有效的
+ * 事实，太久的标「过期未复核」——不把旧观测当永远新鲜。
  */
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+
+import { DEFAULT_MAX_AGE_MS, createEpisodeStore } from './episode.js'
 
 /** Facts beyond this count crowd the digest without adding decisions. */
 const MAX_ITEMS = 8
@@ -21,29 +30,43 @@ const METADATA = new Set(['source', 'side_dirs', 'recovered_from', 'updated_at']
  * @param {{ call: Function, available: boolean, start: Function }} options.backend
  * @param {() => string} options.projectRoot
  * @param {number} [options.ttlMs]
+ * @param {any} [options.episodeStore] 注入的 episode 存储（单测用；缺省按项目根建）
+ * @param {any} [options.log]
+ * @param {number} [options.maxAgeMs] 事实多久没被复核就标「需复核」
  * @returns {() => Promise<string>}
  */
-export function createMemoryDigest({ backend, projectRoot, ttlMs = 600_000 }) {
+export function createMemoryDigest({ backend, projectRoot, ttlMs = 600_000, episodeStore, log, maxAgeMs = DEFAULT_MAX_AGE_MS }) {
   let cached = ''
   let at = 0
   let inFlight = null
 
   /**
-   * @param {any} response
+   * 项目根存在才落盘：单测里的 '/proj' 不该被创建，也不该刷一屏告警。
+   * 根不存在时退化为进程内存储（仍然能做 episode 溯源）。
    * @returns {string}
    */
-  function format(response) {
+  function episodeFile() {
+    const root = typeof projectRoot === 'function' ? projectRoot() : projectRoot
+    if (typeof root !== 'string' || root.length === 0) return ''
+    return existsSync(root) ? join(root, '.coderef', 'dsh', 'memory-episodes.jsonl') : ''
+  }
+
+  const store = episodeStore ?? createEpisodeStore({ file: episodeFile(), log })
+
+  /**
+   * Pull the fact items out of whatever shape the kernel answered with.
+   * @param {any} response
+   * @returns {Array<{ kind: string, text: string }>}
+   */
+  function itemsOf(response) {
     const digest = response?.context?.memory_digest ?? response?.memory_digest ?? response
-    if (digest === null || typeof digest !== 'object') return ''
+    if (digest === null || typeof digest !== 'object') return []
     const items = Array.isArray(digest.items) ? digest.items : []
-    if (items.length === 0) return ''
-    const lines = items
+    return items
       .filter(item => !METADATA.has(String(item?.kind ?? '')))
+      .filter(item => typeof item?.text === 'string' && item.text.trim().length > 0)
       .slice(0, MAX_ITEMS)
-      .map(item => (typeof item?.text === 'string' ? `- ${item.kind ?? '事实'}：${item.text}` : ''))
-      .filter(line => line.length > 0)
-    if (lines.length === 0) return ''
-    return ['[记忆] 环境事实（确定性扫描，非模型推断）', ...lines].join('\n')
+      .map(item => ({ kind: String(item.kind ?? '事实'), text: item.text.trim() }))
   }
 
   return async function memoryDigest() {
@@ -58,7 +81,18 @@ export function createMemoryDigest({ backend, projectRoot, ttlMs = 600_000 }) {
           { action: 'recover', project_path: projectRoot() },
           { timeoutMs: 30_000 },
         )
-        const text = format(response)
+        const items = itemsOf(response)
+        if (items.length > 0) {
+          // episode 先落，再渲染：渲染读的是「当前仍然有效的事实」，
+          // 不是这一轮的原始返回——被推翻的旧事实不该再出现在注入里。
+          store.recordEpisode({
+            source: 'operation_memory',
+            trigger: 'refresh',
+            session: 'global',
+            items,
+          })
+        }
+        const text = store.render({ maxItems: MAX_ITEMS, maxAgeMs })
         if (text.length > 0) {
           cached = text
           at = Date.now()
