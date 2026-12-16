@@ -62,9 +62,9 @@ export function writeCanvas({
   const jsonPath = join(canvasDir, BOARD_DATA_FILE)
 
   mkdirSync(canvasDir, { recursive: true })
-  let written = false
-  written = writeIfChanged(htmlPath, html, { exists, writeFile }) || written
-  written = writeIfChanged(jsonPath, jsonText, { exists, writeFile }) || written
+  const wroteHtml = writeIfChanged(htmlPath, html, { exists, writeFile })
+  const wroteJson = writeIfChanged(jsonPath, jsonText, { exists, writeFile })
+  const written = wroteHtml || wroteJson
 
   return {
     ok: true,

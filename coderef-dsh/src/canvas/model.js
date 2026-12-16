@@ -105,7 +105,8 @@ export function makeAction({
   status = null, kind = 'action', evidence = '', note = '',
 }) {
   const resolvedAnchor = anchor ?? anchorOf(node)
-  const hasAnchor = isNonEmptyString(resolvedAnchor?.raw) || isNonEmptyString(module)
+  // 只有真实 anchor（file#Lx）才算代码落点；光有模块名不算——那只是"知道在哪个模块"。
+  const hasAnchor = isNonEmptyString(resolvedAnchor?.raw)
   const effectiveStatus = hasAnchor ? status : null
   return {
     id,

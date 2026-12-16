@@ -147,7 +147,6 @@ export function assembleModel({
   }
 
   const moduleToBoard = new Map()
-  const stepBoards = new Map()
   let flow = null
   let declaredPairLabels = new Map()
 
@@ -220,7 +219,6 @@ export function assembleModel({
         ? `role:${roleIds[0]}`
         : (modules.map(module => moduleToBoard.get(module)).find(Boolean) ?? '')
       if (board === '') board = addUnassigned().id
-      stepBoards.set(step.id, board)
       const node = modules.map(module => nodes.get(module)).find(Boolean) ?? null
       const status = pickStatus(statusMap, modules)
       const anchor = node === null ? null : anchorOf(node)
@@ -439,9 +437,6 @@ export function assembleModel({
   if (replay !== null) {
     const entryBoard = replay.steps.find(step => step.board !== null)?.board
       ?? boards[0]?.id
-    const orderText = replay.orderConfirmed
-      ? '这条链的顺序全部确证。'
-      : `这条链只证明了「覆盖」，没有证明「按序执行」：${confirmedSteps}/${replay.steps.length} 步顺序确证。`
     try {
       cards.push(makeConclusion({
         id: 'conclusion:replay',
@@ -456,7 +451,6 @@ export function assembleModel({
     } catch (error) {
       conflicts.push({ kind: 'conclusion', detail: `结论卡没能生成：${String(error?.message ?? error)}` })
     }
-    void orderText
   } else if (replayInput !== null && replayInput !== undefined) {
     notes.push('这次传了回放入口，但内核没有给出任何步骤：回放不可用，卡片一律标「未跑路径」。')
   } else {
