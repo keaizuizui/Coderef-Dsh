@@ -937,6 +937,25 @@ check('已知少拦（不算通过）：.tsx JSX 文本里的撇号会吞掉同�
   assert.equal(reason, undefined, '已知少拦：命中说明 JSX 词法边界已变化，请更新测试与文档')
 })
 
+seed('src/guard-view.tsx', [
+  'export function load(client: any, x: string) {',
+  '  const clean = validate(x)',
+  '  return client.get("/x", { retries: 3, timeout: 1000, clean })',
+  '}',
+].join('\n'))
+
+check('.tsx 的校验与重试/超时退化同样被 CHANGE-03/04 拦住', () => {
+  const noGuard = guard({
+    name: 'write',
+    arguments: {
+      file_path: 'src/guard-view.tsx',
+      content: 'export function load(client: any, x: string) {\n  return client.get("/x", { clean: x })\n}\n',
+    },
+  })
+  assert.ok(noGuard, '.tsx 删掉校验/重试应被拒绝')
+  assert.match(noGuard, /CHANGE-0[234]/)
+})
+
 seed('src/quoted-retry.js', [
   'const cfg = { "retry": 3, "timeout": 1000 }',
   'export function read() {',
@@ -944,10 +963,8 @@ seed('src/quoted-retry.js', [
   '}',
 ].join('\n'))
 
-check('已知少拦（不算通过）：删除引号键里的 retry/timeout 不触发 CHANGE-04', () => {
-  // 信号计数走词法剥离后的文本，引号键被当作字符串跳过，删掉它不判退化。
-  // 这是有意的取舍：宁可少拦，也不把注释/字符串里的一句话当成「保护还在」。
-  // 见 README「已知限制」；命中说明口径变了，要同步文档与这条用例。
+check('引号键里的 retry/timeout 被删除，按 CHANGE-04 拦截', () => {
+  // 引号键是真实配置名，不能被当成普通字符串整段剥离。
   const reason = guard({
     name: 'write',
     arguments: {
@@ -960,7 +977,45 @@ check('已知少拦（不算通过）：删除引号键里的 retry/timeout 不�
       ].join('\n'),
     },
   })
-  assert.equal(reason, undefined, '已知少拦：命中说明引号键的信号计数口径变了，请更新测试与文档')
+  assert.ok(reason)
+  assert.match(reason, /CHANGE-04/)
+})
+
+seed('src/quoted-retry.py', [
+  'CFG = {"retry": 3, "timeout": 1000}',
+  'def read():',
+  '    return CFG',
+].join('\n'))
+
+check('Python 字典的引号键同样计入 CHANGE-04', () => {
+  const reason = guard({
+    name: 'write',
+    arguments: {
+      file_path: 'src/quoted-retry.py',
+      content: 'CFG = {}\ndef read():\n    return CFG\n',
+    },
+  })
+  assert.ok(reason)
+  assert.match(reason, /CHANGE-04/)
+})
+
+check('字符串值/三元里的 retry 不被当成键（不误伤）', () => {
+  // 非键位（前一个有效字符不是 `{` / `,`）仍按字符串剥离，删掉不判退化。
+  seed('src/quoted-values.js', [
+    'export const pick = flag => (flag ? "retry" : "timeout")',
+    'const label = "retry: 3"',
+    'export const describe = () => label',
+  ].join('\n'))
+  assert.equal(guard({
+    name: 'write',
+    arguments: {
+      file_path: 'src/quoted-values.js',
+      content: [
+        'export const pick = flag => flag',
+        'export const describe = () => "ok"',
+      ].join('\n'),
+    },
+  }), undefined)
 })
 
 console.log(`\n${passed} checks passed`)

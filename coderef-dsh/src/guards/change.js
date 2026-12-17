@@ -423,6 +423,8 @@ export function languageOf(path) {
  *   `{{` / `}}` 视作转义、不保留；`//` 是整除，不动。
  *
  * 注释与字符串被替换成空格，只保证不吞代码，不保证行号准确。
+ * 例外：对象/字典的引号键（`{ "retry": 3 }`、`{"timeout": 1}`）按标识符保留，
+ * 否则删掉整行配置时信号会一起消失，CHANGE-03~05 就看不到这次退化。
  *
  * @param {string} text
  * @param {'javascript'|'python'} [language]
@@ -436,18 +438,57 @@ export function stripStrings(text, language = 'javascript') {
 
   const emit = ch => out.push(ch)
 
+  /** 下一个非空白源字符（判断引号串是否处在键位）。 */
+  function nextSignificant(pos) {
+    let k = pos
+    while (k < n && /\s/.test(src[k])) k += 1
+    return k < n ? src[k] : ''
+  }
+
+  /** 已输出内容里的上一个非空白字符。 */
+  function prevSignificant() {
+    let k = out.length - 1
+    while (k >= 0 && /\s/.test(out[k])) k -= 1
+    return k >= 0 ? out[k] : ''
+  }
+
+  /**
+   * 引号串的常规处理是把整段替换成空格（注释/字符串里的 retry 不算能力）。
+   * 但对象/字典的**引号键**是真实配置名，`{ "retry": 3 }` 被整段清掉后，
+   * 删掉它就不会触发 CHANGE-04——这是已知少拦。
+   *
+   * 只放过「纯标识符 + 前一个有效字符是 `{` 或 `,` + 后面紧跟 `:`」这一种形状：
+   * 字符串值、三元表达式、切片下标都不满足，仍按字符串剥离。
+   *
+   * @param {number} start opening quote position
+   * @param {number} end position after the closing quote
+   * @param {RegExp} ident allowed identifier shape for this language
+   */
+  function emitString(start, end, ident) {
+    const content = src.slice(start + 1, end - 1)
+    const prev = prevSignificant()
+    if (ident.test(content) && (prev === '{' || prev === ',') && nextSignificant(end) === ':') {
+      emit(content)
+      return
+    }
+    emit(' ')
+  }
+
   // ----- JavaScript / TypeScript -----
 
   function jsString(quote) {
+    const start = i
     i += 1
+    let closed = false
     while (i < n) {
       const ch = src[i]
       if (ch === '\\') { i += 2; continue }
-      if (ch === quote) { i += 1; break }
+      if (ch === quote) { i += 1; closed = true; break }
       if (ch === '\n') break
       i += 1
     }
-    emit(' ')
+    if (closed) emitString(start, i, /^[A-Za-z_$][\w$]*$/)
+    else emit(' ')
   }
 
   function jsRegex() {
@@ -538,9 +579,11 @@ export function stripStrings(text, language = 'javascript') {
   }
 
   function pyString(isF) {
+    const start = i
     const quote = src[i]
     const triple = src[i + 1] === quote && src[i + 2] === quote
     i += triple ? 3 : 1
+    let closed = false
     while (i < n) {
       const ch = src[i]
       if (ch === '\\') { i += 2; continue }
@@ -555,17 +598,20 @@ export function stripStrings(text, language = 'javascript') {
       if (isF && ch === '}' && src[i + 1] === '}') { i += 2; continue }
       if (ch === quote) {
         if (triple) {
-          if (src[i + 1] === quote && src[i + 2] === quote) { i += 3; break }
+          if (src[i + 1] === quote && src[i + 2] === quote) { i += 3; closed = true; break }
           i += 1
           continue
         }
         i += 1
+        closed = true
         break
       }
       if (!triple && ch === '\n') break
       i += 1
     }
-    emit(' ')
+    // 三引号是文档/多行文本，不可能是字典键；只有单行普通串才做键位判断。
+    if (closed && !triple) emitString(start, i, /^[A-Za-z_]\w*$/)
+    else emit(' ')
   }
 
   function pyCode(stopAtBrace) {
