@@ -350,4 +350,51 @@ const python = resolvedPython.python
   }
 }
 
+console.log('\n# spill envelope')
+{
+  // 内核把 >10KB 的结果落盘，只回 {note,file_path,chars}。旧实现直接读 res.kg，
+  // 一次成功刷新因此被报成「节点 0 / 边 0」（真实项目 measured 33KB）。
+  const root = mkdtempSync(join(tmpdir(), 'coderef-keeper-spill-'))
+  const spillPath = join(root, 'sync_spill.json')
+  writeFileSync(spillPath, JSON.stringify({
+    status: 'ok',
+    mode: 'incr',
+    synced_files: 2,
+    changed_files: ['src/a.js', 'src/b.js'],
+    kg_incremental: true,
+    kg: { nodes: 42, edges: 77, errors: [], built_mode: 'incremental' },
+  }), 'utf8')
+  const backend = fakeKernel(() => ({
+    note: '结果较大，已落盘（避免 MCP 转义膨胀）。请用 Read 读取文件内容。',
+    file_path: spillPath,
+    chars: 33_000,
+  }))
+  const keeper = createGraphKeeper({ backend, projectRoot: '/p', log: quiet, options: { watch: false, debounceMs: 10, minIntervalMs: 0 } })
+  const outcome = await keeper.refresh('test')
+  await check('a spilled sync result is unwrapped: real node/edge counts, not 0/0', () => {
+    assert.equal(outcome.ok, true)
+    assert.match(keeper.summary(), /节点 42 \/ 边 77/)
+    assert.equal(keeper.status().last.nodes, 42)
+    assert.equal(keeper.status().last.edges, 77)
+    assert.equal(keeper.status().last.mode, 'incremental')
+  })
+  keeper.close()
+}
+
+{
+  // 反例：落盘文件读不回来时如实说「读不回」，不得伪造 0/0 结论
+  const backend = fakeKernel(() => ({
+    note: '结果较大，已落盘。',
+    file_path: '/definitely/not/here/sync_spill.json',
+    chars: 33_000,
+  }))
+  const keeper = createGraphKeeper({ backend, projectRoot: '/p', log: quiet, options: { watch: false, debounceMs: 10, minIntervalMs: 0 } })
+  await keeper.refresh('test')
+  await check('an unreadable spill is reported, never fabricated as 0/0', () => {
+    assert.match(keeper.summary(), /读不回/)
+    assert.doesNotMatch(keeper.summary(), /节点 0 \/ 边 0/)
+  })
+  keeper.close()
+}
+
 console.log(`\n${passed} checks passed\n`)

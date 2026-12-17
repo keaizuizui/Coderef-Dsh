@@ -13,7 +13,7 @@
  * summary line for the next turn. Every failure stays inside `lastError`; the
  * graph being stale is never allowed to break a turn.
  */
-import { watch } from 'node:fs'
+import { readFileSync, watch } from 'node:fs'
 
 /** Source files worth re-parsing. Anything else is not a graph input. */
 const SOURCE_EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py'])
@@ -132,6 +132,27 @@ export function createGraphKeeper({ backend, projectRoot, log, options = {} }) {
   }
 
   /**
+   * 内核把大结果落盘后只回 `{note, file_path, chars}` 信封（core/mcp_server.py
+   * `_ok`，超过 10KB 即落盘）。信封里没有 kg/status，直接按它读会把一次成功的
+   * 刷新报成「节点 0 / 边 0」。这里把载荷读回来再取真实计数；读不回来返回
+   * undefined，由调用方如实说明，绝不伪造 0/0。
+   * @param {any} payload
+   * @returns {any | undefined}
+   */
+  function unwrapSpill(payload) {
+    if (payload === null || typeof payload !== 'object') return undefined
+    const path = payload.file_path
+    if (typeof path !== 'string' || path.length === 0) return undefined
+    try {
+      const parsed = JSON.parse(readFileSync(path, 'utf8'))
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
+    } catch {
+      return undefined
+    }
+    return undefined
+  }
+
+  /**
    * Turn a kernel sync envelope into one honest line. Full vs incremental is
    * read from the kernel, never assumed: a cold start *is* a full rebuild and
    * the summary says so.
@@ -142,26 +163,39 @@ export function createGraphKeeper({ backend, projectRoot, log, options = {} }) {
     if (res === null || typeof res !== 'object') {
       return { at, text: '已触发刷新（内核未返回结构化结果）', mode: 'unknown', nodes: 0, edges: 0, changed: 0, status: 'unknown' }
     }
-    const kg = res.kg && typeof res.kg === 'object' ? res.kg : {}
+    const spilled = typeof res.file_path === 'string' && res.file_path.length > 0
+    const payload = spilled ? unwrapSpill(res) : res
+    if (payload === undefined) {
+      return {
+        at,
+        text: `刷新结果已落盘但读不回（${res.file_path}），节点 / 边计数未知`,
+        mode: 'unknown',
+        nodes: 0,
+        edges: 0,
+        changed: 0,
+        status: 'unknown',
+      }
+    }
+    const kg = payload.kg && typeof payload.kg === 'object' ? payload.kg : {}
     const nodes = Number(kg.nodes ?? 0)
     const edges = Number(kg.edges ?? 0)
-    const changed = Array.isArray(res.changed_files) ? res.changed_files.length : Number(res.synced_files ?? 0)
-    const status = String(res.status ?? 'unknown')
-    const incremental = res.kg_incremental === true || kg.built_mode === 'incremental'
+    const changed = Array.isArray(payload.changed_files) ? payload.changed_files.length : Number(payload.synced_files ?? 0)
+    const status = String(payload.status ?? 'unknown')
+    const incremental = payload.kg_incremental === true || kg.built_mode === 'incremental'
     const mode = incremental ? 'incremental' : 'full'
 
     let text
     if (status === 'error') {
-      text = `刷新失败：${res.message ?? '未知错误'}`
+      text = `刷新失败：${payload.message ?? '未知错误'}`
     } else if (status === 'partial_failed') {
-      const first = Array.isArray(res.errors) && res.errors.length > 0 ? res.errors[0] : '未知错误'
+      const first = Array.isArray(payload.errors) && payload.errors.length > 0 ? payload.errors[0] : '未知错误'
       text = `部分失败：${first}`
     } else if (incremental && changed === 0) {
       text = `已是最新，无变更（节点 ${nodes} / 边 ${edges}）`
     } else if (incremental) {
       text = `增量刷新 ${changed} 个文件（节点 ${nodes} / 边 ${edges}）`
     } else {
-      text = `全量重建（节点 ${nodes} / 边 ${edges}，共 ${Number(res.total_files ?? 0)} 文件）`
+      text = `全量重建（节点 ${nodes} / 边 ${edges}，共 ${Number(payload.total_files ?? 0)} 文件）`
     }
     return { at, text, mode, nodes, edges, changed, status }
   }
