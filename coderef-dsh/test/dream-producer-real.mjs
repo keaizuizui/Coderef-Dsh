@@ -6,9 +6,9 @@
  *
  *   - `eval_replay` 是确定性 job（无 Key 时是纯指标，有 Key 只多一段软摘要），
  *     生产器触发它 → 内核写 `.coderef/dream/evals/<id>.json` → `action=evals` 读回；
- *   - 草稿类 job 需要 LLM 才能生成，本环境没有 Key 时内核会诚实 SKIP，
- *     所以草稿这一侧验的是「内核自己格式的草稿能被 `action=drafts` 读回」
- *     （写入器属于内核；宿主只负责触发，触发路径由 `dream-producer.mjs` 的假内核用例覆盖）。
+ *   - 草稿链路的真端到端（生产器触发 → 内核调 LLM → drafts 读回同一句话）
+ *     见 `dream-draft-e2e.mjs`：本地 OpenAI 兼容 stub，CI 可跑；本文件只验
+ *     「内核自己格式的草稿能被 `action=drafts` 读回」，不重复造第二条链。
  *
  * 环境不满足（没有内核解释器/源码）时打印明确 SKIP 并 exit 0，绝不报 PASS。
  */
