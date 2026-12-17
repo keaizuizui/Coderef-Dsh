@@ -1,0 +1,171 @@
+/**
+ * 侧栏画布列表的 Host 侧：清单扫描与只读路由。
+ *
+ * 重点：
+ *   1. 只列 `.coderef/canvas/` 下真实存在的直接 `.html` 文件（不递归、不列隐藏文件）；
+ *   2. 排序按真实 mtime 倒序；
+ *   3. 读不出嵌入数据的文件仍然列出（parseOk:false），不伪造 0，也不隐藏；
+ *   4. 路由只读、不接受路径参数，非 GET 一律 405。
+ */
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { listCanvases, parseCanvasHtml } from '../src/canvas/manifest.js'
+import { CANVAS_ROUTE_PATH, createCanvasRouteHandler, registerCanvasRoute } from '../src/canvas/route.js'
+
+let passed = 0
+const check = async (label, fn) => {
+  await fn()
+  passed += 1
+  console.log(`  ok  ${label}`)
+}
+
+const root = mkdtempSync(join(tmpdir(), 'coderef-canvas-list-'))
+process.on('exit', () => rmSync(root, { recursive: true, force: true }))
+const canvasDir = join(root, '.coderef', 'canvas')
+mkdirSync(canvasDir, { recursive: true })
+
+/** 造一份"本产品生成的那种" HTML：指纹注释 + 单行 DATA + 固定分隔。 */
+function canvasHtml({ title = 'CodeRef · 业务画布', mode = 'declared', boards = 3, cards = 9, arrows = 2, conflicts = 0, fingerprint = 'abcdef0123456789' } = {}) {
+  const data = {
+    version: 1,
+    mode,
+    title,
+    boards: Array.from({ length: boards }, (_, i) => ({ id: `b${i}` })),
+    cards: Array.from({ length: cards }, (_, i) => ({ id: `c${i}` })),
+    arrows: Array.from({ length: arrows }, (_, i) => ({ id: `a${i}` })),
+    conflicts: Array.from({ length: conflicts }, (_, i) => ({ id: `x${i}`, detail: '冲突' })),
+    unannotated: { count: 115 },
+  }
+  return `<!DOCTYPE html><html><head><!-- coderef-canvas:${fingerprint} --></head><body>`
+    + `\n<script>\nconst DATA = ${JSON.stringify(data)};\nconst boardById = new Map(DATA.boards.map(b => [b.id, b]));\n</script></body></html>`
+}
+
+console.log('\n# 画布清单：真实文件 / 排序 / 容错 / 只读路由')
+
+await check('1. 目录不存在 → 空列表且 ok（不是错误，也不是伪造条目）', () => {
+  const emptyRoot = mkdtempSync(join(tmpdir(), 'coderef-canvas-empty-'))
+  process.on('exit', () => rmSync(emptyRoot, { recursive: true, force: true }))
+  const result = listCanvases({ projectRoot: emptyRoot })
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.files, [])
+})
+
+await check('2. 解析嵌入数据：板/卡/方向/冲突/口径/指纹', () => {
+  const parsed = parseCanvasHtml(canvasHtml({ boards: 5, cards: 35, arrows: 6, conflicts: 1, mode: 'heuristic' }))
+  assert.equal(parsed.ok, true)
+  assert.equal(parsed.data.mode, 'heuristic')
+  assert.equal(parsed.data.boards.length, 5)
+  assert.equal(parsed.fingerprint, 'abcdef0123456789')
+})
+
+await check('3. 只列直接 .html：隐藏文件、非 html、子目录一律不列', () => {
+  writeFileSync(join(canvasDir, 'boards.html'), canvasHtml({ cards: 9 }))
+  writeFileSync(join(canvasDir, '.hidden.html'), canvasHtml())
+  writeFileSync(join(canvasDir, 'notes.txt'), 'x')
+  mkdirSync(join(canvasDir, 'nested'))
+  writeFileSync(join(canvasDir, 'nested', 'inner.html'), canvasHtml())
+  const result = listCanvases({ projectRoot: root })
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.files.map(item => item.file), ['boards.html'])
+})
+
+await check('4. 排序按真实 mtime 倒序；同 mtime 按文件名升序', () => {
+  writeFileSync(join(canvasDir, 'old.html'), canvasHtml({ boards: 2, cards: 3 }))
+  writeFileSync(join(canvasDir, 'new.html'), canvasHtml({ mode: 'heuristic', boards: 4, cards: 12 }))
+  utimesSync(join(canvasDir, 'old.html'), new Date('2026-12-01T10:00:00Z'), new Date('2026-12-01T10:00:00Z'))
+  utimesSync(join(canvasDir, 'new.html'), new Date('2026-12-16T10:00:00Z'), new Date('2026-12-16T10:00:00Z'))
+  utimesSync(join(canvasDir, 'boards.html'), new Date('2026-12-10T10:00:00Z'), new Date('2026-12-10T10:00:00Z'))
+  const files = listCanvases({ projectRoot: root }).files
+  assert.deepEqual(files.map(item => item.file), ['new.html', 'boards.html', 'old.html'])
+  assert.equal(files[0].mode, 'heuristic')
+  assert.equal(files[0].cards, 12)
+  assert.equal(files[0].mtime, new Date('2026-12-16T10:00:00Z').getTime())
+})
+
+await check('5. 读不出数据的 HTML 仍然列出（parseOk:false + 原因），不隐藏、不编 0', () => {
+  writeFileSync(join(canvasDir, 'broken.html'), '<!doctype html><html><body>不是画布</body></html>')
+  utimesSync(join(canvasDir, 'broken.html'), new Date('2026-12-05T10:00:00Z'), new Date('2026-12-05T10:00:00Z'))
+  const item = listCanvases({ projectRoot: root }).files.find(entry => entry.file === 'broken.html')
+  assert.ok(item, '真实存在的文件必须出现在列表里')
+  assert.equal(item.parseOk, false)
+  assert.match(item.reason, /没有嵌入数据/)
+  assert.equal('boards' in item, false, '解析失败不许补一个假的 0')
+})
+
+await check('6. 路由：GET 返回真实列表；非 GET → 405 且带 Allow', async () => {
+  const handler = createCanvasRouteHandler({ projectRoot: root })
+  const get = await callRoute(handler, 'GET')
+  assert.equal(get.status, 200)
+  assert.equal(get.headers['content-type'], 'application/json; charset=utf-8')
+  assert.equal(get.headers['cache-control'], 'no-store')
+  assert.equal(get.body.ok, true)
+  assert.equal(get.body.project, root.split(/[/\\]/).pop())
+  assert.equal(get.body.files[0].file, 'new.html')
+  const post = await callRoute(handler, 'POST')
+  assert.equal(post.status, 405)
+  assert.equal(post.headers.allow, 'GET, HEAD')
+})
+
+await check('7. 路由：项目根缺失 → 500 并说明原因（不返回空列表冒充"没有画布"）', async () => {
+  const handler = createCanvasRouteHandler({ projectRoot: '   ' })
+  const response = await callRoute(handler, 'GET')
+  assert.equal(response.status, 500)
+  assert.equal(response.body.ok, false)
+  assert.match(response.body.error, /项目根缺失/)
+})
+
+await check('8. 注册：宿主没有 webServer 时如实不注册', () => {
+  const result = registerCanvasRoute({ ctx: {}, projectRoot: root })
+  assert.equal(result.registered, false)
+  assert.match(result.reason, /webServer/)
+})
+
+await check('9. 注册：有 webServer 时注册 exact 路由，默认要求已登录 Peer', () => {
+  const routes = []
+  const ctx = {
+    webServer: {
+      register(route) {
+        routes.push(route)
+        return () => { routes.pop() }
+      },
+    },
+  }
+  const result = registerCanvasRoute({ ctx, projectRoot: root })
+  assert.equal(result.registered, true)
+  assert.equal(routes.length, 1)
+  assert.equal(routes[0].kind, 'exact')
+  assert.equal(routes[0].path, CANVAS_ROUTE_PATH)
+  assert.equal(routes[0].auth, 'required')
+  assert.equal(typeof routes[0].handler, 'function')
+  result.dispose()
+  assert.equal(routes.length, 0)
+})
+
+console.log(`\n${passed} checks passed`)
+
+/** 直接调用 handler，收集状态码/头/JSON 正文。 */
+async function callRoute(handler, method) {
+  const headers = {}
+  let status = 0
+  let text = ''
+  const res = {
+    set statusCode(value) { status = value },
+    get statusCode() { return status },
+    setHeader(name, value) { headers[name.toLowerCase()] = value },
+    end(body) { text = body ?? '' },
+  }
+  await handler({ method }, res)
+  let body = null
+  if (text.length > 0) {
+    try {
+      body = JSON.parse(text)
+    } catch (error) {
+      // 路由返回不可解析的正文是缺陷，必须让本文件红掉，不能当成"没有正文"。
+      throw new Error(`路由正文不是 JSON：${String(error?.message ?? error)}`)
+    }
+  }
+  return { status, headers, body }
+}

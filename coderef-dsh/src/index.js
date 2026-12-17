@@ -38,6 +38,7 @@ import { createCallHistory, createParamRuleGuard, loadRulePack } from './guards/
 import { buildRetrofitSignTool } from './tools/declarations/retrofit-sign.js'
 import { buildGovConfirmTool } from './tools/declarations/gov-confirm-tool.js'
 import { createCanvasAnnotateTool } from './tools/declarations/canvas-annotate.js'
+import { CANVAS_ROUTE_PATH, registerCanvasRoute } from './canvas/route.js'
 import { buildAssetChainTool } from './tools/declarations/asset-chain-tool.js'
 import { touchedPaths } from './guards/patch.js'
 import { loadIntents } from './intent/load.js'
@@ -999,6 +1000,23 @@ export async function apply(ctx, config = {}) {
         }
       }
     }
+  }
+
+  // 画布清单路由（侧栏「画布」区块的唯一数据源）：只读 `.coderef/canvas/` 下的真实文件。
+  // 宿主没有 webServer（CLI/TUI）时如实不注册，侧栏会显示「读不到画布列表」而
+  // 不是「还没有画布」——后者会把"没有接口"误报成"没有产物"。
+  try {
+    const route = registerCanvasRoute({ ctx, projectRoot: () => projectRoot, log })
+    if (route.registered === true) {
+      log.info?.(`coderef-dsh: canvas list route registered (${CANVAS_ROUTE_PATH})`)
+      if (typeof route.dispose === 'function' && typeof ctx.effect === 'function') {
+        ctx.effect(() => () => route.dispose())
+      }
+    } else {
+      log.debug?.(`coderef-dsh: canvas list route not registered: ${String(route.reason ?? '未知原因')}`)
+    }
+  } catch (error) {
+    log.warn?.(`coderef-dsh: 画布清单路由接线失败：${String(error?.message ?? error)}`)
   }
 
   // 只读度量报告：默认开启（不改动任何判定，只查询已落盘证据）。
