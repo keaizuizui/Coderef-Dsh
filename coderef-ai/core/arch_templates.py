@@ -183,6 +183,24 @@ def detect_template(project_path: str):
     return None
 
 
+# 工作区容器目录：其直接子目录是 monorepo 的成员包（pnpm/npm workspaces 约定）
+_WORKSPACE_CONTAINERS = {"packages", "apps", "libs", "modules", "services", "workspaces"}
+
+
+def _is_workspace_package(project_path: str, rel: str) -> bool:
+    """rel 是否是一个工作区成员包（`packages/<x>` 且自带 package.json/pyproject）。
+
+    monorepo 里 `packages/docs` 是真实代码包，不能因为目录名叫 docs 就按通用
+    文档目录跳过（否则自动定标的 target_modules 漏掉整个包）。
+    """
+    parent = rel.rsplit("/", 1)[-2] if rel.count("/") >= 1 else ""
+    if parent.lower() not in _WORKSPACE_CONTAINERS:
+        return False
+    full = os.path.join(project_path, rel)
+    return (os.path.isfile(os.path.join(full, "package.json"))
+            or os.path.isfile(os.path.join(full, "pyproject.toml")))
+
+
 def _expand_module_specs(project_path: str, top_dir: str, max_depth: int = 5) -> list:
     """把顶层目录名展开为模块级相对路径 spec，用于覆盖其下整棵子树的命中。
 
@@ -214,7 +232,8 @@ def _expand_module_specs(project_path: str, top_dir: str, max_depth: int = 5) ->
             full_e = os.path.join(full, e)
             rel_e = f"{rel}/{e}"
             if os.path.isdir(full_e):
-                if e in ("test", "tests") or _is_common_dir(e):
+                if e in ("test", "tests") or (
+                        _is_common_dir(e) and not _is_workspace_package(project_path, rel_e)):
                     continue
                 # libs 依赖启发：libs 目录内的 npm 包子目录（直接含 package.json）→ 跳过。
                 # 不全局禁 libs（目标项目 的 libs 是业务子仓），只跳过 libs 内第三方 npm 包
