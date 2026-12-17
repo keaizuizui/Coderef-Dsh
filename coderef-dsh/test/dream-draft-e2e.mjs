@@ -48,6 +48,10 @@ if (!python) skip(`找不到内核解释器（试过：${resolvedPython.tried}�
 if (!existsSync(join(kernelHome, 'core', 'mcp_server.py'))) {
   skip(`找不到内核源码：${join(kernelHome, 'core', 'mcp_server.py')}`)
 }
+const gitProbe = spawnSync('git', ['--version'], { encoding: 'utf8' })
+if (gitProbe.status !== 0) {
+  skip(`git 不可用（草稿需要 git 上下文）：${gitProbe.error?.message ?? gitProbe.stderr ?? '未知原因'}`)
+}
 
 let passed = 0
 const check = async (label, fn) => {
