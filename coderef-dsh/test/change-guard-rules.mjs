@@ -918,9 +918,8 @@ check('后缀 ++ 之后的 / 是除法，不再被当成正则开头', () => {
 seed('src/view-target.tsx', 'export function tsxHelper(x: number) {\n  return x\n}\n')
 seed('src/view-user.tsx', "export const View = () => <p>it's {tsxHelper(1)}</p>\n")
 
-check('已知少拦（不算通过）：.tsx JSX 文本里的撇号会吞掉同一行表达式引用', () => {
-  // JSX 文本不是 JS 字符串，词法层无法可靠区分；这里如实记录少拦，
-  // 不把它伪装成拦截成功。见 README「已知限制」。
+check('.tsx JSX 文本里的撇号不再吞掉同一行表达式引用', () => {
+  // JSX 文本不是 JS 字符串；识别文本边界后，{tsxHelper(1)} 仍按代码保留。
   const reason = guard({
     name: 'apply_patch',
     arguments: {
@@ -934,7 +933,102 @@ check('已知少拦（不算通过）：.tsx JSX 文本里的撇号会吞掉同�
       ].join('\n'),
     },
   })
-  assert.equal(reason, undefined, '已知少拦：命中说明 JSX 词法边界已变化，请更新测试与文档')
+  assert.ok(reason)
+  assert.match(reason, /CHANGE-06/)
+  assert.match(reason, /view-user\.tsx/)
+})
+
+seed('src/generic-tsx.tsx', [
+  'export function genericHelper(x: number) {',
+  '  return x',
+  '}',
+].join('\n'))
+seed('src/generic-user.tsx', [
+  'export const useIt = <T,>(x: T) => genericHelper(1)',
+  'export const useIt2 = <T extends object>(x: T) => genericHelper(2)',
+].join('\n'))
+
+check('.tsx 的泛型箭头不被当成 JSX（引用仍能被 CHANGE-06 看见）', () => {
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/generic-tsx.tsx',
+        '@@',
+        '-export function genericHelper(x: number) {',
+        '+export function genericHelperV2(x: number) {',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.ok(reason)
+  assert.match(reason, /CHANGE-06/)
+  assert.match(reason, /generic-user\.tsx/)
+})
+
+seed('src/compare-tsx.tsx', [
+  'export function compareHelper(x: number) {',
+  '  return x',
+  '}',
+].join('\n'))
+seed('src/compare-user.tsx', [
+  'export function pick(a: number, b: number) {',
+  '  if (a < b) return compareHelper(1)',
+  '  return 0',
+  '}',
+].join('\n'))
+
+check('.tsx 里的小于号比较不被当成 JSX（后续引用不丢）', () => {
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/compare-tsx.tsx',
+        '@@',
+        '-export function compareHelper(x: number) {',
+        '+export function compareHelperV2(x: number) {',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.ok(reason)
+  assert.match(reason, /CHANGE-06/)
+  assert.match(reason, /compare-user\.tsx/)
+})
+
+seed('src/nested-tsx.tsx', [
+  'export function nestedHelper(x: number) {',
+  '  return x',
+  '}',
+].join('\n'))
+seed('src/nested-user.tsx', [
+  'export const View = () => (',
+  "  <div className=\"box\" onClick={() => nestedHelper(1)}>",
+  "    <span>don't panic</span>",
+  '    {nestedHelper(2)}',
+  '  </div>',
+  ')',
+].join('\n'))
+
+check('嵌套 JSX、属性表达式与文本撇号同时存在时，两个引用都不丢', () => {
+  const reason = guard({
+    name: 'apply_patch',
+    arguments: {
+      input: [
+        '*** Begin Patch',
+        '*** Update File: src/nested-tsx.tsx',
+        '@@',
+        '-export function nestedHelper(x: number) {',
+        '+export function nestedHelperV2(x: number) {',
+        '*** End Patch',
+      ].join('\n'),
+    },
+  })
+  assert.ok(reason)
+  assert.match(reason, /CHANGE-06/)
+  assert.match(reason, /nested-user\.tsx/)
 })
 
 seed('src/guard-view.tsx', [

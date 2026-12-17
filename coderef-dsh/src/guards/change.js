@@ -398,13 +398,14 @@ function postEditContents(exec, root) {
  * 宁可少拦，也不要用会吞代码的近似规则去猜。
  *
  * @param {string} path
- * @returns {'javascript'|'python'|null}
+ * @returns {'javascript'|'jsx'|'python'|null}
  */
 export function languageOf(path) {
   const ext = extname(String(path)).toLowerCase()
   if (ext === '.py' || ext === '.pyi') return 'python'
+  if (ext === '.jsx' || ext === '.tsx') return 'jsx'
   if (ext === '.js' || ext === '.mjs' || ext === '.cjs' || ext === '.mts' || ext === '.cts'
-    || ext === '.jsx' || ext === '.ts' || ext === '.tsx') {
+    || ext === '.ts') {
     return 'javascript'
   }
   return null
@@ -419,6 +420,8 @@ export function languageOf(path) {
  *
  * - JS/TS：`//` 行注释、`/* *\/` 块注释、'…' / "…" 字符串、模板字面量；
  *   模板里的 `${…}` 递归回代码上下文保留（含嵌套模板与大括号）。
+ * - JSX/TSX：额外识别 JSX 文本边界——标签之间的裸文本按文本跳过，
+ *   `{…}` 表达式与标签名仍按代码保留；裸文本里的撇号不再被当成 JS 字符串起点。
  * - Python：`#` 注释、单/双/三引号字符串、f-string；`{…}` 表达式保留，
  *   `{{` / `}}` 视作转义、不保留；`//` 是整除，不动。
  *
@@ -427,7 +430,7 @@ export function languageOf(path) {
  * 否则删掉整行配置时信号会一起消失，CHANGE-03~05 就看不到这次退化。
  *
  * @param {string} text
- * @param {'javascript'|'python'} [language]
+ * @param {'javascript'|'jsx'|'python'} [language]
  * @returns {string}
  */
 export function stripStrings(text, language = 'javascript') {
@@ -435,6 +438,8 @@ export function stripStrings(text, language = 'javascript') {
   const n = src.length
   const out = []
   let i = 0
+  // 只有 .jsx / .tsx 才启用 JSX 文本识别；普通 .js/.ts 的 `<` 仍按比较运算符处理。
+  const jsxEnabled = language === 'jsx'
 
   const emit = ch => out.push(ch)
 
@@ -489,6 +494,177 @@ export function stripStrings(text, language = 'javascript') {
     }
     if (closed) emitString(start, i, /^[A-Za-z_$][\w$]*$/)
     else emit(' ')
+  }
+
+  // ----- JSX / TSX -----
+
+  /** 已输出内容里的上一个标识符词（`return` 等关键字后可以接 JSX）。 */
+  function prevWord() {
+    let k = out.length - 1
+    while (k >= 0 && /\s/.test(out[k])) k -= 1
+    if (k < 0 || !/[\w$]/.test(out[k])) return ''
+    const end = k
+    while (k >= 0 && /[\w$]/.test(out[k])) k -= 1
+    return out.slice(k + 1, end + 1).join('')
+  }
+
+  /**
+   * 这个 `<` 是不是 JSX 元素起点。
+   *
+   * 只认两个形状：`<>` 片段，或 `<` 后紧跟标识符。还要求前一个有效 token
+   * 是表达式起点（`= ( [ { , : ? =>` 等）或 `return` / `yield` / `case` / `await`；
+   * `a < b`、`for (i=0; i<n; ...)` 这类比较不会被当成 JSX。
+   */
+  function looksLikeJsxStart() {
+    if (!jsxEnabled || src[i] !== '<') return false
+    const next = src[i + 1]
+    if (next === '>') return true
+    if (next === '/' || !/[A-Za-z_$]/.test(next || '')) return false
+    const prev = prevSignificant()
+    if (prev === '' || '([{=,:;!&|?+-*%^~<>'.includes(prev)) return true
+    const word = prevWord()
+    return word === 'return' || word === 'case' || word === 'yield' || word === 'await'
+  }
+
+  /** JSX 标签名：允许成员（Foo.Bar）、命名空间（svg:path）与连字符。 */
+  function parseJsxName() {
+    let name = ''
+    while (i < n && /[A-Za-z0-9_$.:-]/.test(src[i])) { name += src[i]; i += 1 }
+    return name
+  }
+
+  /**
+   * 从 `<` 起解析一个标签：开/闭、是否自闭合、有没有属性。
+   * 只把标签名当代码保留（组件引用要能被 CHANGE-06 看见），
+   * 属性名/属性字符串按文本跳过，`{…}` 属性值递归回代码上下文。
+   *
+   * @returns {{ kind: 'open'|'close', name: string, selfClosing: boolean, attrs: boolean } | null}
+   */
+  function parseJsxTag() {
+    if (src[i] !== '<') return null
+    i += 1
+    if (src[i] === '>') { i += 1; return { kind: 'open', name: '', selfClosing: false, attrs: false } }
+    if (src[i] === '/') {
+      i += 1
+      const name = parseJsxName()
+      while (i < n && /\s/.test(src[i])) i += 1
+      if (src[i] !== '>') return null
+      i += 1
+      if (name.length > 0) emit(name)
+      return { kind: 'close', name, selfClosing: false, attrs: false }
+    }
+    const name = parseJsxName()
+    if (name.length === 0) return null
+    emit(name)
+    let attrs = false
+    while (i < n) {
+      const ch = src[i]
+      if (/\s/.test(ch)) { emit(' '); i += 1; continue }
+      if (ch === '>') { i += 1; return { kind: 'open', name, selfClosing: false, attrs } }
+      if (ch === '/' && src[i + 1] === '>') { i += 2; return { kind: 'open', name, selfClosing: true, attrs } }
+      if (ch === '{') {
+        attrs = true
+        emit('{')
+        i += 1
+        jsCode(true)
+        emit('}')
+        continue
+      }
+      if (ch === '"' || ch === "'") { attrs = true; jsString(ch); continue }
+      if (ch === '<') return null
+      attrs = true
+      emit(' ')
+      i += 1
+    }
+    return null
+  }
+
+  /**
+   * 开标签之后紧跟 `(…) =>` 或 `(…):` 时更像 TS 泛型箭头，不是 JSX。
+   * 只用于避免把 `<T>(x: T) => …` 吃成 JSX；普通 `<Foo>{…}</Foo>` 不受影响。
+   */
+  function looksLikeGenericArrow() {
+    let k = i
+    while (k < n && /\s/.test(src[k])) k += 1
+    if (src[k] !== '(') return false
+    let depth = 0
+    for (let j = k; j < n; j += 1) {
+      const ch = src[j]
+      if (ch === '(') depth += 1
+      else if (ch === ')') {
+        depth -= 1
+        if (depth === 0) {
+          let m = j + 1
+          while (m < n && /\s/.test(src[m])) m += 1
+          return (src[m] === '=' && src[m + 1] === '>') || src[m] === ':'
+        }
+      } else if (ch === '"' || ch === "'" || ch === '`') {
+        const quote = ch
+        j += 1
+        while (j < n && src[j] !== quote) { if (src[j] === '\\') j += 1; j += 1 }
+      } else if (ch === '\n' && j - k > 400) {
+        return false
+      }
+    }
+    return false
+  }
+
+  /**
+   * 解析一个完整 JSX 元素（标签 + 子节点）。
+   *
+   * 失败时回滚输出与游标，让调用方把 `<` 当普通代码继续——宁可少识别一个
+   * JSX 边界，也不能因为一次误判吞掉后面的真实调用。
+   *
+   * @returns {boolean}
+   */
+  function parseJsxElement() {
+    const start = i
+    const outLen = out.length
+    const open = parseJsxTag()
+    if (open === null || open.kind !== 'open') {
+      out.length = outLen
+      i = start
+      return false
+    }
+    if (open.selfClosing) return true
+    // 泛型参数通常是单个大写字母（T/U/K/V）；组件名不满足这个形状，
+    // 不会被这条保险误判，仍然按 JSX 解析。
+    if (/^[A-Z]$/.test(open.name) && looksLikeGenericArrow()) {
+      out.length = outLen
+      i = start
+      return false
+    }
+    let depth = 1
+    while (i < n && depth > 0) {
+      const ch = src[i]
+      if (ch === '{') {
+        emit('{')
+        i += 1
+        jsCode(true)
+        emit('}')
+        continue
+      }
+      if (ch === '<') {
+        const tag = parseJsxTag()
+        if (tag === null) {
+          out.length = outLen
+          i = start
+          return false
+        }
+        if (tag.kind === 'open' && !tag.selfClosing) depth += 1
+        else if (tag.kind === 'close') depth -= 1
+        continue
+      }
+      if (ch === '\n') emit('\n')
+      else emit(' ')
+      i += 1
+    }
+    if (depth !== 0) {
+      out.length = outLen
+      i = start
+      return false
+    }
+    return true
   }
 
   function jsRegex() {
@@ -558,6 +734,9 @@ export function stripStrings(text, language = 'javascript') {
         i = Math.min(n, i + 2)
         emit(' ')
         continue
+      }
+      if (ch === '<' && looksLikeJsxStart()) {
+        if (parseJsxElement()) continue
       }
       if (ch === "'" || ch === '"') { jsString(ch); continue }
       if (ch === '`') { jsTemplate(); continue }
