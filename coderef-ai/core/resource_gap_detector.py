@@ -32,6 +32,14 @@ from collections import defaultdict
 from loguru import logger
 from core.shared_filter import SharedFilter
 
+try:  # Python 3.11+ 标准库；3.10 有 tomli 时回退，否则跳过 pyproject 解析
+    import tomllib
+except ImportError:  # pragma: no cover - 取决于解释器版本
+    try:
+        import tomli as tomllib  # type: ignore[no-redef]
+    except ImportError:
+        tomllib = None  # type: ignore[assignment]
+
 _sf = SharedFilter()
 
 
@@ -394,6 +402,87 @@ def _scan_other_files_env_refs(project_path: str, scope, env_vars: Dict[str, str
 
 
 # ═══════════════════════════════════════════════════════════════════
+# pyproject.toml 依赖解析（PEP 621 / optional / dependency-groups / poetry）
+# ═══════════════════════════════════════════════════════════════════
+
+_DEP_NAME_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)")
+
+
+def _dep_name(spec) -> str:
+    """从依赖声明提取分发名（小写）；注释/路径/git 依赖返回空串。"""
+    text = str(spec or "").strip()
+    if (not text or text.startswith(("#", "-", "git+", "http"))
+            or text.startswith(".") or text.startswith("/")):
+        return ""
+    text = text.split(";", 1)[0].strip()
+    match = _DEP_NAME_RE.match(text)
+    return match.group(1).lower() if match else ""
+
+
+def _pyproject_dep_specs(project_path: str) -> List[str]:
+    """读取 pyproject.toml 中声明的全部依赖串（含 optional 与依赖组）。
+
+    flask 实测：Werkzeug/itsdangerous/blinker/jinja2/markupsafe/click 写在
+    `[project].dependencies`，文档与测试依赖写在 `[dependency-groups]`，
+    只查 requirements.txt 会把它们全部误报成 missing_module。
+    """
+    path = os.path.join(project_path, "pyproject.toml")
+    if tomllib is None or not os.path.isfile(path):
+        return []
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except Exception as e:  # noqa: BLE001 —— 损坏的配置文件不阻断检测
+        logger.warning(f"[ResourceGapDetector] 解析 pyproject.toml 失败: {e}")
+        return []
+
+    specs: List[str] = []
+
+    def _extend(value):
+        if isinstance(value, str):
+            specs.append(value)
+        elif isinstance(value, list):
+            for item in value:
+                if isinstance(item, str):
+                    specs.append(item)
+        elif isinstance(value, dict):
+            # PEP 735 的 include-group 只是引用其它组，组内依赖已单独收集
+            for item in value.values():
+                if isinstance(item, str):
+                    specs.append(item)
+
+    project = data.get("project") if isinstance(data.get("project"), dict) else {}
+    _extend(project.get("dependencies"))
+    optional = project.get("optional-dependencies")
+    if isinstance(optional, dict):
+        for value in optional.values():
+            _extend(value)
+    groups = data.get("dependency-groups")
+    if isinstance(groups, dict):
+        for value in groups.values():
+            _extend(value)
+
+    tool = data.get("tool") if isinstance(data.get("tool"), dict) else {}
+    poetry = tool.get("poetry") if isinstance(tool.get("poetry"), dict) else {}
+    for key in ("dependencies", "dev-dependencies"):
+        deps = poetry.get(key)
+        if isinstance(deps, dict):
+            specs.extend(str(k) for k in deps if str(k).lower() != "python")
+    poetry_groups = poetry.get("group")
+    if isinstance(poetry_groups, dict):
+        for group in poetry_groups.values():
+            if isinstance(group, dict):
+                deps = group.get("dependencies")
+                if isinstance(deps, dict):
+                    specs.extend(str(k) for k in deps if str(k).lower() != "python")
+    pdm = tool.get("pdm") if isinstance(tool.get("pdm"), dict) else {}
+    _extend(pdm.get("dev-dependencies"))
+    uv = tool.get("uv") if isinstance(tool.get("uv"), dict) else {}
+    _extend(uv.get("dev-dependencies"))
+    return specs
+
+
+# ═══════════════════════════════════════════════════════════════════
 # 资源遗漏检测器
 # ═══════════════════════════════════════════════════════════════════
 
@@ -647,10 +736,10 @@ class ResourceGapDetector:
                         category="missing_module",
                         item=imp,
                         detail=f"模块 `{imp}` 被 import，但在项目中找不到对应的文件，"
-                               f"也不在标准库和 requirements.txt 中。",
+                               f"也不在标准库、requirements.txt 或 pyproject.toml 中。",
                         file_path=fpath,
                         severity="high",
-                        suggestion=f"检查模块 `{imp}` 是否缺失，或将其添加到 requirements.txt 中。",
+                        suggestion=f"检查模块 `{imp}` 是否缺失，或将其添加到 requirements.txt / pyproject.toml 中。",
                     ))
 
     def _is_conditional_import(self, filepath: str, module_name: str) -> bool:
@@ -1008,50 +1097,72 @@ class ResourceGapDetector:
 
     def _parse_requirements(self, project_path: str) -> tuple:
         """
-        解析 requirements.txt 文件
+        解析 requirements.txt 与 pyproject.toml 中的依赖声明
 
         Returns:
             (packages, aliases) —— packages 为 {包名: 版本号} 字典，
-            aliases 为归一化别名键集合（连字符→下划线后产生的重复键）。
+            aliases 为归一化别名键集合（连字符→下划线 / 分发名→import 名后
+            产生的重复键）。
         """
         req_path = os.path.join(project_path, "requirements.txt")
-        if not os.path.isfile(req_path):
-            return {}, set()
 
         packages = {}
         aliases: Set[str] = set()
-        try:
-            with open(req_path, "r", encoding="utf-8", errors="ignore") as fh:
-                for line in fh:
-                    stripped = line.strip()
-                    # 跳过注释、空行、-r 引用、--index-url、git+ 等
-                    if not stripped or stripped.startswith("#"):
-                        continue
-                    if stripped.startswith("-r ") or stripped.startswith("--"):
-                        continue
-                    if stripped.startswith("git+") or stripped.startswith("http"):
-                        continue
-                    if stripped.startswith("-e "):
-                        # 可编辑安装
-                        continue
+        if os.path.isfile(req_path):
+            try:
+                with open(req_path, "r", encoding="utf-8", errors="ignore") as fh:
+                    for line in fh:
+                        stripped = line.strip()
+                        # 跳过注释、空行、-r 引用、--index-url、git+ 等
+                        if not stripped or stripped.startswith("#"):
+                            continue
+                        if stripped.startswith("-r ") or stripped.startswith("--"):
+                            continue
+                        if stripped.startswith("git+") or stripped.startswith("http"):
+                            continue
+                        if stripped.startswith("-e "):
+                            # 可编辑安装
+                            continue
 
-                    # 提取包名（去掉版本约束）
-                    # 格式: package==1.0, package>=1.0, package~=1.0, package!=1.0
-                    match = re.match(r'^([A-Za-z0-9][A-Za-z0-9._-]*)', stripped)
-                    if match:
-                        pkg_name = match.group(1).strip().lower()  # 统一小写
-                        # 归一化：连字符/下划线互换，确保 "tree-sitter-languages" 能匹配
-                        # 代码中 import 的 "tree_sitter_languages"（PEP 503 规范两者等价）
-                        pkg_name_norm = pkg_name.replace("-", "_")
-                        version_match = re.search(r'[=<>~!]+\s*([\d.]+)', stripped)
-                        version = version_match.group(1) if version_match else ""
-                        packages[pkg_name] = version
-                        if pkg_name_norm != pkg_name:
-                            packages[pkg_name_norm] = version
-                            aliases.add(pkg_name_norm)
+                        # 提取包名（去掉版本约束）
+                        # 格式: package==1.0, package>=1.0, package~=1.0, package!=1.0
+                        match = re.match(r'^([A-Za-z0-9][A-Za-z0-9._-]*)', stripped)
+                        if match:
+                            pkg_name = match.group(1).strip().lower()  # 统一小写
+                            # 归一化：连字符/下划线互换，确保 "tree-sitter-languages" 能匹配
+                            # 代码中 import 的 "tree_sitter_languages"（PEP 503 规范两者等价）
+                            pkg_name_norm = pkg_name.replace("-", "_")
+                            version_match = re.search(r'[=<>~!]+\s*([\d.]+)', stripped)
+                            version = version_match.group(1) if version_match else ""
+                            packages[pkg_name] = version
+                            if pkg_name_norm != pkg_name:
+                                packages[pkg_name_norm] = version
+                                aliases.add(pkg_name_norm)
 
-        except Exception as e:
-            logger.warning(f"[ResourceGapDetector] 解析 requirements.txt 失败: {e}")
+            except Exception as e:
+                logger.warning(f"[ResourceGapDetector] 解析 requirements.txt 失败: {e}")
+
+        # pyproject.toml（PEP 621 / optional / dependency-groups / poetry）：
+        # 现代项目常把依赖只写在这里，只看 requirements.txt 会误报缺失模块。
+        for spec in _pyproject_dep_specs(project_path):
+            pkg_name = _dep_name(spec)
+            if not pkg_name:
+                continue
+            version_match = re.search(r'[=<>~!]+\s*([\d.]+)', str(spec))
+            version = version_match.group(1) if version_match else ""
+            packages.setdefault(pkg_name, version)
+            # PEP 503 归一化（连字符/下划线等价）
+            pkg_name_norm = pkg_name.replace("-", "_")
+            if pkg_name_norm != pkg_name:
+                if pkg_name_norm not in packages:
+                    packages[pkg_name_norm] = version
+                    aliases.add(pkg_name_norm)
+            # 分发名与 import 名不同（python-dotenv → dotenv）时也登记 import 名，
+            # 否则依赖已声明却仍被当作缺失模块。
+            import_name = _PACKAGE_IMPORT_MAP.get(pkg_name, pkg_name_norm).lower()
+            if import_name not in packages:
+                packages[import_name] = version
+                aliases.add(import_name)
 
         return packages, aliases
 
