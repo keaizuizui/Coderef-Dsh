@@ -357,6 +357,7 @@ def _kg_class_node(rel: str, module_key: str, cls) -> KGNode:
         start_line=getattr(cls, "start_line", 0),
         end_line=getattr(cls, "end_line", 0),
         props={"bases": getattr(cls, "base_classes", []),
+               "kind": getattr(cls, "kind", "class") or "class",
                "doc": (getattr(cls, "docstring", "") or "")[:200]})
 
 
@@ -984,16 +985,17 @@ class CodeKnowledgeGraph:
         stats["nodes"] += n
 
     def _register_ast_symbols(self, ast_results: dict, only_files=None) -> int:
-        """为 AST 结果补建缺失的 function/class 节点（仅建不存在的）。
+        """为 AST 结果补建缺失的 function/class/method 节点（仅建不存在的）。
 
         id 约定与 _build_from_analysis 完全一致（`func:<模块key>:<名>` /
-        `class:<模块key>:<名>`，模块 key = 相对路径去扩展名），节点字段复用
-        _kg_function_node / _kg_class_node，保证 _resolve_scoped_call 推导出的
-        callee id 能与之精确命中。
+        `class:<模块key>:<名>` / `method:<模块key>:<类>.<方法>`，模块 key = 相对
+        路径去扩展名），节点字段复用 _kg_*_node，保证 _resolve_scoped_call 推导
+        出的 callee id 能与之精确命中。
 
-        只补 is_method=False 的顶层函数：类方法没有 parent_class 信息，
-        强行用同名 func: id 会与顶层函数/其他类同名方法互相覆盖；类方法
-        仍由方法节点（Python）或 module 兜底调用者覆盖，不在此建。
+        TS 的类名节点是 `type_identifier`，接口/类型别名同样承载架构语义，
+        因此 classes 里可能含 kind=interface/type_alias 的声明，统一建 class 节点；
+        方法带 parent_class 时按 `method:<模块>:<类>.<方法>` 独立建节点，
+        不再因为「无 parent_class」被整体跳过。
         """
         n = 0
         for file_path, ar in ast_results.items():
@@ -1006,10 +1008,19 @@ class CodeKnowledgeGraph:
                 name = getattr(cls, "name", "")
                 if not name or name == "<anonymous>":
                     continue
-                if self._node_exists(f"class:{module_key}:{name}"):
-                    continue
-                self._upsert_node(_kg_class_node(file_path, module_key, cls))
-                n += 1
+                cid = f"class:{module_key}:{name}"
+                if not self._node_exists(cid):
+                    self._upsert_node(_kg_class_node(file_path, module_key, cls))
+                    n += 1
+                for m in getattr(cls, "methods", None) or ():
+                    mname = getattr(m, "name", "")
+                    if not mname or mname == "<anonymous>":
+                        continue
+                    mid = f"method:{module_key}:{name}.{mname}"
+                    if self._node_exists(mid):
+                        continue
+                    self._upsert_node(_kg_method_node(file_path, module_key, cls, m))
+                    n += 1
             for func in getattr(ar, "functions", None) or ():
                 if getattr(func, "is_method", False):
                     continue

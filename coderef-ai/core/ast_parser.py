@@ -64,6 +64,10 @@ class AstCodeClass:
     base_classes: List[str] = field(default_factory=list)
     docstring: Optional[str] = None
     decorators: List[str] = field(default_factory=list)
+    # 声明种类：class（默认）/ interface / type_alias。
+    # TS 的接口与类型别名同样承载架构语义（契约、别名层），需与类一同进图；
+    # 用同一节点类型 + kind 属性区分，避免下游查询漏掉或新增节点类型。
+    kind: str = "class"
 
 
 @dataclass

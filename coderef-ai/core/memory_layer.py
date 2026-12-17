@@ -123,6 +123,7 @@ def _ast_class_to_dict(c) -> dict:
         "methods": [_ast_func_to_dict(m) for m in c.methods],
         "base_classes": list(c.base_classes), "docstring": c.docstring,
         "decorators": list(c.decorators),
+        "kind": getattr(c, "kind", "class"),
     }
 
 
@@ -213,6 +214,7 @@ def _ast_from_dict(d: dict):
             base_classes=list(cd.get("base_classes", [])),
             docstring=cd.get("docstring"),
             decorators=list(cd.get("decorators", [])),
+            kind=cd.get("kind", "class"),
         )
 
     result = AstFileResult(file_path=d.get("file_path", ""),
