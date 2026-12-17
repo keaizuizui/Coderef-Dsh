@@ -12,6 +12,7 @@
  *   - 边数 > 0 → 才放行，并且渲染时永远把边数写在分数旁边，
  *     否则模型会把"10 分"当事实，而不是"基于 N 条边的 10 分"。
  */
+import { isAbsolute, resolve } from 'node:path'
 import { createKernelTool } from '../factory.js'
 
 /** 四类架构症状在返回体里的字段名。 */
@@ -44,6 +45,7 @@ export function archAuditToolSpec({ backend, projectRoot, timeoutMs = 300_000 })
       '',
       '结果里的健康度只在该项目**确实存在调用边**时才有意义：零条调用边时内核仍会给出"优秀"，',
       '那是建图失败的样子。本工具在零边时会拒绝输出结论，并在结论里写明依据了多少条调用边。',
+      '同步等待诊断完成再返回；相对路径会按项目根解析。若内核报错/未执行，会把 status、task_id 与真实 error 一起透出。',
     ].join(''),
     parameters: {
       type: 'object',
@@ -58,9 +60,16 @@ export function archAuditToolSpec({ backend, projectRoot, timeoutMs = 300_000 })
     kernelTool: 'coderef_arch_audit',
     timeoutMs: Math.min(timeoutMs ?? TIMEOUT_CEILING_MS, TIMEOUT_CEILING_MS),
     ctx: { backend, projectRoot },
-    buildArgs: (args, ctx) => ({
-      project_path: typeof args?.path === 'string' && args.path.length > 0 ? args.path : ctx.projectRoot,
-    }),
+    buildArgs: (args, ctx) => {
+      const root = typeof ctx.projectRoot === 'function' ? ctx.projectRoot() : ctx.projectRoot
+      const raw = typeof args?.path === 'string' && args.path.length > 0 ? args.path : root
+      return {
+        // 内核只接受绝对路径；相对路径在这里按项目根解析，别把 '.' 原样送进去。
+        project_path: raw && !isAbsolute(raw) ? resolve(root, raw) : raw,
+        // 内核默认后台化会先回 running；诊断要一次拿到终态。
+        background: false,
+      }
+    },
     assert: assertArchAudit,
     render: renderArchAudit,
   }
@@ -77,11 +86,26 @@ export function assertArchAudit(result) {
     return { ok: false, reason: '内核返回的不是结构化对象，无法判断架构诊断是否真的跑过' }
   }
   if (result.status === 'error') {
-    return { ok: false, reason: `内核明确报错：${String(result.error ?? '未知错误')}` }
+    const detail = typeof result.error === 'string' && result.error.length > 0
+      ? result.error
+      : (typeof result.message === 'string' && result.message.length > 0 ? result.message : '内核未说明原因')
+    return { ok: false, reason: `内核明确报错：${detail}` }
   }
   if (result.ok !== true) {
-    const why = typeof result.summary === 'string' ? result.summary : '内核未说明未执行的原因'
-    return { ok: false, reason: `架构诊断未产出结论：${why}` }
+    const why = typeof result.error === 'string' && result.error.length > 0
+      ? result.error
+      : (typeof result.summary === 'string' && result.summary.length > 0
+        ? result.summary
+        : (typeof result.message === 'string' && result.message.length > 0 ? result.message : ''))
+    const state = typeof result.status === 'string' && result.status.length > 0
+      ? `status=${result.status}` : '返回体缺少 ok:true'
+    const task = typeof result.task_id === 'string' && result.task_id.length > 0
+      ? `，task_id=${result.task_id}` : ''
+    return {
+      ok: false,
+      reason: `架构诊断未产出结论（${state}${task}）：${why.length > 0 ? why : '内核没有给出 error/message/summary，无法说明未执行原因'}`
+        + (result.status === 'running' ? '；不要重复调用本工具，请用 coderef_task_status 查询该 task_id' : ''),
+    }
   }
 
   const stats = result.graph_stats

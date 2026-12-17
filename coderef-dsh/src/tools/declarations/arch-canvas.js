@@ -46,6 +46,7 @@ export function archCanvasToolSpec({ backend, projectRoot, timeoutMs = 300_000 }
       '用户说「画一张架构图」「把模块依赖 / 角色职责画出来」「架构可视化」，或要把知识图谱发同事、存档时调用本工具。',
       '把架构节点与依赖边渲染成交互式 HTML 画布，写到文件，不把大段 HTML 返回给模型；',
       '工具只回产物路径和一句话摘要，HTML 正文请用 read 工具自己打开该文件。',
+      '同步等待渲染完成再返回（completed + 产物路径），不会只给 running/task_id 让调用方反复重试。',
       '纯静态、确定性渲染，不调用模型；缺省视角展示当前项目的架构总览。',
     ].join(''),
     parameters: {
@@ -79,14 +80,18 @@ export function archCanvasToolSpec({ backend, projectRoot, timeoutMs = 300_000 }
       if (typeof root !== 'string' || root.length === 0) {
         throw new Error('项目根缺失，无法确定画布落盘目录')
       }
+      const rawPath = typeof args?.path === 'string' && args.path.length > 0 ? args.path : root
       /** @type {Record<string, any>} */
       const mapped = {
-        project_path: typeof args?.path === 'string' && args.path.length > 0 ? args.path : root,
+        project_path: rawPath && !isAbsolute(rawPath) ? resolve(root, rawPath) : rawPath,
         // The kernel generates its own timestamped filename inside output_dir,
         // and does not accept output_path. We validate the returned result_path
         // in assert() instead of trying to dictate the filename here.
         output_dir: join(root, '.coderef', 'canvas'),
         view: VIEWS.includes(args?.view) ? args.view : 'overview',
+        // 内核默认把重活放后台并立刻回 {status:'running',task_id}；画布 HTML 可能
+        // 已落盘但没有终态。这里显式同步，调用方一次拿到 completed + 路径。
+        background: false,
       }
       if (typeof args?.title === 'string' && args.title.length > 0) mapped.title = args.title
       return mapped
@@ -147,7 +152,13 @@ export function assertArchCanvas(result, canvasDir) {
   // The kernel reports status:"completed" on success. A running/no-status
   // answer is a progress message, never a finished canvas.
   if (result.status !== undefined && result.status !== 'completed') {
-    return { ok: false, reason: `画布未到终态（status=${String(result.status)}），不以进度当产物` }
+    const task = typeof result.task_id === 'string' && result.task_id.length > 0
+      ? `，task_id=${result.task_id}` : ''
+    return {
+      ok: false,
+      reason: `画布未到终态（status=${String(result.status)}${task}）：本次没有可交付的路径；`
+        + '不要重复调用本工具，稍后用 coderef_task_status 查询该 task_id，或用 coderef_task_cancel 终止。',
+    }
   }
   if (result.status === 'error' || result.ok === false) {
     const message = typeof result.error === 'string' ? result.error
