@@ -756,7 +756,7 @@ fs.watch 监听文件变化
 
 ## 6.4.2 更新（相对 6.4.1）
 
-- **TS 同名方法（重载 / getter-setter）各自成节点**：建图层在同一类出现同名方法时把起始行纳入 id（`method:<模块>:<类>.<方法>#@L行`），此前共用 `method:<模块>:<类>.<方法>` 一个 id、被 `INSERT OR REPLACE` 覆盖。zod 实测 288 份 method 声明 → 288 个节点（原 286，`JSONSchemaGenerator.counter` 的 getter/setter 只留一个）；匿名节点 0、悬空边 0、重复 id 0，flask 实体数不回退。`self` / `cls`、实例化对象与 `Class.method` 调用解析会回退到重载变体，CALLS 边不会因带行号后缀而悬空。
+- **TS 同名方法（重载 / getter-setter）各自成节点**：建图层在同一类出现同名方法时把起始行纳入 id（`method:<模块>:<类>.<方法>#@L行`），此前共用 `method:<模块>:<类>.<方法>` 一个 id、被 `INSERT OR REPLACE` 覆盖；字符串键方法（zod v3 的 `"~validate"`）也取到名字，不再落成 `<anonymous>` 被跳过。zod 实测 288 份 method 声明 → 288 个节点（原 286，`JSONSchemaGenerator.counter` 的 getter/setter 只留一个）；匿名节点 0、悬空边 0、重复 id 0，flask 实体数不回退（333 份方法声明全保留，原 312 个节点）。`self` / `cls`、实例化对象与 `Class.method` 调用解析会回退到重载变体，CALLS 边不会因带行号后缀而悬空。
 - **审计摘要把已知误报单列**：`coderef_audit` 的默认 summary 原先把 `[AGENT-SEC-36]` 这类已核实误报算进 blocker / high。现在按内置种子 + 项目 `fp-store` 识别已知误报，单独输出条数与原始级别，并从逐条 severity 计数、规则 Top 与内核 tier 的高危汇总中扣除；`detail=findings` 明细一条不删，仍按 `known_false_positive` 标注。
 - **`missing_module` 三类非运行期缺失降级**：flask 剩余 8 条分类正确但仍判 high。现在 `TYPE_CHECKING` 下的 typeshed 桩、`docs/` 构建期依赖、测试函数内现场生成后再 import 的模块降为 low（明细里写明原因），其余真实缺失保持 high，不一刀切。
 

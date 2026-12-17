@@ -214,6 +214,11 @@ def _function_from(node) -> AstCodeFunction:
         if child.type in ("identifier", "property_identifier"):
             name = _text(child)
             break
+        # 字符串键方法：zod v3 的 `"~validate"(data)` 是协议方法，不能丢成
+        # <anonymous>（匿名节点不进图，288 份声明会少 1 个）。
+        if child.type == "string":
+            name = _text(child).strip("'\"`")
+            break
     params: List[str] = []
     for child in node.children:
         if child.type == "formal_parameters":

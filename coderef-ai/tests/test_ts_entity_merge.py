@@ -49,6 +49,7 @@ _OVERLOAD_TS = """\
 export class JSONSchemaGenerator {
   get counter(): number { return 1 }
   set counter(value: number) {}
+  "~validate"(data: unknown): void {}
   other(): void {}
 }
 """
@@ -153,14 +154,16 @@ class TSSameNameEntityTest(unittest.TestCase):
         self._build()
         methods = self._rows(
             "SELECT id, name, start_line FROM nodes WHERE type='method' ORDER BY start_line")
-        # getter + setter + other() = 3 份声明，必须 3 个节点。
-        self.assertEqual(len(methods), 3, methods)
+        # getter + setter + 字符串键方法 + other() = 4 份声明，必须 4 个节点。
+        self.assertEqual(len(methods), 4, methods)
         self.assertEqual(len({r[0] for r in methods}), len(methods), "方法 id 不能重复")
         counter = [r for r in methods if r[1] == "JSONSchemaGenerator.counter"]
         self.assertEqual(len(counter), 2, counter)
         self.assertEqual([r[2] for r in counter], [2, 3])
         self.assertTrue(all("#@%d" % line in r[0] for r, line in zip(counter, (2, 3))),
                         "同名方法 id 应带起始行区分")
+        self.assertIn("JSONSchemaGenerator.~validate", {r[1] for r in methods},
+                      "字符串键方法必须取到名字，不能退化成 <anonymous> 被跳过")
         other = [r for r in methods if r[1] == "JSONSchemaGenerator.other"]
         self.assertEqual([r[0] for r in other], ["method:src/overload:JSONSchemaGenerator.other"],
                          "唯一名方法 id 不应带后缀")
