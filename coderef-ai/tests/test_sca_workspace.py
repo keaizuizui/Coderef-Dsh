@@ -65,5 +65,28 @@ class SCALocalProtocolTest(unittest.TestCase):
         self.assertEqual([x["package"] for x in out], ["react"])
 
 
+    def test_monorepo_root_lock_covers_members(self):
+        """正例：pnpm 仓根锁文件覆盖 packages/<x> 成员的范围约束。"""
+        root_pkg = self.write("package.json", json.dumps({"name": "mono"}))
+        lock = self.write("pnpm-lock.yaml", "lockfileVersion: 9\n")
+        member = self.write("packages/pkg/package.json", json.dumps({
+            "dependencies": {"react": "^18.3.1"},
+        }))
+        deps = SCAChecker(offline=True)._parse_package_json(member)
+        self.assertEqual(
+            _detect_unpinned_deps(deps, [root_pkg, lock, member]), [],
+            "仓根 lock 应覆盖 workspace 成员，不能按同目录判定")
+
+    def test_sibling_without_lock_still_reported(self):
+        """反例：兄弟子项目各有清单时，别处的 lock 不能掩盖未锁定依赖。"""
+        pkg_a = self.write("a/package.json", json.dumps({"dependencies": {"x": "^1.0.0"}}))
+        lock_a = self.write("a/package-lock.json", "{}")
+        pkg_b = self.write("b/package.json", json.dumps({"dependencies": {"y": "^2.0.0"}}))
+        deps = SCAChecker(offline=True)._parse_package_json(pkg_b)
+        out = _detect_unpinned_deps(deps, [pkg_a, lock_a, pkg_b])
+        self.assertEqual([x["package"] for x in out], ["y"],
+                         "兄弟目录的 lock 不算覆盖证据")
+
+
 if __name__ == "__main__":
     unittest.main()

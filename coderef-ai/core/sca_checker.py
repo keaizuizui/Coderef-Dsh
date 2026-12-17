@@ -502,9 +502,9 @@ def _detect_unpinned_deps(deps: List[DependencyInfo], dep_files: List[str]) -> L
     供应链风险：依赖版本不可精确复现，构建不可复现，存在引入已知漏洞小版本风险。
     """
     # 依赖锁文件按文件名识别（补全 npm/Go/composer 的常用锁文件）。
-    # 锁文件按所属目录限定：仅当 dep.source_file 所在目录存在 lock 文件时，
-    # 该依赖的范围约束才视为可复现而被豁免，避免全局 has_lock 掩盖
-    # 其它子项目未锁定依赖。
+    # 锁文件覆盖范围按「自身目录 + 祖先目录」判定：monorepo 的锁在仓根、成员
+    # package.json 在 packages/<x>，只认同目录会把整个 workspace 误报成未锁定；
+    # 同时不做全局 has_lock，兄弟子项目仍各自独立判定。
     # pnpm / yarn / bun 的锁文件名不带 .lock 后缀，必须显式列出，否则 pnpm 仓
     # 会被整片误判成"范围约束且无 lock 文件"。
     _LOCK_BASENAMES = {
@@ -516,6 +516,27 @@ def _detect_unpinned_deps(deps: List[DependencyInfo], dep_files: List[str]) -> L
         for f in dep_files
         if os.path.basename(f) in _LOCK_BASENAMES or f.endswith(".lock")
     }
+    # monorepo 语义：workspace 成员的 package.json 在子目录，锁文件在仓根。
+    # 锁覆盖范围 = 自身目录 + 其祖先目录（上界取依赖清单的公共根，避免把项目
+    # 之外偶然存在的 lock 当成覆盖证据）；兄弟子项目仍各自独立判定。
+    dep_dirs = [os.path.dirname(os.path.abspath(f)) for f in dep_files if f]
+    try:
+        top = os.path.commonpath(dep_dirs) if dep_dirs else ""
+    except ValueError:  # 跨盘符等异常：不做祖先回溯
+        top = ""
+
+    def covered_by_lock(dir_path: str) -> bool:
+        cur = dir_path
+        while True:
+            if cur in lock_dirs:
+                return True
+            if not top or cur == top:
+                return False
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return False
+            cur = parent
+
     out = []
     for dep in deps:
         # 裸包名（无任何版本约束）
@@ -527,8 +548,9 @@ def _detect_unpinned_deps(deps: List[DependencyInfo], dep_files: List[str]) -> L
                           "无版本约束（裸包名），构建不可复现，存在供应链风险",
             })
             continue
-        # 范围约束且该依赖源目录无 lock 文件 → 版本不可精确复现
-        if os.path.dirname(os.path.abspath(dep.source_file)) in lock_dirs:
+        # 范围约束且该依赖所在目录（或 monorepo 祖先目录）无 lock 文件 →
+        # 版本不可精确复现
+        if covered_by_lock(os.path.dirname(os.path.abspath(dep.source_file))):
             continue
         if dep.constraint in _UNPINNED_RANGE_OPS:
             out.append({
