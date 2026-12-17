@@ -263,7 +263,10 @@ def _denoise(r: PipeResult):
 
     # ── 第二轮：邻近行合并（同 file + tool + category) ──
     # 延迟 import：_dedup_adjacent/_burst_merge 定义于主文件，运行时主文件已加载完成
-    from core.pipeline_runner import _dedup_adjacent, _burst_merge
+    from core.pipeline_runner import (
+        _dedup_adjacent, _burst_merge, _dedup_equivalent_rules)
+    # 跨检测器同位置同问题先合并（如 eval 被 AGENT-SEC-37 与 IRON-SEC-06 各报一条）
+    r.findings = _dedup_equivalent_rules(r.findings)
     r.findings = _dedup_adjacent(r.findings)
 
     # ── 第三轮：爆发式合并（同 tool + category > 阈值 → 保留 1 条 + 摘要）──

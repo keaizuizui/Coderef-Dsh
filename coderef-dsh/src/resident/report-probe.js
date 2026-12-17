@@ -17,12 +17,31 @@ import * as nodeFs from 'node:fs'
 import { join } from 'node:path'
 import { classifyFindings, plainTitle } from '../report/tech-plain.js'
 import { createFpMatcher } from '../report/fp-store.js'
+import { isKnownFalsePositiveRule, ruleIdOfTitle } from '../report/known-false-positives.js'
 import { describePlainReport } from '../report/plain-page.js'
 
 /** 24 小时，单位毫秒。 */
 const DAY_MS = 24 * 60 * 60 * 1000
 /** 只认 audit_findings_<任意>.json，不碰其他产物。 */
 const FILE_RE = /^audit_findings_.*\.json$/
+
+/**
+ * 已知误报是否命中（种子规则 + 项目 fp-store）。
+ * 汇总计数必须与「要你管」同一口径：AGENT-SEC-36 这类已核实误报即使
+ * tier=blocker 也不能再算进高危，否则侧栏会说「有 N 件高危等你拿主意」。
+ * @param {any} finding
+ * @param {any} matcher
+ */
+function isKnownFalsePositive(finding, matcher) {
+  if (isKnownFalsePositiveRule(ruleIdOfTitle(finding?.title))) return true
+  if (matcher === null || matcher === undefined || typeof matcher.match !== 'function') return false
+  try {
+    const hit = matcher.match(finding)
+    return hit !== null && hit !== undefined
+  } catch {
+    return false
+  }
+}
 
 /**
  * @param {object} [config]
@@ -164,6 +183,8 @@ export function createReportProbe({ projectRoot, fs, log } = {}) {
     /** @type {Array<{title: string, severity: string, file: string}>} 高危前几条，供侧栏下钻 */
     const top = []
     for (const finding of findings) {
+      // 已知误报不算高危：计数与「要你管」清单必须同源（AGENT-SEC-36 实测）。
+      if (isKnownFalsePositive(finding, lastMatcher)) continue
       // 与内核一致：tier 优先，缺则用 severity；high/critical 归高危。
       const level = String(finding?.tier || finding?.severity || '').toLowerCase()
       if (level === 'high' || level === 'critical') {

@@ -80,6 +80,7 @@ __all__ = [
     # 主文件保留
     "TaskCancelled", "_auto_sync_om_on_gov", "_OM_GOV_SYNC_MIN_INTERVAL",
     "_OM_GOV_SYNC_LAST", "_OM_GOV_SYNC_LOCK", "_burst_merge", "_dedup_adjacent",
+    "_dedup_equivalent_rules",
     "run_single", "docs", "render_report", "_dump_findings_json",
     "_load_findings_json", "Pipe",
 ]
@@ -222,6 +223,56 @@ def _burst_merge(findings: List[Finding]) -> List[Finding]:
                             f"（{len(locs)} 处，未去重），示例: {loc_preview}）")
             result.append(first)
     return result
+
+def _rule_id_of(finding: Finding) -> str:
+    """取 title 行首的 [RULE-ID]（与 _burst_merge/_dedup_adjacent 同口径）。"""
+    text = (getattr(finding, "title", "") or "").lstrip()
+    if text.startswith("[") and "]" in text:
+        return text[1:text.index("]")]
+    return ""
+
+
+# 同一处问题被不同检测器用不同规则号重复上报的等价组。
+# zod 实测：同一行 eval 同时被 AGENT-SEC-37（动态代码执行）与
+# IRON-SEC-06（危险函数调用 eval）各报一条。组内保留优先级更高的一条。
+_EQUIVALENT_RULES = {
+    "AGENT-SEC-37": "eval-exec",
+    "IRON-SEC-06": "eval-exec",
+}
+_EQUIVALENT_PRIORITY = {"IRON-SEC-06": 0, "AGENT-SEC-37": 1}
+
+
+def _dedup_equivalent_rules(findings: List[Finding]) -> List[Finding]:
+    """同一文件同一行同一问题只保留一条（跨检测器/规则号）。
+
+    去重发生在邻近行合并之前：按 (file, line, 等价组) 只留优先级最高的一条，
+    其余丢弃；不同问题（如 eval 与 SQL 注入）即使同行也各自保留。
+    只处理已确认等价的规则组，不做按标题的模糊合并。
+    """
+    if not findings:
+        return findings
+    best = {}
+    result = []
+    for f in findings:
+        group = _EQUIVALENT_RULES.get(_rule_id_of(f))
+        if not group:
+            result.append(f)
+            continue
+        key = (getattr(f, "file_path", ""), getattr(f, "line", 0), group)
+        prev = best.get(key)
+        if prev is None:
+            best[key] = f
+            result.append(f)
+            continue
+        curr_rank = _EQUIVALENT_PRIORITY.get(_rule_id_of(f), 99)
+        prev_rank = _EQUIVALENT_PRIORITY.get(_rule_id_of(prev), 99)
+        if curr_rank < prev_rank:
+            # 用更高优先级的一条替换同位置的低优先级条目（保持原有位置）
+            idx = result.index(prev)
+            result[idx] = f
+            best[key] = f
+    return result
+
 
 def _dedup_adjacent(findings: List[Finding]) -> List[Finding]:
     """同文件 + 同规则 + 邻行 → 合并为 1 条"""
