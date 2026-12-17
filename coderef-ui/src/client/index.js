@@ -24,7 +24,7 @@ const TOOL_CARDS = [
   ['coderef_gov_report', GovCard, 'coderef-ui.gov-toolview'],
   ['coderef_operation_memory', OperationMemoryCard, 'coderef-ui.operation-memory-toolview'],
   ['coderef_dream', DreamCard, 'coderef-ui.dream-toolview'],
-  // 业务画布：不做侧栏内嵌（12b §一.7），卡片只给摘要 + 「打开画布」按钮。
+  // 业务画布：不做侧栏内嵌（12b §一.7），卡片只给摘要 + 「项目助理 → 画布」入口指引。
   ['coderef_canvas_board', CanvasCard, 'coderef-ui.canvas-toolview'],
 ]
 
@@ -343,11 +343,9 @@ export function apply(ctx) {
         key: wireName,
         locale: 'coderefUi',
         // 卡片要把结果写进按会话分桶的快照，侧栏助理才能读到。
-        // 画布卡片还要「打开画布」：openFile 由入口注入（与宿主聊天 openFile 同一接缝），
-        // 卡片不碰文件系统。宿主自己也会给 toolview 提供 openFile，优先用宿主的。
-        inject: (sessionId) => (wireName === 'coderef_canvas_board'
-          ? { sessionId, openFile: openFileFor(sessionId) }
-          : { sessionId }),
+        // 画布卡的打开入口在侧栏「项目助理 → 画布」，聊天里的卡片不再注入
+        // openFile：紧凑视图里它可能被盖住，画一个点不到的按钮只会误导。
+        inject: (sessionId) => ({ sessionId }),
       }, Card),
       effectKey,
     )

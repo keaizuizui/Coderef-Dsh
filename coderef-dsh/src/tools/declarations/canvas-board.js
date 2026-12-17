@@ -227,6 +227,7 @@ export function renderCanvasBoard(result) {
     unchanged
       ? `业务画布内容未变化，本次未重写（沿用已有产物）：${result.result_path ?? '（内核未回产物路径）'}`
       : `业务画布已生成：${result.result_path ?? '（内核未回产物路径）'}`,
+    '打开方式：右侧「项目助理 → 画布」列表里点文件名打开（聊天里的工具卡可能被折叠或遮挡，不作为入口）。',
     `业务口径：${result.mode === 'declared'
       ? '人写的 .coderef/target_arch.json（板 = 角色，卡 = 业务动作）'
       : '启发式（没有 target_arch：板来自 business_semantics 的 actor，不是业务方确认）'}`,
@@ -247,7 +248,7 @@ export function renderCanvasBoard(result) {
     for (const note of notes.slice(0, 8)) lines.push(`- ${note}`)
     if (notes.length > 8) lines.push(`- 还有 ${notes.length - 8} 条说明，见页面页脚`)
   }
-  lines.push('HTML 正文未载入上下文；请打开上面的文件查看，原件不会随本回复返回。')
+  lines.push('HTML 正文未载入上下文；原件不会随本回复返回，请在右侧「项目助理 → 画布」打开。')
   return [{ type: 'text', text: lines.join('\n') }]
 }
 
