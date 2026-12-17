@@ -146,6 +146,10 @@ try {
       background: false,
     })
   })
+  await check('相对路径 "." 按项目根解析，不丢给内核拒绝', () => {
+    const spec = interpretToolSpec({ backend: fakeBackend({}), projectRoot: root })
+    assert.equal(spec.buildArgs({ path: '.' }, { projectRoot: root }).project_path, root)
+  })
 
   console.log('\n# 正常渲染：已审计给出人话读数，envelope 不进上下文')
   {

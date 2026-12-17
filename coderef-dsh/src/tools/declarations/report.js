@@ -28,7 +28,7 @@
  * 该工具在 HEAVY_TOOLS 里：buildArgs 强制 background:false，assert 拒绝 running。
  */
 import { statSync } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 
 import { createKernelTool } from '../factory.js'
 import { unwrapSpill } from './spill.js'
@@ -77,7 +77,10 @@ function looksRunning(result) {
  */
 function resolveProjectPath(args, ctx) {
   const root = typeof ctx?.projectRoot === 'function' ? ctx.projectRoot() : ctx?.projectRoot
-  const target = typeof args?.path === 'string' && args.path.length > 0 ? args.path : root
+  const raw = typeof args?.path === 'string' && args.path.length > 0 ? args.path : root
+  // 模型常写 "." / "src"：内核只收绝对路径，这里按项目根解析，别把它拒掉。
+  const target = typeof raw === 'string' && raw.length > 0 && root && !isAbsolute(raw)
+    ? resolve(root, raw) : raw
   if (typeof target !== 'string' || target.length === 0) {
     throw new Error('project_path 不能为空：没有目标项目就没有可生成的报告')
   }

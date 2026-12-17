@@ -96,6 +96,10 @@ try {
       port: 0,
     })
   })
+  await check('相对路径 "." 按项目根解析，不丢给内核拒绝', () => {
+    const spec = reportToolSpec({ backend: fakeBackend({}), projectRoot: root })
+    assert.equal(spec.buildArgs({ path: '.' }, { projectRoot: root }).project_path, root)
+  })
   await check('不存在的 project_path 在 buildArgs 就拒绝，内核一次都不调用', async () => {
     const spec = reportToolSpec({ backend: fakeBackend({}), projectRoot: root })
     assert.throws(() => spec.buildArgs({ path: badPath }, { projectRoot: root }), /不存在|物化/)
