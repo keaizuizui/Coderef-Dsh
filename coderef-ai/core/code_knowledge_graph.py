@@ -398,6 +398,44 @@ def _resolve_import_target(imp: str, mod_ids: set) -> str:
     return ""
 
 
+# JS/TS 导入串里的模块扩展名（模块 key 不含扩展名）
+_JS_MODULE_EXT_RE = re.compile(r"\.(?:js|mjs|cjs|jsx|ts|mts|cts|tsx)$")
+
+
+def _resolve_ast_import_target(module: str, importer_key: str, module_keys) -> str:
+    """把 JS/TS 的 import 串解析为项目内模块 id；解析不到返回空串。
+
+    相对导入（`./a`、`../core/x.js`）按导入方目录归一化后匹配模块 key，并尝试
+    目录入口 `index`；裸包名先按原样匹配，再按「末段唯一」兜底（与
+    `_resolve_import_target` 同口径）。标准库/第三方包解析不到，自然不建边。
+    """
+    mod = (module or "").strip()
+    if not mod:
+        return ""
+
+    def _hit(key: str) -> str:
+        key = key.replace("\\", "/").lstrip("/")
+        key = _JS_MODULE_EXT_RE.sub("", key)
+        return f"mod:{key}" if key in module_keys else ""
+
+    if mod.startswith("."):
+        base_dir = os.path.dirname(importer_key)
+        joined = os.path.normpath(os.path.join(base_dir, mod)).replace("\\", "/")
+        for cand in (joined, joined + "/index"):
+            hit = _hit(cand)
+            if hit:
+                return hit
+        return ""
+
+    hit = _hit(mod)
+    if hit:
+        return hit
+    tail = _JS_MODULE_EXT_RE.sub("", mod.rsplit("/", 1)[-1])
+    matches = [k for k in module_keys
+               if k == tail or k.endswith("/" + tail)]
+    return f"mod:{matches[0]}" if len(matches) == 1 else ""
+
+
 def _go_receiver_type(recv: str) -> str:
     """解析 Go 方法定义的 Receiver 类型名（如 Indexer）；无 Receiver 返回空串。
 
@@ -899,6 +937,7 @@ class CodeKnowledgeGraph:
         # _build_from_go 同口径：先把所有文件的符号注册完，再建边，避免
         # 跨文件调用因遍历顺序漏建（被调方在后面的文件里）。
         n += self._register_ast_symbols(ast_results, only_files)
+        stats["edges"] += self._link_ast_structure_edges(ast_results, only_files)
         for file_path, ar in ast_results.items():
             if only_files is not None and self._norm_path(file_path) not in only_files:
                 continue
@@ -1032,6 +1071,124 @@ class CodeKnowledgeGraph:
                 self._upsert_node(_kg_function_node(file_path, module_key, func))
                 n += 1
         return n
+
+    def _link_ast_structure_edges(self, ast_results: dict, only_files=None) -> int:
+        """为 AST 符号补 CONTAINS / INHERITS / IMPORTS 结构边。
+
+        AST 路径此前只建 CALLS，非 Python 仓因此没有 CONTAINS / INHERITS /
+        IMPORTS，架构分层与依赖分析缺输入。这里补齐：
+          - module → class/function、class → method 的 CONTAINS
+          - AST 类 base_classes 命中项目内类节点的 INHERITS
+          - JS/TS import / re-export 命中项目内模块的 IMPORTS（Python 的 import
+            边仍以结构分析为准，不重复建）
+        按 (source,target) 与既有边去重，保证增量重建不会翻倍。
+
+        Returns:
+            新建边数
+        """
+        e = 0
+        module_of_key = {
+            r["id"][4:] for r in self._conn.execute(
+                "SELECT id FROM nodes WHERE type='module'")
+            if r["id"].startswith("mod:")}
+        existing_contains = {
+            (r["source"], r["target"]) for r in self._conn.execute(
+                "SELECT source, target FROM edges WHERE type='CONTAINS'")}
+        existing_inherits = {
+            (r["source"], r["target"]) for r in self._conn.execute(
+                "SELECT source, target FROM edges WHERE type='INHERITS'")}
+        import_sources = {
+            r["source"] for r in self._conn.execute(
+                "SELECT DISTINCT source FROM edges WHERE type='IMPORTS'")}
+
+        def add_edge(source: str, target: str, etype: str, props=None) -> int:
+            if not source or not target or source == target:
+                return 0
+            if etype == "CONTAINS" and (source, target) in existing_contains:
+                return 0
+            if etype == "INHERITS" and (source, target) in existing_inherits:
+                return 0
+            self._upsert_edge(KGEdge(source=source, target=target, type=etype,
+                                     props=props or {}))
+            if etype == "CONTAINS":
+                existing_contains.add((source, target))
+            elif etype == "INHERITS":
+                existing_inherits.add((source, target))
+            return 1
+
+        # 类名 → 类节点 id：跨文件基类必须先收齐再建 INHERITS，否则被继承方
+        # 在后面的文件里时会漏边。
+        ast_class_ids: Dict[str, str] = {}
+        for file_path, ar in ast_results.items():
+            if only_files is not None and self._norm_path(file_path) not in only_files:
+                continue
+            if self._is_excluded(file_path):
+                continue
+            module_key = _module_key(self.project_path, file_path)
+            for cls in getattr(ar, "classes", None) or ():
+                name = getattr(cls, "name", "")
+                if not name or name == "<anonymous>":
+                    continue
+                cid = f"class:{module_key}:{name}"
+                if self._node_exists(cid):
+                    ast_class_ids.setdefault(name, cid)
+
+        for file_path, ar in ast_results.items():
+            if only_files is not None and self._norm_path(file_path) not in only_files:
+                continue
+            if self._is_excluded(file_path):
+                continue
+            module_key = _module_key(self.project_path, file_path)
+            module_id = f"mod:{module_key}"
+            has_module = self._node_exists(module_id)
+
+            for cls in getattr(ar, "classes", None) or ():
+                name = getattr(cls, "name", "")
+                if not name or name == "<anonymous>":
+                    continue
+                cid = f"class:{module_key}:{name}"
+                if not self._node_exists(cid):
+                    continue
+                if has_module:
+                    e += add_edge(module_id, cid, "CONTAINS")
+                # 继承：基类须是项目内已登记的类，否则是标准库/第三方基类，
+                # 不建孤儿边（与结构分析路径同口径）。
+                for base in getattr(cls, "base_classes", None) or ():
+                    base_id = ast_class_ids.get(str(base).split(".")[-1])
+                    if base_id:
+                        e += add_edge(cid, base_id, "INHERITS")
+                for m in getattr(cls, "methods", None) or ():
+                    mname = getattr(m, "name", "")
+                    if not mname or mname == "<anonymous>":
+                        continue
+                    mid = f"method:{module_key}:{name}.{mname}"
+                    if self._node_exists(mid):
+                        e += add_edge(cid, mid, "CONTAINS")
+
+            for func in getattr(ar, "functions", None) or ():
+                if getattr(func, "is_method", False):
+                    continue
+                name = getattr(func, "name", "")
+                if not name or name == "<anonymous>":
+                    continue
+                fid = f"func:{module_key}:{name}"
+                if not self._node_exists(fid):
+                    continue
+                if has_module:
+                    e += add_edge(module_id, fid, "CONTAINS")
+
+            # 导入 / re-export：只补 JS/TS（Python 的 import 边由结构分析负责，
+            # 避免两套口径各建一半、重复计数）。结构分析覆盖到的模块也不重复建。
+            lang = (getattr(ar, "language", "") or "").lower()
+            if lang == "python" or module_id in import_sources or not has_module:
+                continue
+            for imp in getattr(ar, "imports", None) or ():
+                target = _resolve_ast_import_target(
+                    getattr(imp, "module", ""), module_key, module_of_key)
+                if target and target != module_id:
+                    e += add_edge(module_id, target, "IMPORTS",
+                                  {"full": getattr(imp, "module", "")})
+        return e
 
     # ─── 从 Go 文件构建（flow_verify 跨语言补盲） ───
 

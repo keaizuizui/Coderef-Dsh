@@ -150,5 +150,57 @@ class TSGraphSymbolNodesTest(_TSGraphBase):
         self.assertTrue(all("<anonymous>" not in nid for nid in ids))
 
 
+class TSEdgeTest(_TSGraphBase):
+    """建边层：TS 必须有 IMPORTS / CONTAINS / INHERITS（正例）。"""
+
+    def test_ts_edges_are_built(self):
+        self._write("src/base.ts", _BASE_TS)
+        self._write("src/circle.ts", _CIRCLE_TS)
+        self._build()
+
+        imports = set(self._edges("IMPORTS"))
+        self.assertIn(("mod:src/circle", "mod:src/base"), imports,
+                      "相对 import 应建 module→module 的 IMPORTS 边")
+
+        contains = set(self._edges("CONTAINS"))
+        self.assertIn(("mod:src/circle", "class:src/circle:Circle"), contains)
+        self.assertIn(("mod:src/base", "class:src/base:Base"), contains)
+        self.assertIn(("class:src/circle:Circle", "method:src/circle:Circle.area"),
+                      contains, "类→方法必须有 CONTAINS")
+
+        inherits = set(self._edges("INHERITS"))
+        self.assertIn(("class:src/circle:Circle", "class:src/base:Base"), inherits)
+        self.assertIn(("class:src/base:Base", "class:src/base:Shape"), inherits,
+                      "implements 的接口同属项目内类型，应建 INHERITS")
+
+    def test_ts_external_and_unresolved_are_not_linked(self):
+        """反例：第三方/无法解析的 import 与外部基类不得造孤儿边。"""
+        self._write("src/base.ts", _BASE_TS)
+        self._write("src/ext.ts", """\
+import { readFileSync } from "node:fs"
+import { z } from "zod"
+import { Nope } from "./does-not-exist"
+
+export class Ext extends SomeExternalBase {
+  read() { return 1 }
+}
+""")
+        self._build()
+
+        imports = set(self._edges("IMPORTS"))
+        self.assertFalse(any(src == "mod:src/ext" for src, _tgt in imports),
+                         "node:fs / zod / 不存在的相对路径都不应建 IMPORTS 边")
+        inherits = set(self._edges("INHERITS"))
+        self.assertEqual([e for e in inherits if e[0] == "class:src/ext:Ext"], [],
+                         "外部基类不应建 INHERITS 边")
+
+        # 所有边端点都必须真实存在（防悬空边）
+        node_ids = {nid for nid, _name, _props in self._nodes()}
+        for etype in ("IMPORTS", "CONTAINS", "INHERITS"):
+            for src, tgt in self._edges(etype):
+                self.assertIn(src, node_ids, f"{etype} 源节点不存在: {src}")
+                self.assertIn(tgt, node_ids, f"{etype} 目标节点不存在: {tgt}")
+
+
 if __name__ == "__main__":
     unittest.main()
