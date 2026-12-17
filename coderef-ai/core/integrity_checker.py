@@ -232,7 +232,10 @@ class IntegrityChecker:
     def _check_todo_fixme(self, project_path: str) -> List[IntegrityIssue]:
         """检测 TODO/FIXME/HACK/XXX/BUG 注释，按优先级排序"""
         issues = []
-        tag_pattern = re.compile(r'\b(TODO|FIXME|HACK|XXX|BUG)\b', re.IGNORECASE)
+        # 大小写敏感：TODO/FIXME/BUG 等是约定的大写标记；小写 "bug" 常是
+        # 中文叙述里的普通名词（"保留 bug 注释语义供追溯"），旧写法
+        # IGNORECASE 会把叙述注释判成 critical 未完成标记。
+        tag_pattern = re.compile(r'\b(TODO|FIXME|HACK|XXX|BUG)\b')
 
         for fp in self._all_py_files:
             try:

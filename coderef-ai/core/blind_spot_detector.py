@@ -363,29 +363,45 @@ class BlindSpotDetector:
         在依赖清单中声明的包是明确的安装项，不构成"缺失依赖"盲区。
         """
         declared: Set[str] = set()
+        # 依赖清单可能位于子项目/内核快照目录（如 coderef-ai/requirements.txt），
+        # 只读项目根会把已声明依赖当成"缺失依赖"（自审实测 numpy/loguru/httpx
+        # 三条 high 误报）。这里覆盖根 + 一层子目录，跳过依赖/隐藏目录。
+        candidates = [project_path]
         try:
-            names = os.listdir(project_path)
+            for name in os.listdir(project_path):
+                sub = os.path.join(project_path, name)
+                if name.startswith(".") or name in (
+                        "node_modules", "vendor", "__pycache__", "site-packages"):
+                    continue
+                if os.path.isdir(sub):
+                    candidates.append(sub)
         except OSError:
             return declared
-        for name in names:
-            if not (name.lower().startswith("requirements") and name.lower().endswith(".txt")):
-                continue
+        for base in candidates:
             try:
-                with open(os.path.join(project_path, name), "r",
-                          encoding="utf-8", errors="ignore") as f:
-                    content = f.read()
-            except OSError as e:
-                # 依赖清单不可读，跳过该文件
-                logger.warning(f"读取文件失败，跳过依赖清单检查 {name}: {e}")
+                names = os.listdir(base)
+            except OSError:
                 continue
-            for line in content.splitlines():
-                stripped = line.strip()
-                if not stripped or stripped.startswith(("#", "-", ";")):
+            for name in names:
+                if not (name.lower().startswith("requirements")
+                        and name.lower().endswith(".txt")):
                     continue
-                # 取行首包名（兼容 pkg>=1.0 / pkg[extras]==2.0 / pkg~=1.0 等）
-                m = re.match(r'[A-Za-z0-9][A-Za-z0-9._\-]*', stripped)
-                if m:
-                    declared.add(m.group(0).lower().replace("_", "-"))
+                try:
+                    with open(os.path.join(base, name), "r",
+                              encoding="utf-8", errors="ignore") as f:
+                        content = f.read()
+                except OSError as e:
+                    # 依赖清单不可读，跳过该文件
+                    logger.warning(f"读取文件失败，跳过依赖清单检查 {name}: {e}")
+                    continue
+                for line in content.splitlines():
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith(("#", "-", ";")):
+                        continue
+                    # 取行首包名（兼容 pkg>=1.0 / pkg[extras]==2.0 / pkg~=1.0 等）
+                    m = re.match(r'[A-Za-z0-9][A-Za-z0-9._\-]*', stripped)
+                    if m:
+                        declared.add(m.group(0).lower().replace("_", "-"))
         return declared
 
     @staticmethod

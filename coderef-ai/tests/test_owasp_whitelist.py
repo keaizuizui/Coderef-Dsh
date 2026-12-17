@@ -22,8 +22,10 @@ from core.cache_manager import AnalysisWhitelistEntry, cache_manager
 from core.owasp_compliance import compute_owasp_compliance
 from core.shared_filter import SharedFilter
 
-# 参数数组写法不走 shell，是已实测核实的命令注入误报
-FALSE_POSITIVE = "const cp = require('child_process');\nexecFileSync('rm', ['-rf', path]);\n"
+# 基线高危：动态命令拼接（真命令注入），用于验证白名单压制机制。
+# 注：6.3 起判据已能区分"静态命令 + 参数数组"（execFileSync('rm', [...]) 不再
+# 上报），因此基线改用动态命令，保证"白名单生效"的测试前提仍然成立。
+FALSE_POSITIVE = "const cp = require('child_process');\ncp.execSync(`rm -rf ${path}`);\n"
 # 另一文件里的真风险，用于确认白名单只压掉登记过的文件
 REAL_RISK = "function run(userInput) { return eval(userInput); }\n"
 

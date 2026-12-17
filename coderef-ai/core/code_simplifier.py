@@ -192,6 +192,29 @@ STDLIB_REPLACEMENTS = {
 }
 
 
+def _has_decorator(lines: List[str], start_line: int) -> bool:
+    """判断从 start_line（1-based）开始的 def/class 是否带装饰器。
+
+    装饰器常完成注册/路由/夹具声明（@app.route、@pytest.fixture），
+    被框架回调而非显式调用，不能按"无调用"判死。
+    """
+    if not start_line or start_line > len(lines):
+        return False
+    j = start_line - 2  # start_line 的上一行（0-based）
+    while j >= 0 and j >= start_line - 6:
+        s = lines[j].strip()
+        if not s:
+            j -= 1
+            continue
+        if s.startswith("@"):
+            return True
+        # 跨行装饰器参数行不是 @ 开头，继续向上找；遇到非装饰器语句停止
+        if not s.startswith(("#", ")", "]", "}")):
+            break
+        j -= 1
+    return False
+
+
 def _strip_comments_and_strings(code: str) -> str:
     """剥离注释和字符串字面量，返回代码骨架。
 
@@ -425,65 +448,63 @@ class CodeSimplifier:
         return items
 
     def _detect_dead_functions(self, analysis) -> List[SimplificationItem]:
-        """检测未调用的函数（跨文件分析）"""
+        """检测未引用的私有函数（跨文件引用统计）。
+
+        精度约束（自审实测 947 条中 816 条来自测试、39 条是公开 API）：
+        - 跳过测试文件：pytest 按命名约定发现执行，测试函数从不被显式调用；
+        - 跳过公开函数（不以 _ 开头）：它们是模块对外 API / 入口，可能被
+          仓外调用方使用，"未被本项目调用"不等于死代码；
+        - 跳过框架钩子（visit_* 等）与带装饰器的函数（装饰器常完成注册）；
+        - 用"标识符全项目出现次数"而非"被调用次数"：只要名字在代码/导出
+          清单/动态分发字符串中出现过就不判死，避免动态调用误杀；
+        - 函数体不足 5 行的小 helper 不报（噪声大于收益）。
+        """
         from collections import Counter
         items = []
-        # 收集所有函数调用（跨文件），使用 Counter 统计次数
-        all_calls = Counter()
+        occurrences: Counter = Counter()
         for cf in analysis.files:
-            if hasattr(cf, 'function_calls') and cf.function_calls:
-                all_calls.update(cf.function_calls)
+            # 只统计"代码里"的标识符：注释/字符串里的同名文字不算引用
+            # （否则函数名在自身 docstring/日志文案里出现一次就被当成活代码）。
+            occurrences.update(re.findall(
+                r'[A-Za-z_]\w*', _strip_comments_and_strings(cf.raw_content or "")))
 
-        # 辅助：从原始内容中提取函数调用（排除关键字和内置函数）
-        call_pattern = re.compile(r'([a-z_][a-zA-Z0-9_]*)\s*\(', re.IGNORECASE)
-        # 函数定义行模式：def/async def 中的函数名不是调用，需从统计中扣除
-        def_pattern = re.compile(r'^\s*(?:async\s+)?def\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(', re.MULTILINE)
-        KEYWORD_BLACKLIST = {
-            'if', 'for', 'while', 'with', 'return', 'print', 'def', 'class', 'import',
-            'from', 'try', 'except', 'raise', 'assert', 'yield', 'lambda', 'not', 'and',
-            'or', 'in', 'is', 'del', 'pass', 'break', 'continue', 'global', 'nonlocal',
-            'elif', 'else', 'finally', 'as', 'True', 'False', 'None',
-        }
         for cf in analysis.files:
             raw = cf.raw_content or ""
-            # 先剥离注释和字符串字面量，避免注释/字符串中的 xxx( 被误统计为调用
-            skeleton = _strip_comments_and_strings(raw)
-            for m in call_pattern.finditer(skeleton):
-                name = m.group(1)
-                if name not in KEYWORD_BLACKLIST:
-                    all_calls[name] += 1
-            # 函数定义行中的函数名不是调用，从统计中扣除
-            for m in def_pattern.finditer(skeleton):
-                name = m.group(1)
-                if name in all_calls:
-                    all_calls[name] -= 1
-                    if all_calls[name] <= 0:
-                        del all_calls[name]
-
-        for cf in analysis.files:
+            lines = raw.split("\n")
+            if SharedFilter.is_test_scope(cf.file_path):
+                continue
             for func in cf.functions:
                 # 跳过 dunder 方法和 main
                 if func.name.startswith("__") or func.name in ("main",):
                     continue
+                # 公开 API / 入口：不以 _ 开头的函数属于对外契约
+                if not func.name.startswith("_"):
+                    continue
+                # 框架钩子 / 测试函数
+                if func.name.startswith("visit_") or func.name.startswith("test_"):
+                    continue
+                # 项目内仍有引用（含注释/字符串/导出清单）→ 不是死代码
+                if occurrences.get(func.name, 0) > 1:
+                    continue
+                # 带装饰器：注册/路由/夹具等由框架回调，不是死代码
+                if _has_decorator(lines, func.start_line):
+                    continue
                 # 跳过很短的函数（可能是回调/属性）
                 func_lines = func.end_line - func.start_line + 1
-                if func_lines < 2:
+                if func_lines < 5:
                     continue
-                # 检查是否被调用（跨文件），需要至少 1 次调用
-                call_count = all_calls.get(func.name, 0)
-                if call_count == 0:
-                    items.append(SimplificationItem(
-                        category="dead_code",
-                        severity="medium" if func_lines > 20 else "low",
-                        file_path=cf.file_path,
-                        line_range=(func.start_line, func.end_line),
-                        title=f"[DEAD-FUNC] 未调用的函数: {func.name}()",
-                        current=f"函数 {func.name}（{func_lines}行）未被任何地方调用",
-                        suggestion="确认是否为公共 API，否则删除",
-                        savings=func_lines,
-                        risk="moderate",
-                        ponytail_rung=1,
-                    ))
+                items.append(SimplificationItem(
+                    category="dead_code",
+                    severity="low",
+                    file_path=cf.file_path,
+                    line_range=(func.start_line, func.end_line),
+                    title=f"[DEAD-FUNC] 未引用的私有函数: {func.name}()",
+                    current=f"函数 {func.name}（{func_lines}行）在本项目内无引用",
+                    suggestion="确认是否有仓外调用/动态分发；无则删除",
+                    savings=func_lines,
+                    risk="moderate",
+                    ponytail_rung=1,
+                ))
         return items
 
     def _detect_dead_classes(self, analysis) -> List[SimplificationItem]:
@@ -513,12 +534,12 @@ class CodeSimplifier:
                     cls_lines = cls.end_line - cls.start_line + 1
                     items.append(SimplificationItem(
                         category="dead_code",
-                        severity="high" if cls_lines > 100 else "medium",
+                        severity="low",
                         file_path=cf.file_path,
                         line_range=(cls.start_line, cls.end_line),
-                        title=f"[DEAD-CLASS] 未使用的类: {cls.name}",
-                        current=f"类 {cls.name}（{cls_lines}行）未被引用",
-                        suggestion="确认是否为公共 API，否则删除",
+                        title=f"[DEAD-CLASS] 未引用的类: {cls.name}",
+                        current=f"类 {cls.name}（{cls_lines}行）在本项目内无引用",
+                        suggestion="确认是否为导出/公开 API，否则删除",
                         savings=cls_lines,
                         risk="moderate",
                         ponytail_rung=1,

@@ -16,6 +16,8 @@ import re
 from typing import List, Set
 from collections import defaultdict
 
+from core.shared_filter import SharedFilter
+
 from core.asa_patterns import (
     AgentSecurityRisk,
     SEVERITY_ORDER,
@@ -184,6 +186,9 @@ def _scan_file(filepath: str, content: str, ext: str = ".py") -> List[AgentSecur
     # 字符串赋值（如 TEMPLATE = """..."""）的结束符误判为 docstring 开始，
     # 导致其后的真实代码被当作 docstring 整段跳过（漏检）
     docstring_lines = _collect_docstring_lines(content)
+    # 检测规则表定义区间（AST）：整段跳过，避免多行规则表里的元数据行
+    # （规则 ID/风险名/说明文本）被自身规则命中（自指误报）。
+    pattern_table_lines = SharedFilter.pattern_table_lines(content)
     # RAG 数据投毒整文件级信号（AGENT-SEC-58/59）：加载面需文件内存在图谱/检索
     # 消费信号，消费面需文件内同时存在数据加载/序列化信号与图谱专用消费信号，
     # 避免把任意 json.load 或 Pydantic 通用 from_dict（如 platform_tools/schema.py）
@@ -224,9 +229,14 @@ def _scan_file(filepath: str, content: str, ext: str = ".py") -> List[AgentSecur
             continue
         if i in docstring_lines:
             continue
+        # 规则表定义行（多行 re.compile 表整段）不是目标代码
+        if i in pattern_table_lines:
+            continue
 
         # 跳过注释
         if any(p.match(stripped) for p in EXCLUDE_PATTERNS):
+            continue
+        if SharedFilter.is_comment_line(stripped):
             continue
 
         # 判断是否为 logger 行（PII 检测需要 logger 行，其他检测跳过）
@@ -455,6 +465,12 @@ def _refine_sec08(lines: List[str], cur_idx: int, stripped: str,
     if method.startswith("write") and re.search(
             r'\.\s*std(?:in|out|err)\s*\.\s*write\s*\(', stripped):
         return None
+    # HTTP 响应体写出（wfile.write / response.write / res.write）是请求-响应
+    # 协议写入，不是数据库/文件保存，不适用"无确认写入"。
+    if method.startswith("write") and re.search(
+            r'\.\s*(?:wfile|response|res|reply)\s*\.\s*write\s*\(', stripped,
+            re.IGNORECASE):
+        return None
     if method.startswith("save") or method.startswith("write"):
         verdict = _sec08_write_target(lines, cur_idx, stripped, m, indent_len)
         return verdict if verdict is not None else ()
@@ -466,6 +482,11 @@ def _refine_sec08(lines: List[str], cur_idx: int, stripped: str,
             return ("low",
                     "检测到数据库/文件写入调用，但 SQL 为只读查询（" + head +
                     "），已降级为提示；如后续引入写语句需人工复核")
+        # 事务控制语句不写入业务数据
+        if head in ("BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE"):
+            return ("low",
+                    "检测到事务控制语句（" + head + "），不写入业务数据，"
+                    "已降级为提示")
         if head == "CREATE":
             return ("low",
                     "检测到数据库写入调用，但 SQL 为 CREATE TABLE/INDEX（幂等 "
@@ -586,6 +607,14 @@ def _sec08_self_managed_db(lines: List[str], cur_idx: int, stripped: str,
     if key in cache:
         return cache[key]
     sig = _symbol_closure_text(lines, re.findall(r'[A-Za-z_]\w*', receiver))
+    # 接收对象常是 `with self._tx() as c:` 里的游标别名（c/cur/conn），
+    # 自身没有赋值可回溯，闭包为空。此时补一条"数据库句柄 → 连接 → 路径"
+    # 的固定回溯链（_conn/db_path/connect），否则自管 .coderef/governance.db
+    # 的写入永远判不出自管（自审实测 30 条 SEC-08 high 误报）。
+    if not _SEC08_SELF_DB_RE.search(sig) and re.fullmatch(
+            r'(?:c|cur|cursor|conn|db|self\.[\w.]+)', receiver):
+        sig += " " + _symbol_closure_text(
+            lines, ["_conn", "_db", "db_path", "connect"], 5)
     # 参数中标识符的近程赋值也并入（覆盖 conn 由参数传入的情形）
     args = _collect_call_args(lines, cur_idx, stripped, m.start() + indent_len, keep_parens=True)
     for ident in set(re.findall(r'\b[A-Za-z_]\w*\b', args)):
@@ -697,9 +726,18 @@ def _refine_sec06(lines: List[str], cur_idx: int, stripped: str,
     args = _collect_call_args(lines, cur_idx, stripped, m.start() + indent_len, keep_parens=True)
     sig_text = args
     for ident in set(re.findall(r'\b[A-Za-z_]\w*\b', args)):
-        sig_text += " " + _lookup_var_rhs(lines, cur_idx, ident)
+        rhs = _lookup_var_rhs(lines, cur_idx, ident)
+        if not rhs:
+            # 长函数里赋值可能超出 60 行回溯窗口（如 dirty_marker 在 118 行前
+            # 定义），退回全文件常量/浅缩进赋值搜索。
+            rhs = _lookup_module_const_rhs(lines, ident)
+        sig_text += " " + rhs
     sig_text += " " + " ".join(
         s.strip() for s in lines[max(0, cur_idx - 15):cur_idx + 1])
+    # 命中行之后的 3 行也纳入：清理循环常在 remove 之后才用到目录变量
+    # （如 removed.append(os.path.relpath(fp, output_dir))），只看上文会漏。
+    sig_text += " " + " ".join(
+        s.strip() for s in lines[cur_idx + 1:cur_idx + 4])
     if _SEC06_SELF_MANAGED_RE.search(sig_text):
         return ("low",
                 "检测到文件删除/重命名操作，但目标为自管缓存/临时/管理文件"
@@ -876,6 +914,33 @@ def _refine_secret(lines: List[str], cur_idx: int, stripped: str) -> "tuple":
             "本行及后 2 行未见落盘调用，已降级为提示")
 
 
+def _node_cmd_is_static(lines: List[str], cur_idx: int, stripped: str, m,
+                        indent_len: int = 0) -> bool:
+    """Node 命令执行调用是否为"静态命令 + 参数数组"形态（非注入）。
+
+    判据：调用首参是字符串字面量（命令名写死），且调用参数里没有
+    ``shell: true``。此时外部输入只能落在数组元素里，不经过 shell 解释，
+    不具备注入面；``execSync(`grep ${x}`)`` 这类动态命令或 shell:true 仍上报。
+    """
+    try:
+        args = _collect_call_args(lines, cur_idx, stripped,
+                                  m.start() + indent_len, keep_parens=True)
+    except Exception:  # noqa: BLE001 —— 取参失败按原报处理（保守）
+        return False
+    if re.search(r'shell\s*:\s*true', args, re.IGNORECASE):
+        return False
+    body = args.lstrip().lstrip("(").lstrip()
+    # 单/双引号字面量：闭合引号后直接 , 或 ) 才是静态命令
+    m2 = re.match(r'(["\'])(.*?)\1\s*(?:,|\))', body, re.S)
+    if m2:
+        return "${" not in m2.group(2)
+    # 模板字面量：含 ${} 插值即动态命令（execSync(`rm -rf ${p}`)）
+    m3 = re.match(r'`(.*?)`\s*(?:,|\))', body, re.S)
+    if m3:
+        return "${" not in m3.group(1)
+    return False
+
+
 def _scan_crosslang_file(filepath: str, content: str, ext: str) -> List[AgentSecurityRisk]:
     """扫描 Go / Node / PHP 文件：仅应用该语言的跨语言安全模式组。
 
@@ -892,17 +957,29 @@ def _scan_crosslang_file(filepath: str, content: str, ext: str) -> List[AgentSec
         if rid in _CROSSLANG_FILE_LEVEL_RULES:
             file_level_lines.setdefault(rid, _crosslang_file_signal_lines(rid, content))
     lines = content.splitlines()
+    pattern_table_lines = SharedFilter.pattern_table_lines(content)
     for i, line in enumerate(lines, 1):
         stripped = line.strip()
         if not stripped:
             continue
-        # 跳过注释行（Go // 、Python/Shell # 、PHP #）/ 块注释起止由单行态近似处理
+        if i in pattern_table_lines:
+            continue
+        # 跳过注释行（Go // 、Python/Shell # 、PHP #）/ 块注释起止与续行
         if stripped.startswith("//") or stripped.startswith("#") or stripped.startswith("/*"):
             continue
+        if SharedFilter.is_comment_line(stripped):
+            continue
+        indent_len = len(line) - len(line.lstrip())
         for pattern, risk_id, risk_name, severity, detail, suggestion in group:
-            if pattern.search(stripped):
+            m = pattern.search(stripped)
+            if m:
                 # 跳过模式定义自身（如本项目该文件内联的正则字符串）
                 if _is_pattern_definition(stripped, risk_name):
+                    continue
+                # Node 命令执行：命令为字面量且参数走数组（无 shell:true）时
+                # 不构成注入，跳过；动态命令或显式 shell 才继续报。
+                if risk_id == "AGENT-SEC-36" and _node_cmd_is_static(
+                        lines, i - 1, stripped, m, indent_len):
                     continue
                 # 文件级规则：单行命中仅当整文件上下文确证（行号在预计算集合内）才报警
                 if risk_id in file_level_lines and i not in file_level_lines[risk_id]:
@@ -1097,6 +1174,12 @@ def _crosslang_ssrf_signal_lines(content: str, hit_re: re.Pattern) -> set:
     return result
 
 
+# 路径穿越"可利用 sink"：命中函数体内真正发生文件读写/删除/发送才算 high。
+_PT_IO_SINK_RE = re.compile(
+    r'\b(?:open|os\.remove|os\.unlink|os\.rename|os\.replace|shutil\.\w+'
+    r'|write_text|read_text|send_file|send_from_directory|os\.makedirs)\s*\(')
+
+
 def _scan_path_traversal_ast(filepath: str, content: str) -> List[AgentSecurityRisk]:
     """AST 级检测 os.path.join 动态路径拼接（用户可控输入参与路径构造）。
 
@@ -1120,6 +1203,11 @@ def _scan_path_traversal_ast(filepath: str, content: str) -> List[AgentSecurityR
         params |= {a.arg for a in node.args.kwonlyargs}
         if not params:
             continue
+        # 函数体内是否存在真实读写/删除 sink：只拼路径不落 IO 的工具函数
+        # （返回 path 供调用方使用）没有可直接利用的穿越面，降为 medium。
+        body_text = "\n".join(
+            source_lines[node.lineno - 1:getattr(node, "end_lineno", node.lineno)])
+        has_io_sink = bool(_PT_IO_SINK_RE.search(body_text))
         # 收集函数体内赋值（var -> RHS），支持一层间接引用（name = key + ".db"）
         local_assigns: dict = {}
         for stmt in _iter_body_assigns(node.body):
@@ -1145,9 +1233,13 @@ def _scan_path_traversal_ast(filepath: str, content: str) -> List[AgentSecurityR
             if any(isinstance(a, ast.BinOp) and isinstance(a.op, ast.Add)
                    for a in sub.args):
                 continue
-            # join 参数中任一引用函数参数（直接或经赋值链）即判定动态拼接
+            # 第一个实参是目录根（项目根/输出根），是信任边界；穿越风险来自
+            # 其后追加的 segment。旧实现把"任何实参是函数参数"都判成用户可控，
+            # 导致 os.path.join(project_path, ".coderef", "target_arch.json")
+            # 这类"根 + 固定后缀"整片误报（自审实测 269 条 high）。
+            segments = sub.args[1:] if len(sub.args) > 1 else []
             if not any(_expr_references_params(a, params, local_assigns)
-                       for a in sub.args):
+                       for a in segments):
                 continue
             line_no = getattr(sub, "lineno", 0)
             line_content = source_lines[line_no - 1].strip()[:150] \
@@ -1156,13 +1248,17 @@ def _scan_path_traversal_ast(filepath: str, content: str) -> List[AgentSecurityR
                 risk_id="AGENT-SEC-PT",
                 risk_name="路径穿越",
                 category="path_traversal",
-                severity="high",
+                severity="high" if has_io_sink else "medium",
                 file_path=filepath,
                 line_number=line_no,
                 line_content=line_content,
                 detail=(
                     "检测到 os.path.join 将目录根与用户可控输入（函数参数）动态"
                     "拼接构造文件路径，未净化 ../ 可越权读写任意文件"
+                    if has_io_sink else
+                    "检测到 os.path.join 用函数参数拼接路径；当前函数内未见"
+                    "文件读写/删除/发送 sink（仅构造路径返回），穿越面依赖"
+                    "调用方，降为 medium 待人工确认"
                 ),
                 suggestion=(
                     "清洗用户可控 segment（拒绝 .. 与绝对路径），校验拼接后绝对"
@@ -1522,8 +1618,8 @@ def _collect_call_args(lines: List[str], start_idx: int, stripped: str, from_col
 
 def _is_pattern_definition(line: str, risk_name: str) -> bool:
     """检查是否匹配了工具自身的检测模式定义"""
-    # 匹配 AGENT-SEC- 编号
-    if re.search(r'AGENT-SEC-\d+', line, re.IGNORECASE):
+    # 匹配 AGENT-SEC- 编号（含 LMEXEC/PT/SECRET/SSRF/AUTH/DESER 等非数字后缀）
+    if re.search(r'AGENT-SEC-[A-Z0-9-]+', line, re.IGNORECASE):
         return True
     # 匹配规则描述字符串（如 "检测到 DEBUG=True" 或 "检测到使用 pickle"）
     if re.search(r'["\']检测到', line):

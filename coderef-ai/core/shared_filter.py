@@ -23,6 +23,7 @@
         continue
 """
 
+import ast
 import re
 from typing import List, Set
 from core.cache_manager import cache_manager
@@ -109,11 +110,96 @@ class SharedFilter:
         if re.search(rf"""r['"].*(?:{combined})""", line, re.IGNORECASE):
             return True
 
-        # 字符串字面量中嵌入了危险模式/标签
-        if re.search(rf"""['"][^'"]*(?:{combined})[^'"]*['"]""", line, re.IGNORECASE):
+        # 规则说明文本（检测器话术）里的 API 名不是真实调用
+        if re.search(r'["\'](?:检测到|建议使用|使用\s+.*(?:替代|替换|避免))', line):
             return True
 
+        # 规则/配置表里的"API 签名"字符串字面量（"eval("、"exec("、"subprocess"）：
+        # 字符串本身就是签名数据，不是可执行调用。
+        if re.search(r'["\'](?:eval|exec|subprocess|os\.system|pickle\.load|yaml\.load)\s*\([^"\']*["\']',
+                     line, re.IGNORECASE):
+            return True
+
+        # 注意：不再把"任意引号内出现安全关键词"一律当规则定义。旧规则会把
+        # f"DELETE FROM nodes ..."（nodes 含 DES）、open("../x") 这类真实代码
+        # 整行跳过，造成漏报。多行规则表由其 AST 区间
+        # （pattern_table_lines）精确识别，不依赖这条字符串启发式。
         return False
+
+    @staticmethod
+    def pattern_table_lines(content: str) -> Set[int]:
+        """返回「检测规则表定义」覆盖的行号集合（1-based）。
+
+        判据是结构而非字符串：模块/类级赋值语句的值子树中出现 re.compile(...)
+        调用，视为规则表定义，该赋值覆盖的行区间（含多行元组里的规则 ID、
+        风险名、说明文字）全部属于定义行。
+
+        为什么需要它：逐行 ``is_pattern_def_line`` 只能看到单行——多行规则表
+        里 "AGENT-SEC-LMEXEC", "命令执行（LangChain ShellTool）", "blocker"
+        这类元数据行不含 re.compile，却含被测 API 名，会被自己的规则命中
+        （自指误报）。按赋值区间整段跳过才能真正消除自指。
+
+        解析失败（非 Python 源码/语法错误）返回空集，不误伤目标代码。
+        """
+        try:
+            tree = ast.parse(content)
+        except (SyntaxError, ValueError):
+            return set()
+
+        def _has_compile(node) -> bool:
+            for sub in ast.walk(node):
+                if not isinstance(sub, ast.Call):
+                    continue
+                fn = sub.func
+                if isinstance(fn, ast.Attribute) and fn.attr == "compile":
+                    return True
+                if isinstance(fn, ast.Name) and fn.id == "compile":
+                    return True
+            return False
+
+        spans: Set[int] = set()
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+                continue
+            value = getattr(node, "value", None)
+            if value is None or not _has_compile(value):
+                continue
+            start = getattr(node, "lineno", 0)
+            end = getattr(node, "end_lineno", start) or start
+            spans.update(range(start, end + 1))
+        return spans
+
+    # ─── 注释行检测 ──────────────────────────────────────────────
+
+    @staticmethod
+    def is_comment_line(line: str) -> bool:
+        """判断整行是否为注释（含 Python/C/JS 块注释续行）。
+
+        逐行扫描器常用 ``startswith('#') or startswith('//')``，漏掉
+        JSDoc/块注释的 ``*`` 续行与 ``/*`` 起始行，导致注释里的示例代码、
+        相对路径（../foo）、API 名被当成真实代码命中。
+        """
+        s = line.strip()
+        if not s:
+            return False
+        return (s.startswith("#") or s.startswith("//")
+                or s.startswith("/*") or s.startswith("*")
+                or s.startswith("*/"))
+
+    @staticmethod
+    def is_test_scope(file_path: str) -> bool:
+        """判断文件是否位于测试/夹具范围（不进入生产产物）。"""
+        if not file_path:
+            return False
+        p = file_path.replace("\\", "/").lower()
+        parts = p.split("/")
+        if any(part in ("tests", "test", "__tests__", "fixtures", "e2e")
+               for part in parts[:-1]):
+            return True
+        name = parts[-1]
+        return name.startswith("test_") or name.endswith("_test.py") \
+            or name.endswith(".test.js") or name.endswith(".spec.js") \
+            or name.endswith(".test.ts") or name.endswith(".spec.ts")
 
     @staticmethod
     def is_comment_about_self(line: str, tag_keywords: str = None) -> bool:

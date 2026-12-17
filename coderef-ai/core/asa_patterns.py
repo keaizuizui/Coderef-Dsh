@@ -123,13 +123,17 @@ TOOL_MISUSE_PATTERNS = [
      "AGENT-SEC-06", "危险文件操作", "blocker",
      "检测到 Agent 可执行文件删除/重命名操作，可能被滥用导致数据丢失",
      "添加 human-in-the-loop 确认、文件操作白名单、或沙箱化执行环境"),
-    # 命令执行
-    (re.compile(r'(?:subprocess|os\.system|os\.popen|os\.exec|eval|exec)\s*\(', re.IGNORECASE),
+    # 命令执行。左边界 (?<![\w.]) 排除"标识符里的 exec/eval"：函数名
+    # _detect_eval_exec(、JS 函数 runEval( 都不是命令执行调用，旧写法无边界
+    # 会把调用名/定义名本身当成危险命令（自审实测 blocker 误报 6 条）。
+    (re.compile(r'(?<![\w.])(?:subprocess|os\.system|os\.popen|os\.exec|eval|exec)\s*\(', re.IGNORECASE),
      "AGENT-SEC-07", "危险命令执行", "blocker",
      "检测到 Agent 可执行系统命令，这是最高风险的操作",
      "禁用命令执行能力，或严格限制为白名单命令 + 沙箱环境"),
-    # 数据库写入
-    (re.compile(r'(?:\.execute\s*\(|\.commit\s*\(|\.write\s*\(|\.save\s*\()', re.IGNORECASE),
+    # 数据库写入 / 数据持久化。不含通用 file.write()：文件写入 helper
+    # （日志、报告、文档拼装）不是"Agent 无确认写业务数据"，旧写法把所有
+    # f.write(...) 都报 high（自审实测 37 条中 35 条是日志/报告/HTTP 响应写）。
+    (re.compile(r'(?:\.execute\s*\(|\.commit\s*\(|\.save\s*\()', re.IGNORECASE),
      "AGENT-SEC-08", "无确认写入操作", "high",
      "检测到 Agent 可执行数据库写入/文件保存操作，未经人工确认",
      "添加写入前确认机制，或实现 dry-run 模式先预览变更"),
@@ -331,8 +335,12 @@ GO_PATTERNS = [
 
 # Node/TS：常见于前端/服务端 JS（如 目标项目 frontend、web 端）
 NODE_PATTERNS = [
-    # child_process 命令执行
-    (re.compile(r'(?:require\(["\']child_process|from["\']child_process|execSync|spawnSync|execFile)', re.IGNORECASE),
+    # 只认"调用形态"（execSync( / spawnSync( / execFileSync( / execFile( /
+    # require('child_process').xxx），不认 import 语句：import 行没有紧跟的
+    # "("，天然不匹配。左边界只排除标识符字符，允许 cp.execSync(...) 这类
+    # 方法调用。
+    (re.compile(r'(?<![\w])(?:execSync|spawnSync|execFileSync|execFile)\s*\('
+                r'|require\s*\(\s*["\'](?:node:)?child_process["\']\s*\)\s*\.', re.IGNORECASE),
      "AGENT-SEC-36", "命令注入（Node）", "blocker",
      "检测到 child_process 命令执行，参数含外部输入会导致任意命令执行",
      "禁止拼接 shell 命令，使用 execFile 参数数组 + 命令白名单"),
@@ -668,7 +676,11 @@ SECRET_WRITE_PATTERNS = [
      "AGENT-SEC-SECRET", "密钥明文落盘（save_env）", "high",
      "检测到 save_env 类方法将 API Key 等密钥明文写入 .env 落盘，密钥来源分散且明文存储",
      "将密钥交由密钥管理服务/环境变量注入，避免明文写入 .env 文件"),
-    (re.compile(r'(?:write_text|open\s*\([^)]*\.env[^)]*["\']w)\(?.*', re.IGNORECASE),
+    # .env 写入：必须真的指向 .env 路径。旧写法把任意 write_text( 都当 .env 落盘，
+    # 通用写文件 helper（_write_text()、Path.write_text() 写报告/文档）全被误判成
+    # 密钥明文落盘（自审实测 6 条 high 误报）。判据收窄为：目标表达式含 .env，
+    # 或 write_text/open 的参数里出现 .env。
+    (re.compile(r'(?:[\w.]*\.env[\w./-]*\s*\.\s*write_text\s*\(|write_text\s*\([^)]*\.env|open\s*\([^)]*\.env[^)]*["\'][wa])', re.IGNORECASE),
      "AGENT-SEC-SECRET", "密钥明文落盘（.env 写入）", "high",
      "检测到向 .env 以写模式写入内容，若包含 API Key/密钥则明文落盘",
      "避免将密钥写入 .env；使用密钥管理服务并限制文件权限"),
@@ -870,7 +882,9 @@ _SEC06_SELF_MANAGED_RE = re.compile(
     r'(?:__pycache__|\bpycache\b|\b\w*cache\w*\b|\b\w*ckpt\w*\b|\bcheckpoint\w*\b'
     r'|\bwrite_probe\w*\b|\btempfile\b|\bmkstemp\b|\.tmp\b|\btmp\w*\b|\b\w*_tmp\b'
     r'|\bwhitelist\w*\b|\w*last[_-]?good\w*\b|\.bak\b|\bbackups?\b|\bcoderef-wiki\b'
-    r'|\bMODULES\b)',
+    r'|\bMODULES\b|\bout_dir\w*\b|\boutput_dir\w*\b|\b\w*dist_dir\w*\b'
+    r'|\b\w*artifact\w*\b|\bwiki\b|\.coderef\b|\bmemory_state\b'
+    r'|\.kg_dirty\b|\bdirty_marker\b)',
     re.IGNORECASE)
 
 # SEC-08 自管缓存库目录信号：连接对象闭包回溯文本命中即视为自管库。
@@ -878,7 +892,8 @@ _SEC06_SELF_MANAGED_RE = re.compile(
 # 的自管数据目录信号；coderef[-_]\w* 覆盖 coderef-report/coderef-wiki/
 # coderef_audit 等全部自产目录/文件前缀。
 _SEC08_SELF_DB_RE = re.compile(
-    r'(?:\b\w*cache\w*\b|coderef[-_]\w*|gitnexus|memory_state|code_knowledge)',
+    r'(?:\b\w*cache\w*\b|coderef[-_]\w*|gitnexus|memory_state|code_knowledge'
+    r'|\.coderef\b|\bgovernance_store\b|\bgovernance\.db\b)',
     re.IGNORECASE)
 
 # SEC-08 自管产物/报告输出信号：文件写入（.write/.save）目标路径经符号
@@ -893,7 +908,8 @@ _SEC08_SELF_DB_RE = re.compile(
 _SEC08_WRITE_LITERAL_RE = re.compile(
     r'(?:__pycache__|coderef[-_]\w*|\w*report\w*|\.html\b|\.md\b|\.lock\b|\.tmp\b'
     r'|\btmp\w*\b|\bwrite_probe\w*|\bcheckpoint\w*|\bwhitelist\w*'
-    r'|\w*last[_-]?good\w*|\.bak\b|\bbackups?\b|\bcode_knowledge\b|config\.json)',
+    r'|\w*last[_-]?good\w*|\.bak\b|\bbackups?\b|\bcode_knowledge\b|config\.json'
+    r'|\.jsonl\b|\baudit_log\b|\bwiki\b|\.coderef\b|_CODEREF_IGNORE_LINES)',
     re.IGNORECASE)
 
 # 临时文件 API（句柄直接来自临时文件，写入必然是自管临时产物）

@@ -184,11 +184,14 @@ SQL_INJECTION_PATTERNS = [
 ]
 
 # 命令注入风险
+# 左边界 (?<![\w.])：排除标识符内部的 eval/exec（_detect_eval_exec(、
+# runEval( 是函数名/调用名，不是动态执行）；"." 排除 ast.literal_eval、
+# model.eval 这类安全/框架调用。
 COMMAND_INJECTION_PATTERNS = [
-    (re.compile(r'(?:os\.system|subprocess\.call|subprocess\.Popen|eval|exec)\s*\(\s*.*\+', re.IGNORECASE),
+    (re.compile(r'(?<![\w.])(?:os\.system|subprocess\.call|subprocess\.Popen|eval|exec)\s*\(\s*.*\+', re.IGNORECASE),
      "IRON-SEC-03", "命令注入风险", "high",
      "使用字符串拼接构造系统命令，存在命令注入风险。应使用subprocess.run(list) + shlex.quote()"),
-    (re.compile(r'(?:os\.system|subprocess\.call|subprocess\.Popen)\s*\(\s*(?:f["\'])', re.IGNORECASE),
+    (re.compile(r'(?<![\w.])(?:os\.system|subprocess\.call|subprocess\.Popen)\s*\(\s*(?:f["\'])', re.IGNORECASE),
      "IRON-SEC-03", "命令注入风险", "high",
      "使用f-string构造系统命令，存在命令注入风险。应使用subprocess.run(list)"),
 ]
@@ -222,11 +225,11 @@ DANGEROUS_FUNCTIONS = [
      "IRON-SEC-06", "危险函数调用(marshal)", "critical",
      "marshal.load/loads 可被恶意构造的数据触发任意代码执行。通俗解释：marshal 就像把压缩包解压后自动运行里面的程序，坏人可以伪造压缩包让你的电脑执行恶意代码。",
      "改用 json.loads() 或 msgpack 等安全的序列化格式，并始终用 try-except 包裹"),
-    (re.compile(r'\beval\s*\(', re.IGNORECASE),
+    (re.compile(r'(?<![\w.])eval\s*\(', re.IGNORECASE),
      "IRON-SEC-06", "危险函数调用(eval)", "critical",
      "eval() 会将字符串当作代码执行，攻击者可通过输入注入恶意代码。通俗解释：eval 就像让别人直接在你的电脑上敲命令，你不知道对方会敲什么。",
      "使用 ast.literal_eval() 替代 eval()，或完全避免动态执行。如果必须使用，对输入做严格白名单校验"),
-    (re.compile(r'(?<!\.)\bexec\s*\(', re.IGNORECASE),
+    (re.compile(r'(?<![\w.])exec\s*\(', re.IGNORECASE),
      "IRON-SEC-06", "危险函数调用(exec)", "critical",
      "exec() 会执行任意 Python 代码，是最高危的函数之一。通俗解释：exec 比 eval 更危险，相当于把家门钥匙和保险柜密码一起给了陌生人。",
      "几乎永远不应该使用 exec()。如果确需动态代码执行，考虑使用受限的沙箱环境"),
@@ -273,7 +276,11 @@ PATH_TRAVERSAL = [
      "IRON-SEC-08", "路径遍历风险(拼接删除)", "high",
      "使用字符串拼接构造文件删除路径，攻击者可通过 ../ 跳出预期目录，删除系统关键文件。通俗解释：如果让用户输入文件名然后直接删除，坏人可以输入 ../../windows/system32/xxx 来删除系统文件。",
      "使用 os.path.realpath() 规范化路径后，验证路径是否在允许的目录范围内。或使用 pathlib.Path.resolve()"),
-    (re.compile(r'\.\.\/|\.\.\\\\', re.IGNORECASE),
+    # ../ 本身不是漏洞：相对 import 说明符、注释、文档示例都含 ../。只有
+    # 出现在真实文件/路径操作调用里才具备穿越面（参数是否用户可控仍需人工确认）。
+    (re.compile(r'(?<![\w])(?:os\.path\.join|open|Path|os\.remove|os\.unlink|os\.rename'
+                r'|shutil\.\w+|read_text|write_text|send_file|send_from_directory)'
+                r'\s*\([^)\n]*(?:\.\./|\.\.\\\\)', re.IGNORECASE),
      "IRON-SEC-08", "路径遍历风险(../)", "high",
      '代码中出现了 ../ 或 ..\\ 路径遍历模式，如果与用户输入拼接，存在目录穿越攻击风险。通俗解释：../ 在文件路径中表示"上一级目录"，坏人可以用它跳出你的工作目录，访问到不该访问的文件。',
      "使用 os.path.realpath() 或 Path.resolve() 规范化路径，验证最终路径是否在允许的基准目录内"),

@@ -81,6 +81,10 @@ def _is_credential_false_positive(line: str) -> bool:
     # 9. 值是对象属性访问（如 request.api_key, cfg.xxx）
     if re.search(r'\b(?:password|passwd|pwd|secret|token|api_key|apikey|access_key|private_key)\b\s*=\s*\w+\.\w+', line, re.IGNORECASE):
         return True
+    # 9b. 模板字面量插值不是静态凭据（如 JS `const turnKey = `${turn}:${hash}``）：
+    #     值由运行时变量拼成，不含写死的密钥，旧判据按"长字符串"误报 critical。
+    if re.search(r'[`"\']\s*\$\{', line) or re.search(r'\$\{[^}]+\}', line):
+        return True
     # 10. 自定义密钥常量（变量名含 Key/Secret/Token/Pwd 等词尾）的值是
     #     占位符/示例/规则串：复用 CREDENTIAL_VALUE 提取的值，排除
     #     your_xxx/changeme/REPLACE 等占位符，以及纯字母/纯数字/重复字符等
@@ -100,6 +104,60 @@ def _is_credential_false_positive(line: str) -> bool:
 def _is_pattern_def_line(line: str) -> bool:
     """委托给 SharedFilter"""
     return _sf.is_pattern_def_line(line)
+
+
+def _lookup_assign_rhs(lines: List[str], idx: int, name: str) -> str:
+    """在 idx（0-based）之前回溯 name 的赋值右值（含续行，最多 3 行）。
+
+    找不到赋值（函数参数、模块常量）返回空串，调用方按"未知"保守处理。
+    """
+    pat = re.compile(r'^\s*' + re.escape(name) + r'\s*=\s*(?!=)(.*)')
+    for j in range(min(idx, len(lines) - 1), -1, -1):
+        m = pat.match(lines[j])
+        if m:
+            return " ".join(s.strip() for s in lines[j:j + 3])
+    return ""
+
+
+def _sql_fstring_is_parameterized(lines: List[str], idx: int, line: str) -> bool:
+    """execute(f"...") 是否为"仅内插占位符/列名构造器"的参数化 SQL。
+
+    三条同时满足才判参数化（任一不满足维持原报，保持保守）：
+      1. SQL 是 f-string 且含 {expr} 插值；
+      2. 每个插值都是裸标识符，其赋值 RHS 是占位符/列名构造器——
+         含 ? 占位符，且由 join / 生成式 / 重复拼接构成；
+      3. 调用还传了参数（execute(sql, params)），值不拼进 SQL 文本。
+
+    典型安全形态：
+      marks = ",".join("?" * len(chunk))
+      execute(f"DELETE ... IN ({marks})", chunk)
+      cols = ", ".join(f"{k}=?" for k in ups)
+      execute(f"UPDATE t SET {cols} WHERE id=?", vals)
+    """
+    m = re.search(r'f(["\'])(.*?)\1', line)
+    if not m:
+        return False
+    # 第 2 个实参：SQL 字符串闭合后仍跟 ", <param>)"（而非直接收尾）
+    if not re.search(r',\s*[^,)]', line[m.end():]):
+        return False
+    exprs = re.findall(r'\{([^{}]+)\}', m.group(2))
+    if not exprs:
+        return False
+    for expr in exprs:
+        name = expr.strip()
+        if not re.fullmatch(r'[A-Za-z_]\w*', name):
+            return False
+        rhs = _lookup_assign_rhs(lines, idx, name)
+        if not rhs:
+            return False
+        if "?" not in rhs:
+            return False
+        if not re.search(r'\bjoin\b|\bfor\b|f["\']|\*\s*\d', rhs):
+            return False
+        if re.search(r'\b(?:input|request|argv|form|payload|recv)\b|params\[',
+                     rhs, re.IGNORECASE):
+            return False
+    return True
 
 
 def _is_sensitive_log_false_positive(line: str) -> bool:
@@ -143,7 +201,10 @@ def _is_static_html_generator(content: str) -> bool:
         return False
     hints = (
         r'\.html["\']',        # .html 文件名字符串（写入 HTML 报告/可视化文件）
-        r'\bHTML_TEMPLATE\b',  # HTML 模板常量（内嵌静态页面模板）
+        # 模板常量名允许下划线前缀（_HTML_TEMPLATE）：旧写法 \bHTML_TEMPLATE\b
+        # 在前导 "_" 处不成立，canvas_engine 这类模板生成器整片漏降级。
+        r'\b_?[A-Z_]*HTML_TEMPLATE\b',
+        r'<!DOCTYPE\s+html',   # 内嵌完整静态页面模板
     )
     return any(re.search(h, content) for h in hints)
 
@@ -360,8 +421,17 @@ def _check_security(cf) -> List[GovernanceViolation]:
     violations = []
     lines = cf.raw_content.splitlines() if cf.raw_content else []
 
+    # 测试/夹具代码不是生产攻击面：与 Agent 安全扫描器的目录口径保持一致
+    # （EXCLUDE_DIRS 已排除 tests/test/e2e）。测试夹具里刻意构造的凭据、
+    # eval、shell=True 样本是"被测输入"，不是产品缺陷。
+    if _sf.is_test_scope(cf.file_path):
+        return violations
+
     # 预解析文档字符串范围，跳过其中的所有安全检测
     docstring_lines = _get_docstring_lines(lines)
+    # 规则表定义区间（AST）：多行 re.compile 规则表整段跳过，避免规则元数据
+    # （规则名/说明里的 eval()、write_text 等）被自身规则命中。
+    pattern_table_lines = _sf.pattern_table_lines(cf.raw_content or "")
 
     # XSS 降级预判：该文件是否为生成静态 HTML 报告/可视化的代码
     is_static_html_gen = _is_static_html_generator(cf.raw_content or "")
@@ -373,8 +443,12 @@ def _check_security(cf) -> List[GovernanceViolation]:
         if i in docstring_lines:
             continue
 
-        # 跳过注释行（所有检测）
-        if line_stripped.startswith("#") or line_stripped.startswith("//"):
+        # 跳过规则表定义行（所有检测）
+        if i in pattern_table_lines:
+            continue
+
+        # 跳过注释行（所有检测）：含 C/JS 块注释与 JSDoc 续行
+        if _sf.is_comment_line(line_stripped):
             continue
 
         # 跳过安全检测规则定义行（字符串中的代码模式）
@@ -398,8 +472,15 @@ def _check_security(cf) -> List[GovernanceViolation]:
                 ))
 
         # SQL 注入
-        for pattern, rule_id, rule_name, severity, detail in SQL_INJECTION_PATTERNS:
-            if pattern.search(line_stripped):
+        if not is_pattern_def:
+            for pattern, rule_id, rule_name, severity, detail in SQL_INJECTION_PATTERNS:
+                if not pattern.search(line_stripped):
+                    continue
+                # 参数化 SQL：f-string 只内插 ? 占位符/列名构造器，值全部走
+                # execute(sql, params) 的参数元组——不是注入。旧判据见
+                # f"..." 就报，把 IN ({marks}) / SET {cols} 这类整片误报。
+                if _sql_fstring_is_parameterized(lines, i - 1, line_stripped):
+                    continue
                 violations.append(GovernanceViolation(
                     rule_id=rule_id, rule_name=rule_name, category="security",
                     severity=severity, file_path=cf.file_path, line_number=i,
@@ -910,6 +991,10 @@ def _scan_non_py_secrets(project_path: str) -> List[GovernanceViolation]:
             if ext not in NON_PY_SECRET_EXTENSIONS:
                 continue
             fpath = os.path.join(root, f)
+            # 测试夹具里的"敏感样例"是被测输入（如 fp-corpus 故意构造的
+            # DB_PASSWORD 样本），不是产品配置中的真实凭据。
+            if _sf.is_test_scope(fpath):
+                continue
             try:
                 with open(fpath, "r", encoding="utf-8", errors="ignore") as fh:
                     for lineno, line in enumerate(fh, 1):

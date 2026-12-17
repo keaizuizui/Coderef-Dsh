@@ -249,7 +249,10 @@ def _match_noise_rule(f: Finding) -> dict:
         # 详情排除关键词：detail 含任一关键词 → 不匹配该规则（真实安全场景豁免，
         # 如 IRON-SEC-10 弱加密用于签名/密钥而非纯路径哈希）
         if rule.get("detail_exclude_keywords"):
-            det_lower = (f.detail or "").lower()
+            # 只看规则说明本身，不看附加的"命中代码"证据：命中行里的变量名
+            # （如 cacheKey）会被 "key" 之类的词误判成"真实密钥场景"，否决
+            # 本应生效的降噪（自审实测 IRON-SEC-10 的 sha1 缓存键未抑制）。
+            det_lower = (f.detail or "").split("｜命中代码")[0].lower()
             if any(kw in det_lower for kw in rule["detail_exclude_keywords"]):
                 continue
         # 目录关键词

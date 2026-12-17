@@ -137,6 +137,10 @@ def _simp(p: str, r: PipeResult, done: set):
                 title=(s.get("title","") if isinstance(s, dict) else getattr(s,"title","")),
                 detail=(s.get("current","") if isinstance(s, dict) else getattr(s,"current","")),
                 suggestion=(s.get("suggestion","") if isinstance(s, dict) else getattr(s,"suggestion","")),
+                # 代码精简项是工程化建议（死代码/长函数/硬编码建议），不是缺陷：
+                # kind=advice 让汇总层与"缺陷项"分开计数，避免 dead_code 占满
+                # 缺陷列表（自审实测 1020/1202 条来自精简建议）。
+                kind="advice",
                 tier=_tier_for((s.get("severity","medium") if isinstance(s, dict) else getattr(s,"severity","medium")))))
         done.add("simp"); _save(p, list(done))
     except Exception as e: r.errors.append(f"simp: {e}")
@@ -248,7 +252,10 @@ def _denoise(r: PipeResult):
                 suppressed += 1
                 continue
             elif action == "downgrade":
+                # tier 与 severity 必须同步：只改 tier 会让 findings.json /
+                # 下游按 severity 统计时仍显示 high，降噪等于没生效。
                 f.tier = Tier.LOW
+                f.severity = "low"
                 downgraded += 1
         kept.append(f)
 
