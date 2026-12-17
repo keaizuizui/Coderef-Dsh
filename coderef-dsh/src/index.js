@@ -34,6 +34,7 @@ import {
   createShellGuard,
 } from './guards/index.js'
 import { createGovConfirmGuard } from './guards/gov-confirm.js'
+import { createCanvasConfirmGuard } from './guards/canvas-confirm.js'
 import { createCallHistory, createParamRuleGuard, loadRulePack } from './guards/evaluate.js'
 import { buildRetrofitSignTool } from './tools/declarations/retrofit-sign.js'
 import { buildGovConfirmTool } from './tools/declarations/gov-confirm-tool.js'
@@ -702,6 +703,9 @@ export async function apply(ctx, config = {}) {
           CODEREF_AUTO_SETUP: '0',
           PYTHONUTF8: '1',
           PYTHONIOENCODING: 'utf-8',
+          // 判定层跑在用户项目旁的快照里：不要往它的目录写 __pycache__，
+          // 否则每次启动都在被审计项目/插件目录里留下新文件（也会被审计扫到）。
+          PYTHONDONTWRITEBYTECODE: '1',
         },
         timeoutMs: Number(options.kernelTimeoutMs ?? 120_000),
         onStderr: options.kernelStderr === 'log' ? line => log.debug?.(`coderef: ${line}`) : undefined,
@@ -1146,6 +1150,14 @@ export async function apply(ctx, config = {}) {
       // 已写进 [治理] 提示与已知限制。
       hasRoleSystem: () => Object.keys(effectiveRoles()).length > 0,
     })))
+    // 画布标注写回的人闸（R8）：apply 会落 savedBy=human，等同人签字。
+    // 与治理人闸同一套策略、同一个角色来源；只认 action=apply，propose 放行。
+    ctx.tools.guard(guarded(createCanvasConfirmGuard({
+      mappedRoleFor: exec => mappedRoleFor(exec),
+      humanRoles: ['human'],
+      forbidSelfSign: forbidsSelfSign(confirmMode),
+      hasRoleSystem: () => Object.keys(effectiveRoles()).length > 0,
+    })))
   } else if (askHuman === false) {
     log.info?.('coderef-dsh: 治理人闸未启用（confirm=auto，AI 自己推进）')
   }
@@ -1347,7 +1359,7 @@ export async function apply(ctx, config = {}) {
   // 所以它必须是独立入口，不能混在「生成画布」里顺手改配置。
   try {
     if (typeof ctx.tools?.register === 'function') {
-      ctx.tools.register(createCanvasAnnotateTool({ projectRoot: () => projectRoot }))
+      ctx.tools.register(createCanvasAnnotateTool({ projectRoot: () => projectRoot, confirmation }))
       log.info?.('coderef-dsh: coderef_canvas_annotate registered (host-side)')
     }
   } catch (error) {

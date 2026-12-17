@@ -73,8 +73,8 @@ function build(spec, answer) {
 
 console.log('\n# 注册表：三个只读入口都在，且只出现一次')
 
-check('KERNEL_TOOL_SPECS 从 58 增至 59，业务画布各一条', () => {
-  assert.equal(KERNEL_TOOL_SPECS.length, 59)
+check('KERNEL_TOOL_SPECS 60 条，业务画布与架构身份各一条', () => {
+  assert.equal(KERNEL_TOOL_SPECS.length, 60)
   const specs = KERNEL_TOOL_SPECS.map(buildSpec => buildSpec({ backend: { call: async () => ({}) }, projectRoot: '/project' }))
   for (const name of ['coderef_query', 'coderef_memory', 'coderef_dream', 'coderef_canvas_board']) {
     const named = specs.filter(spec => spec.name === name)
@@ -374,7 +374,7 @@ console.log('\n# 真内核集成（缺内核则 skipped，不算 PASS）')
     })
     const built = await keeper.refresh('parity')
     await checkAsync('真内核建图成功（stats 与边都有真实数据）', async () => {
-      assert.equal(built, true, keeper.status().lastError)
+      assert.equal(built.ok, true, keeper.status().lastError)
       const raw = await backend.call('coderef_query', { project_path: root, query_type: 'stats' }, { timeoutMs: 120_000 })
       assert.ok(raw.node_count > 0 && raw.edge_count > 0, '样例项目应产生节点与边')
     })

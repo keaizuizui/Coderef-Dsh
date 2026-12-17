@@ -99,7 +99,7 @@ try {
   await check('parameters 覆盖 manifest 的 action/out_format，且不暴露 background', () => {
     const spec = interpretToolSpec({ backend: fakeBackend({}), projectRoot: root })
     assert.deepEqual(Object.keys(spec.parameters.properties), ['path', 'action', 'out_format'])
-    assert.deepEqual(spec.parameters.properties.action.enum, ['health', 'dashboard', 'wiki', 'prompt', 'assets'])
+    assert.deepEqual(spec.parameters.properties.action.enum, ['health', 'dashboard', 'wiki', 'prompt', 'assets', 'scorecard'])
     assert.deepEqual(spec.parameters.properties.out_format.enum, ['json', 'text', 'html'])
     assert.equal('background' in spec.parameters.properties, false)
   })
@@ -149,6 +149,36 @@ try {
   await check('相对路径 "." 按项目根解析，不丢给内核拒绝', () => {
     const spec = interpretToolSpec({ backend: fakeBackend({}), projectRoot: root })
     assert.equal(spec.buildArgs({ path: '.' }, { projectRoot: root }).project_path, root)
+  })
+  await check('scorecard 有显式入口：映射到内核、可断言、可渲染', async () => {
+    const spec = interpretToolSpec({ backend: fakeBackend({}), projectRoot: root })
+    assert.equal(spec.buildArgs({ action: 'scorecard' }, { projectRoot: root }).action, 'scorecard')
+    const card = {
+      ok: true,
+      action: 'scorecard',
+      tool: 'coderef_interpret',
+      path: join(root, '.coderef', 'scorecard.json'),
+      generated_at: '2026-12-17T10:00:00+08:00',
+      overall: 72,
+      dimensions: [{ id: 'security', status: 'ok', score: 80 }],
+      summary: '记分卡已重算并落盘（生成于 2026-12-17T10:00:00+08:00）。',
+    }
+    assert.equal(assertInterpret(card).ok, true)
+    const text = shapeInterpret(card)
+    assert.match(text, /记分卡已重算/)
+    assert.match(text, /scorecard\.json/)
+    assert.match(text, /72\/100/)
+    assert.match(text, /security=ok\(80\)/)
+  })
+  await check('未知 action 直接报错，不静默变成 health', async () => {
+    const spec = interpretToolSpec({ backend: fakeBackend(HEALTH_ZERO), projectRoot: root })
+    assert.throws(() => spec.buildArgs({ action: 'healthh' }, { projectRoot: root }), /未知 action/)
+    const backend = fakeBackend(HEALTH_ZERO)
+    const built = createKernelTool(interpretToolSpec({ backend, projectRoot: root }))
+    const outcome = await built.call({ action: 'healthh' })
+    assert.equal(outcome.isError, true)
+    assert.match(outcome.content[0].text, /未知 action/)
+    assert.equal(backend.calls.length, 0, '未知动作不该触达内核')
   })
 
   console.log('\n# 正常渲染：已审计给出人话读数，envelope 不进上下文')

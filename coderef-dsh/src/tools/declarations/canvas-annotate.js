@@ -8,8 +8,10 @@
  *
  * 三条刻意的边界：
  *   1. 草案永远落在 `.coderef/canvas/.proposals/`，且 `savedBy:'ai'`；
- *   2. apply 必须带 `confirmedBy` + 确认门记录（id / answeredBy 一致 / approved），
- *      缺一项就整份拒绝——AI 不得自确认；
+ *   2. apply **只收 `confirmation_id`**：确认人（answeredBy）与「已批准」都从确认门
+ *      记录读，不从模型参数读。以前三个字段全由调用方给，
+ *      `answeredBy === confirmedBy && approved === true` 于是能被同一次调用自满足，
+ *      等于 AI 自签 `savedBy:'human'`；
  *   3. 只写 `tech_roles` / `business_flows`，其它顶层键原样保留；合并结果必须过
  *      target_arch_schema 同名字段校验，不合法就不落盘。
  */
@@ -17,6 +19,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import { applyProposal, buildProposal, writeProposal } from '../../canvas/annotate.js'
+import { sessionKey } from '../../guards/deny.js'
 import { withReportOutput, toReport } from './host-tool-output.js'
 
 const BOARD_JSON_SEGMENTS = ['.coderef', 'canvas', 'boards.json']
@@ -26,9 +29,10 @@ const nonEmpty = value => typeof value === 'string' && value.trim().length > 0
 /**
  * @param {object} options
  * @param {string | (() => string)} options.projectRoot
+ * @param {any} [options.confirmation] 确认门（`skill/confirmation.js`）；缺失时 apply 一律拒绝
  * @returns {any} 工具定义
  */
-export function createCanvasAnnotateTool({ projectRoot }) {
+export function createCanvasAnnotateTool({ projectRoot, confirmation = null }) {
   const rootOf = () => {
     const root = typeof projectRoot === 'function' ? projectRoot() : projectRoot
     return typeof root === 'string' ? root : ''
@@ -39,8 +43,8 @@ export function createCanvasAnnotateTool({ projectRoot }) {
     description: [
       '把「未标注」推进成「标注」：先 propose 出草案（只提角色与目标模块，业务流留空），',
       '等人确认后再 apply 写进 .coderef/target_arch.json。',
-      '草案落在 .coderef/canvas/.proposals/，AI 不得自确认：apply 必须带 confirmedBy 和确认门记录',
-      '（confirmation_id / answered_by 一致 / approved=true），否则整份拒绝。',
+      '草案落在 .coderef/canvas/.proposals/，AI 不得自确认：apply 只收 confirmation_id，',
+      '确认人（answeredBy）与批准状态都从确认门记录读，模型填的 confirmed_by / approved 一概不采信。',
       '只写 tech_roles / business_flows；业务动作名、判断条件、结论仍要人来写，工具不代笔。',
     ].join(''),
     parameters: {
@@ -59,28 +63,20 @@ export function createCanvasAnnotateTool({ projectRoot }) {
           type: 'string',
           description: 'apply 时要写回的草案文件路径（propose 会返回；必须落在 .coderef/canvas/.proposals/ 内）。',
         },
-        confirmed_by: {
-          type: 'string',
-          description: 'apply 时的确认人（人，不是模型）。AI 不能代填，也不能自确认。',
-        },
         confirmation_id: {
           type: 'string',
-          description: 'apply 时的确认门记录 id（由确认门产生，可追溯）。',
-        },
-        confirmation_approved: {
-          type: 'boolean',
-          description: 'apply 时确认门是否批准；必须为 true 才会写回。',
+          description: 'apply 时的确认门记录 id（由确认门产生，可追溯）。确认人与批准状态从这条记录读，不能由模型代填。',
         },
       },
       required: ['action'],
       additionalProperties: false,
     },
     /**
-     * @param {{ action?: string, path?: string, proposal_path?: string, confirmed_by?: string,
-     *           confirmation_id?: string, confirmation_approved?: boolean }} args
+     * @param {{ action?: string, path?: string, proposal_path?: string, confirmation_id?: string }} args
+     * @param {any} [exec] 宿主执行上下文；会话只从这里取
      * @returns {Promise<any>}
      */
-    async execute(args = {}) {
+    async execute(args = {}, exec = undefined) {
       const action = String(args.action ?? '')
       const root = nonEmpty(args.path) ? resolve(rootOf() || '.', args.path) : rootOf()
       if (!nonEmpty(root)) return toReport({ ok: false, reason: '项目根缺失：不知道该读/写哪个项目的目标架构' })
@@ -112,21 +108,69 @@ export function createCanvasAnnotateTool({ projectRoot }) {
             `角色 ${proposal.tech_roles.length} 个 · 覆盖模块 ${proposal.tech_roles.reduce((n, role) => n + role.target_modules.length, 0)} 个`,
             `没有标注的模块 ${proposal.basis.unannotated ?? 0} 个，仍在「未标注」板里计数。`,
             '业务流（business_flows）留空：业务动作名、判断条件、结论需要人写，工具不代笔。',
-            `下一步：把「${written.path}」给人看，确认后用 action=apply + confirmed_by + confirmation_id 写回。`,
+            `下一步：把「${written.path}」给人看，确认后用 action=apply + confirmation_id 写回。`,
           ].join('\n'),
         })
       }
 
       if (action === 'apply') {
+        // 只收 confirmation_id。confirmed_by / confirmation_approved 曾经也是参数，
+        // 于是调用方可以同时自填「确认人」和「已批准」，让 applyProposal 的一致性
+        // 检查变成自证——这里把两个凭据都改由确认门记录提供。
+        const confirmationId = nonEmpty(args.confirmation_id) ? args.confirmation_id.trim() : ''
+        if (confirmationId.length === 0) {
+          return toReport({
+            ok: false,
+            reason: [
+              '缺少 confirmation_id：写回必须指向一条真实发生过的确认门记录。',
+              '  apply 只收 confirmation_id；确认人（answeredBy）与「已批准」都从这条记录读，',
+              '  模型自填 confirmed_by / confirmation_approved 不算数。',
+              '  出路：先让人对这份草案答复一次确认门，再把那条记录的 id 传进来。',
+            ].join('\n'),
+          })
+        }
+        if (confirmation === null || typeof confirmation?.requireConfirmed !== 'function') {
+          return toReport({
+            ok: false,
+            reason: '确认门没有接上：本进程无法验证人工确认，拒绝把草案写成 savedBy=human。',
+          })
+        }
+
+        // requireConfirmed 返回拒绝理由或 undefined；它只认「已确认」，
+        // 跳过/调整/超时/从未问过都不算。
+        const refusal = confirmation.requireConfirmed(exec, confirmationId)
+        if (typeof refusal === 'string' && refusal.length > 0) {
+          return toReport({ ok: false, reason: refusal })
+        }
+
+        // 人侧来源只从确认门取，且必须落在本次调用所属会话上。
+        const sources = typeof confirmation.answeredBySources === 'function'
+          ? confirmation.answeredBySources(sessionKey(exec))
+          : []
+        const humans = Array.isArray(sources) ? sources.filter(item => nonEmpty(item)).map(item => item.trim()) : []
+        if (humans.length === 0) {
+          return toReport({
+            ok: false,
+            reason: [
+              `确认门记录「${confirmationId}」没有可追溯的人侧来源（answeredBy）。`,
+              '  依据：写回会落下 savedBy=human；没有人的来源，这个 human 就是编的。',
+              '  出路：让确认门通过 ctx.userQuestions.askTimed 记录一次人的答复后再写回。',
+            ].join('\n'),
+          })
+        }
+        if (humans.length > 1) {
+          return toReport({
+            ok: false,
+            reason: `本会话有 ${humans.length} 个不同的人侧来源（${humans.join('、')}）：无法确定这次写回由谁确认，拒绝代签。`,
+          })
+        }
+
         const result = applyProposal({
           projectRoot: root,
           proposalPath: nonEmpty(args.proposal_path) ? args.proposal_path : undefined,
-          confirmedBy: nonEmpty(args.confirmed_by) ? args.confirmed_by.trim() : '',
-          confirmation: {
-            id: nonEmpty(args.confirmation_id) ? args.confirmation_id.trim() : '',
-            answeredBy: nonEmpty(args.confirmed_by) ? args.confirmed_by.trim() : '',
-            approved: args.confirmation_approved === true,
-          },
+          confirmedBy: humans[0],
+          // approved 是「确认门记录已确认」的结论，不是模型给的布尔值。
+          confirmation: { id: confirmationId, answeredBy: humans[0], approved: true },
         })
         if (!result.ok) return toReport({ ok: false, reason: result.reason })
         return toReport({

@@ -11,7 +11,7 @@
  * 渲染时不再调内核、不再调模型（12 §〇.3）。
  */
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { basename, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 
 import { branchText } from './branch-text.js'
 import { applyCardCap, applyLayout, gridLayout, readLayout } from './layout.js'
@@ -315,9 +315,4 @@ export async function generateBoard({ projectRoot, backend, args = {}, timeoutMs
       + `${laid.conflicts.length > 0 ? `、${laid.conflicts.length} 条冲突并列展示` : ''}`
       + `${replay.ran ? `；回放 ${replay.steps} 步（${replay.resolved} 步有落点）` : '；本次没跑路径'}`,
   }
-}
-
-/** 页脚/摘要用的项目名（测试与声明共用）。 */
-export function projectLabel(projectRoot) {
-  return nonEmpty(projectRoot) ? basename(resolve(projectRoot)) : ''
 }

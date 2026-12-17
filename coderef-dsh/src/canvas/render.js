@@ -643,7 +643,9 @@ function buildFoot() {
   parts.push('<span class="k">语义</span> ' + (sem.modules || 0) + ' 模块（已判角色 ' + (sem.actorLabeled || 0) + '，来源 ' + esc(sem.source === 'file' ? '内核落盘文件' : '内核实时') + '）');
   parts.push('<span class="k">标注</span> ' + (src.annotation && src.annotation.by === 'human'
     ? '人写 ' + src.annotation.cards + ' 条' : '没有人工标注') + '（未标注 ' + DATA.unannotated.count + ' 个模块，见灰板）');
-  parts.push('<span class="k">流程</span> ' + (DATA.replay ? esc(DATA.replay.entry.node || DATA.replay.entry.spec) : '本次未跑路径'));
+  parts.push('<span class="k">流程</span> ' + (DATA.replay
+    ? esc(DATA.replay?.entry?.node || DATA.replay?.entry?.spec || '（回放未注明入口）')
+    : '本次未跑路径'));
   if (conflicts.length > 0) {
     parts.push('<span class="k warn">冲突</span> ' + conflicts.length + ' 条（并列展示，未自动消解）：'
       + esc(conflicts.map(item => item.detail).join('；')));
@@ -660,7 +662,7 @@ function boot() {
   buildRail();
   buildFoot();
   document.getElementById('pathTopic').textContent = hasReplay
-    ? ((DATA.replay.entry.node || DATA.replay.entry.spec) + ' · ' + DATA.replay.steps.length + ' 步')
+    ? ((DATA.replay?.entry?.node || DATA.replay?.entry?.spec || '（回放未注明入口）') + ' · ' + DATA.replay.steps.length + ' 步')
     : '（这次没有跑路径）';
   document.getElementById('flowTitle').textContent = DATA.flow && DATA.flow.name
     ? '业务流：' + DATA.flow.name : '分支流';

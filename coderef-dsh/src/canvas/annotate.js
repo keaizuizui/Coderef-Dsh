@@ -179,13 +179,30 @@ export function applyProposal({
   if (roleProblems.length > 0) {
     return { ok: false, reason: `草案不合法，拒绝写回：\n- ${roleProblems.join('\n- ')}` }
   }
+  // 业务流同样逐条校验：按 id 合并会跳过坏条目，不先报错就等于静默丢掉人写的内容。
+  const draftFlows = Array.isArray(draft.business_flows) ? draft.business_flows : []
+  const flowProblems = []
+  draftFlows.forEach((flow, index) => {
+    if (!isObject(flow)) {
+      flowProblems.push(`草案 business_flows[${index}] 不是对象`)
+      return
+    }
+    if (!nonEmpty(flow.id)) flowProblems.push(`草案 business_flows[${index}].id 必须是非空字符串`)
+    if (!nonEmpty(flow.name)) flowProblems.push(`草案 business_flows[${index}].name 必须是非空字符串`)
+    if (!Array.isArray(flow.steps)) flowProblems.push(`草案 business_flows[${index}].steps 必须是数组`)
+  })
+  if (flowProblems.length > 0) {
+    return { ok: false, reason: `草案不合法，拒绝写回：\n- ${flowProblems.join('\n- ')}` }
+  }
   const merged = {
     ...current,
     tech_roles: Array.isArray(draft.tech_roles) && draft.tech_roles.length > 0
       ? mergeRoles(current.tech_roles, draft.tech_roles)
       : (current.tech_roles ?? []),
+    // 业务流按 id 合并，不整份替换：草案只能补/改自己带来的那几条，
+    // 不能把文件里人写的其它流程一次性抹掉（「整份替换」没有任何二次确认）。
     business_flows: Array.isArray(draft.business_flows) && draft.business_flows.length > 0
-      ? draft.business_flows
+      ? mergeFlows(current.business_flows, draft.business_flows)
       : (current.business_flows ?? []),
     savedBy: 'human',
     annotation: {
@@ -242,6 +259,22 @@ function mergeRoles(current, incoming) {
       ...(nonEmpty(role.name) ? { name: role.name } : {}),
       target_modules: [...modules],
     })
+  }
+  return [...byId.values()]
+}
+
+/**
+ * 按 id 合并业务流：同 id 整条替换（流程是一个整体，步骤不逐条拼），
+ * 新 id 追加；没出现在草案里的现有流程原样保留。
+ */
+function mergeFlows(current, incoming) {
+  const byId = new Map()
+  for (const flow of Array.isArray(current) ? current : []) {
+    if (isObject(flow) && nonEmpty(flow.id)) byId.set(flow.id, flow)
+  }
+  for (const flow of incoming) {
+    if (!isObject(flow) || !nonEmpty(flow.id)) continue
+    byId.set(flow.id, flow)
   }
   return [...byId.values()]
 }

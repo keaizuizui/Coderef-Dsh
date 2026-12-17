@@ -221,6 +221,22 @@ check('allows an unrelated mutation', () => {
 check('ignores non-shell tools', () => {
   assert.equal(shell({ name: 'write', arguments: { command: 'echo x > mcp/a' } }), undefined)
 })
+check('denies interpreter inline code writing a forbidden path（-c/-e 也算写动作）', () => {
+  for (const command of [
+    `python3 -c "open('mcp/server.js','w').write('x')"`,
+    `python3 -u -c "import os; os.remove('mcp/server.js')"`,
+    `py -c "open('mcp/a.js','a')"`,
+    `node -e "require('fs').writeFileSync('mcp/server.js','x')"`,
+    `perl -e "unlink 'mcp/server.js'"`,
+  ]) {
+    assert.ok(shell({ name: 'bash', arguments: { command } }), command)
+  }
+})
+check('interpreter inline code without a forbidden fragment stays allowed', () => {
+  assert.equal(shell({ name: 'bash', arguments: { command: `python3 -c "print(1)"` } }), undefined)
+  // `-c` 只在解释器后算写动作：tar/awk 之类的 -c 不能误伤。
+  assert.equal(shell({ name: 'bash', arguments: { command: 'tar -c notes' } }), undefined)
+})
 
 console.log('\n# change guard')
 const work = mkdtempSync(join(tmpdir(), 'coderef-change-'))

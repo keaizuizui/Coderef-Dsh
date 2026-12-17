@@ -50,7 +50,7 @@ export function applyCardCap(model, limit = CARD_LIMIT) {
       board: board.id,
       kind: 'summary',
       action: `还有 ${rest} 个`,
-      sub: '这里只画前 40 张；计数不丢，完整清单在 boards.json',
+      sub: `这里只画前 ${limit} 张；计数不丢，完整清单在 boards.json`,
       badge: { tone: 'none', text: '还有' },
     })
     return { ...board, cardIds: [...kept, moreId] }

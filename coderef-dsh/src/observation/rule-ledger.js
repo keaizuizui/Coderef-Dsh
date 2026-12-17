@@ -20,6 +20,11 @@
  * 落盘两个追加文件（都在 `.coderef/dsh/`，运行时产物，不进版本控制）：
  *   rule-events.jsonl    warn / skip 事件（block 已在 dsh-guard.jsonl 里）
  *   rule-verdicts.jsonl  人对某条判据的判定（true_positive / false_positive）
+ *
+ * 与发布物里的 `report/known-false-positives.js` 的关系：那张常量表只是**种子**
+ * （两条实测过的结论，随发布物走）；运行时的误报归属以这里的 verdicts 为准。
+ * 两套登记台互相引用、暂不合并：合并要等白名单方案定下来，急着一并就是
+ * 造第二个事实来源。
  */
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'

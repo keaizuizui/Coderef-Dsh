@@ -54,6 +54,17 @@ check('有 top 条目时只给类别，不给标题与件数', () => {
   assert.doesNotMatch(json, /高危 \d|中危 \d|低危 \d/)
 })
 
+check('blocker 也要算高危（与 audit.js 的 SEVERITY_ORDER 同口径）', () => {
+  const detail = parse(buildStateDetail({
+    report: {
+      available: true,
+      totalFiles: 3,
+      top: [{ title: '密钥明文落盘', file: 'core/a.py', severity: 'blocker' }],
+    },
+  }))
+  assert.deepEqual(detail.report.levels, ['高危'])
+})
+
 check('明细不下发报告页路径：页面入口由单独的注入行给', () => {
   const withPage = parse(buildStateDetail({
     report: { available: true, totalFiles: 1, high: 0, htmlPath: 'D:/x/index.html' },

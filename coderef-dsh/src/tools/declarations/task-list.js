@@ -75,7 +75,14 @@ export function taskListToolSpec({ backend, projectRoot, taskQueue, timeoutMs = 
     // 都放进 ctx，四道闸都能拿到。
     ctx: { backend: queueBackend, projectRoot: root, taskQueue },
     // Gate 1：模型没有参数要映射；project_path 只来自运行时 root。
-    buildArgs: args => ({ project_path: root() }),
+    // action 不在参数表里：真给了就必须是 'list'，其余一律报错，不静默当成 list
+    // （静默降级会让调用方以为执行了自己的动作，实际只读了一遍队列）。
+    buildArgs: args => {
+      if (args?.action !== undefined && args.action !== 'list') {
+        throw new Error(`coderef_task_list 只支持 action=list；收到 ${JSON.stringify(args.action)}。`)
+      }
+      return { project_path: root() }
+    },
     // Gate 3：非结构化返回、数据源报错、缺 cards 或卡缺身份字段，一律不放行。
     // 空数组是合法的「队列当前为空」，不算错误。
     assert: result => {

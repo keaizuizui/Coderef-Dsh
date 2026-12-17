@@ -3,11 +3,11 @@
  *
  * 未在 `inject` 声明的服务，直接读属性会抛
  * `cannot get property 'version' without inject`，插件在 apply() 阶段就死，
- * 65 条工具一条都注册不上。这里用一个"严格代理"模拟该行为：除显式提供的
+ * 66 条工具一条都注册不上。这里用一个"严格代理"模拟该行为：除显式提供的
  * 宿主服务外，任何属性读取都抛同样的错。
  *
  * 同时锁住两件事：
- *   1. 没有 version 服务时 apply() 不抛、65 条工具照常注册；
+ *   1. 没有 version 服务时 apply() 不抛、66 条工具照常注册；
  *   2. 宿主版本读不到只在该会话首次 pre-step 提示一次，不再每轮刷。
  */
 import assert from 'node:assert/strict'
@@ -95,7 +95,8 @@ await check('没有 version 服务时 apply() 不抛，插件成功激活', asyn
     resident: false,
   }))
   assert.equal(bag.guards.length, 6, '五道路径/角色 guard + 链尾参数判据必须全部注册')
-  assert.equal(bag.registered.length, 65, `应有 65 条工具，实际 ${bag.registered.length}`)
+  // 60 条内核声明 + 5 条宿主侧工具（metrics×2 / retrofit_sign / gov_confirm / canvas_annotate）
+  assert.equal(bag.registered.length, 66, `应有 66 条工具，实际 ${bag.registered.length}`)
   assert.ok(bag.registered.some(t => t.name === 'coderef_audit'), 'coderef_audit 必须恢复')
   assert.ok(bag.listeners.some(l => l.event === 'agent/pre-step'), 'pre-step 必须挂上')
   disposeAll(bag)
@@ -147,7 +148,7 @@ await check('宿主通过 version 服务注入版本时，不产生「读不到�
     .map(m => (m.content ?? []).map(c => c.text ?? '').join(''))
     .join('\n')
   assert.doesNotMatch(text, /\[宿主\]/)
-  assert.equal(bag.registered.length, 65)
+  assert.equal(bag.registered.length, 66)
   disposeAll(bag)
 })
 

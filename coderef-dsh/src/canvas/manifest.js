@@ -11,8 +11,8 @@
  * 读不出 DATA 的 HTML 仍然列出，但 `parseOk:false`——文件真的存在，不能因为
  * 解析失败就假装它不存在；界面会写「计数读不出来」，而不是编一个 0。
  */
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { basename, join, resolve } from 'node:path'
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 /** 画布目录（相对项目根）。与 `canvas/write.js` 的落点一致。 */
 export const CANVAS_DIR_SEGMENTS = ['.coderef', 'canvas']
@@ -77,6 +77,26 @@ export function listCanvases({
   const dir = join(resolve(projectRoot), ...CANVAS_DIR_SEGMENTS)
   if (!exists(dir)) return { ok: true, dir, files: [] }
 
+  // 与写路径同口径的越界判断：软链指向项目外时不列、也不回传绝对路径。
+  // 读侧原来只用 statSync（跟随软链），一个 `boards.html -> /etc/passwd` 就会被
+  // 当成本项目画布读进来；这里先按 realpath 判定归属。
+  let realRoot
+  try {
+    realRoot = realpathSync(resolve(projectRoot))
+  } catch (error) {
+    return { ok: false, dir, files: [], reason: `项目根无法解析真实路径：${String(error?.message ?? error)}` }
+  }
+  const realDir = realpathIfExists(dir)
+  if (realDir !== null && !isInside(realRoot, realDir)) {
+    return {
+      ok: false,
+      dir,
+      files: [],
+      reason: `画布目录的真实路径跑出了项目根：${realDir}（项目根 ${realRoot}）。`
+        + '`.coderef` 或 `.coderef/canvas` 很可能被软链到了项目外；为免读到项目外文件，本次不列画布。',
+    }
+  }
+
   let names
   try {
     names = readdir(dir)
@@ -89,9 +109,12 @@ export function listCanvases({
     // 直接子文件、非隐藏、.html：与 render/write 的落盘约定一致。
     if (typeof name !== 'string' || !/^[^./\\][^/\\]*\.html$/i.test(name)) continue
     const path = join(dir, name)
+    // 软链：只认真实落点在项目根内的文件；指向项目外的直接跳过（不列、不回传路径）。
+    const realFile = realpathIfExists(path)
+    if (realFile === null || !isInside(realRoot, realFile)) continue
     let info
     try {
-      info = stat(path)
+      info = stat(realFile)
     } catch {
       continue
     }
@@ -147,13 +170,17 @@ export function listCanvases({
   return { ok: true, dir, files }
 }
 
-/**
- * 给页面/报告用的一行摘要。
- * @param {any} file
- */
-export function describeCanvasFile(file) {
-  if (!isObject(file)) return '（不是画布文件）'
-  if (file.parseOk !== true) return `${basename(String(file.file ?? ''))}（计数读不出来）`
-  return `${file.file} · ${file.mode === 'declared' ? '人写口径' : file.mode === 'heuristic' ? '启发式' : '口径未知'}`
-    + ` · 板 ${file.boards} / 卡 ${file.cards} / 方向 ${file.arrows}`
+/** @param {string} path @returns {string | null} 真实路径；不存在/断链返回 null */
+function realpathIfExists(path) {
+  try {
+    return realpathSync(path)
+  } catch {
+    return null
+  }
+}
+
+/** `target` 是否落在 `root` 内（含 root 本身）；与 `canvas/write.js` 同口径。 */
+function isInside(root, target) {
+  const rel = relative(root, target)
+  return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
 }

@@ -25,6 +25,7 @@ import { targetAdoptToolSpec } from './declarations/target-adopt.js'
 import { targetArchGetToolSpec } from './declarations/target-arch-get.js'
 import { targetArchSetToolSpec } from './declarations/target-arch-set.js'
 import { archAuditToolSpec } from './declarations/arch-audit.js'
+import { archIdentityToolSpec } from './declarations/arch-identity.js'
 import { archGapToolSpec } from './declarations/arch-gap.js'
 import { archVerifyToolSpec } from './declarations/arch-verify.js'
 import { dispatchMetricsToolSpec } from './declarations/dispatch-metrics.js'
@@ -179,6 +180,7 @@ export const KERNEL_TOOL_SPECS = [
   queryToolSpec,
   probeToolSpec,
   archAuditToolSpec,
+  archIdentityToolSpec,
   archGapToolSpec,
   archVerifyToolSpec,
   scanToolSpec,

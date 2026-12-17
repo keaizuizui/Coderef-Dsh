@@ -15,6 +15,8 @@ import { join } from 'node:path'
 import { buildProposal, applyProposal, writeProposal } from '../src/canvas/annotate.js'
 import { gridLayout } from '../src/canvas/layout.js'
 import { assembleModel } from '../src/canvas/merge.js'
+import { createCanvasConfirmGuard } from '../src/guards/canvas-confirm.js'
+import { createConfirmationGate } from '../src/skill/confirmation.js'
 import { createCanvasAnnotateTool } from '../src/tools/declarations/canvas-annotate.js'
 import { fixtureFlowVerify, fixtureSemantics, fixtureTargetArch } from './helpers/canvas-fixture.mjs'
 
@@ -125,18 +127,142 @@ await check('8. 工具入口：propose / apply 两个动作都能用，且拒绝
   const match = made.report.match(/(\/[^\s]+target-arch-[0-9a-f]+\.json)/)
   assert.ok(match, `报告里应带草案路径：${made.report}`)
 
-  const applied = await tool.execute({
+  // apply 只收 confirmation_id：模型自填确认人/批准不算数。
+  const selfSigned = await tool.execute({
     action: 'apply',
     proposal_path: match[1],
     confirmed_by: '张三',
     confirmation_id: 'gate-2',
     confirmation_approved: true,
-  })
-  assert.match(applied.report, /目标架构已写回/)
-  assert.match(applied.report, /savedBy=human/)
+  }, { agent: { session: { id: 's-canvas' } } })
+  assert.match(selfSigned.report, /确认门没有接上/)
 
   const unknown = await tool.execute({ action: 'delete' })
   assert.match(unknown.report, /action 必须是 propose \/ apply/)
+})
+
+/** 造一套真实确认门：人侧来源只从 askTimed 记录进 answeredBy。 */
+async function gateWith(selected, session = 's-canvas', stage = 'canvas-annotate') {
+  const log = { info() {}, warn() {}, debug() {}, error() {} }
+  const ctx = {
+    logger: log,
+    effect() {},
+    userQuestions: {
+      async askTimed(payload) {
+        const question = payload?.questions?.[0]
+        return { answers: [{ id: question?.id, selected }], answeredBy: '张三' }
+      },
+    },
+  }
+  const gate = createConfirmationGate({ ctx, log, roles: {} })
+  const record = await gate.request({
+    sessionId: session,
+    stage,
+    title: '画布标注写回',
+    summary: '草案已生成，等待确认',
+    timeoutMs: 1000,
+  })
+  return { gate, record }
+}
+
+await check('9. 自填 confirmed_by / approved 必须被拒：apply 只认确认门记录', async () => {
+  const toolRoot = mkdtempSync(join(tmpdir(), 'coderef-canvas-annotate-apply-'))
+  process.on('exit', () => rmSync(toolRoot, { recursive: true, force: true }))
+  mkdirSync(join(toolRoot, '.coderef', 'canvas'), { recursive: true })
+  const archPath = join(toolRoot, '.coderef', 'target_arch.json')
+  writeFileSync(archPath, JSON.stringify(fixtureTargetArch(), null, 2))
+  writeFileSync(join(toolRoot, '.coderef', 'canvas', 'boards.json'), JSON.stringify(model, null, 2))
+
+  const human = await gateWith(['确认继续'])
+  const tool = createCanvasAnnotateTool({ projectRoot: () => toolRoot, confirmation: human.gate })
+  const proposed = await tool.execute({ action: 'propose' })
+  const proposalPath = proposed.report.match(/(\/[^\s]+target-arch-[0-9a-f]+\.json)/)?.[1]
+  assert.ok(proposalPath)
+
+  // ① 只填 confirmed_by + confirmation_approved（没有确认门记录 id）→ 拒
+  const noId = await tool.execute({
+    action: 'apply',
+    proposal_path: proposalPath,
+    confirmed_by: '张三',
+    confirmation_approved: true,
+  }, { agent: { session: { id: 's-canvas' } } })
+  assert.match(noId.report, /confirmation_id/)
+  assert.equal(JSON.parse(readFileSync(archPath, 'utf8')).annotation, undefined, '被拒时不得写 annotation')
+
+  // ② 拼一个自造 id（确认门里没有这条）→ 拒
+  const forgedId = await tool.execute({
+    action: 'apply',
+    proposal_path: proposalPath,
+    confirmation_id: 'self-forged',
+    confirmed_by: '张三',
+    confirmation_approved: true,
+  }, { agent: { session: { id: 's-canvas' } } })
+  assert.match(forgedId.report, /未获确认/)
+  assert.equal(JSON.parse(readFileSync(archPath, 'utf8')).annotation, undefined)
+
+  // ③ 记录存在但不属于本会话 → 拒
+  const otherSession = await tool.execute({
+    action: 'apply',
+    proposal_path: proposalPath,
+    confirmation_id: 'canvas-annotate',
+  }, { agent: { session: { id: 's-other' } } })
+  assert.match(otherSession.report, /未获确认/)
+
+  // ④ 跳过 ≠ 确认 → 拒
+  const skipped = await gateWith(['跳过'], 's-skip')
+  const skipTool = createCanvasAnnotateTool({ projectRoot: () => toolRoot, confirmation: skipped.gate })
+  const afterSkip = await skipTool.execute({
+    action: 'apply',
+    proposal_path: proposalPath,
+    confirmation_id: 'canvas-annotate',
+  }, { agent: { session: { id: 's-skip' } } })
+  assert.match(afterSkip.report, /跳过了这道门/)
+  assert.equal(JSON.parse(readFileSync(archPath, 'utf8')).annotation, undefined)
+
+  // ⑤ 真人确认过 → 写回，确认人来自确认门记录（不是模型参数）
+  const applied = await tool.execute({
+    action: 'apply',
+    proposal_path: proposalPath,
+    confirmation_id: 'canvas-annotate',
+    // 故意填另一名字：必须被忽略，不能盖过确认门记录里的 answeredBy。
+    confirmed_by: '冒名者',
+  }, { agent: { session: { id: 's-canvas' } } })
+  assert.match(applied.report, /目标架构已写回/)
+  assert.match(applied.report, /确认人：张三/)
+  const written = JSON.parse(readFileSync(archPath, 'utf8'))
+  assert.equal(written.annotation.confirmedBy, '张三', '确认人只来自确认门记录')
+  assert.equal(written.annotation.confirmationId, 'canvas-annotate')
+})
+
+await check('10. 角色闸：AI 调 action=apply 被拒，人放行；propose 不拦', () => {
+  const asAgent = () => 'agent'
+  const asHuman = () => 'human'
+  const withRoles = () => true
+  const call = (args, role) => ({
+    name: 'coderef_canvas_annotate',
+    arguments: args,
+    agent: { session: { id: 's1' }, role },
+  })
+
+  const agentGuard = createCanvasConfirmGuard({ mappedRoleFor: asAgent, hasRoleSystem: withRoles })
+  const denial = agentGuard(call({ action: 'apply', confirmation_id: 'canvas-annotate' }, 'agent'))
+  assert.equal(typeof denial, 'string')
+  assert.match(denial, /必须由你（人）决定/)
+  assert.match(denial, /savedBy=human/)
+
+  const humanGuard = createCanvasConfirmGuard({ mappedRoleFor: asHuman, hasRoleSystem: withRoles })
+  assert.equal(humanGuard(call({ action: 'apply', confirmation_id: 'x' }, 'human')), undefined)
+  // propose 只出草案，不拦。
+  assert.equal(agentGuard(call({ action: 'propose' })), undefined)
+  // 别的工具完全不归它管。
+  assert.equal(agentGuard({ name: 'coderef_gov_transition', arguments: { action: 'apply' } }), undefined)
+  // 没配角色体系：review 下不生效，strict 下拒绝。
+  const noRoles = createCanvasConfirmGuard({ mappedRoleFor: () => null, hasRoleSystem: () => false })
+  assert.equal(noRoles(call({ action: 'apply' })), undefined)
+  const strict = createCanvasConfirmGuard({
+    mappedRoleFor: () => null, hasRoleSystem: () => false, forbidSelfSign: true,
+  })
+  assert.match(String(strict(call({ action: 'apply' }))), /strict/)
 })
 
 console.log(`\n${passed} checks passed`)

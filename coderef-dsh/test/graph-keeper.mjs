@@ -106,10 +106,32 @@ console.log('\n# rate limiting')
   const keeper = createGraphKeeper({ backend, projectRoot: '/p', log: quiet, options: { debounceMs: 10, minIntervalMs: 600_000 } })
   keeper.markDirty('a.js')
   await wait(60)
+  const second = await keeper.refresh('manual')
+  await check('a second edit inside minIntervalMs does not refresh again, and says why', () => {
+    assert.equal(backend.calls.length, 1)
+    assert.equal(second.ok, false)
+    assert.equal(second.status, 'rate_limited', '必须能和「失败/未脏」区分开')
+    assert.ok(second.retryInMs > 0, '要给出多久后补刷')
+  })
+  keeper.close()
+}
+
+{
+  // 被限频跳过时必须排一次补刷：冷却结束前什么都不做，到点必须刷新，
+  // 否则窗口内的改动就永久丢了（review 复现过）。
+  const backend = fakeKernel()
+  const keeper = createGraphKeeper({ backend, projectRoot: '/p', log: quiet, options: { debounceMs: 10, minIntervalMs: 250 } })
   keeper.markDirty('a.js')
   await wait(60)
-  await check('a second edit inside minIntervalMs does not refresh again', () => {
-    assert.equal(backend.calls.length, 1)
+  assert.equal(backend.calls.length, 1, '第一次应立即刷新')
+  keeper.markDirty('b.js')
+  await wait(60)
+  await check('冷却结束后补刷：窗口内的改动不会丢', async () => {
+    assert.equal(backend.calls.length, 1, '冷却中不应立刻刷新')
+    assert.equal(keeper.status().dirty, true, '改动仍标记为脏')
+    await wait(400)
+    assert.equal(backend.calls.length, 2, '冷却结束后必须补刷一次')
+    assert.equal(keeper.status().dirty, false)
   })
   keeper.close()
 }
@@ -178,7 +200,8 @@ console.log('\n# watcher availability')
   })
   const ok = await keeper.refresh('manual')
   await check('an explicit refresh still works without a watcher', () => {
-    assert.equal(ok, true)
+    assert.equal(ok.ok, true)
+    assert.equal(ok.status, 'refreshed')
     assert.ok(keeper.summary().length > 0)
   })
   keeper.close()
@@ -302,7 +325,7 @@ const python = resolvedPython.python
     })
     const ok = await keeper.refresh('test')
     await check('the real kernel builds a graph on demand', () => {
-      assert.equal(ok, true, keeper.status().lastError)
+      assert.equal(ok.ok, true, keeper.status().lastError)
       assert.ok(keeper.summary().length > 0, 'expected a non-empty summary line')
       assert.match(keeper.summary(), /\[图谱\]/)
     })
@@ -318,7 +341,7 @@ const python = resolvedPython.python
     })
     const ok2 = await keeper2.refresh('test')
     await check('a warm graph is refreshed incrementally by the real kernel', () => {
-      assert.equal(ok2, true, keeper2.status().lastError)
+      assert.equal(ok2.ok, true, keeper2.status().lastError)
       assert.match(keeper2.summary(), /增量刷新/)
       assert.equal(keeper2.status().last.mode, 'incremental')
     })

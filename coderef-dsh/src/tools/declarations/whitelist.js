@@ -63,11 +63,21 @@ export function whitelistToolSpec({ backend, projectRoot, timeoutMs = 60_000 }) 
     kernelTool: 'coderef_whitelist',
     timeoutMs,
     ctx: { backend, projectRoot },
-    buildArgs: (args, ctx) => ({
-      project_path: ctx.projectRoot,
-      // 只透传只读动作。模型即使拼出写入动作名，也到不了内核。
-      action: WHITELIST_READ_ACTIONS.includes(args?.action) ? args.action : 'list',
-    }),
+    buildArgs: (args, ctx) => {
+      const requested = args?.action
+      // 未知 action 直接报错，不静默降级成 list：降级会让调用方以为读的是
+      // 自己请求的那一项（例如 core_rules_get 拼错成 core_rules）却拿到白名单。
+      if (requested !== undefined && !WHITELIST_READ_ACTIONS.includes(requested)) {
+        throw new Error(
+          `未知 action ${JSON.stringify(requested)}：只支持 ${WHITELIST_READ_ACTIONS.join(' / ')}；`
+          + '修改白名单或核心模块规则必须由人工执行。',
+        )
+      }
+      return {
+        project_path: ctx.projectRoot,
+        action: requested ?? 'list',
+      }
+    },
     assert: assertWhitelist,
     render: (result) => [{ type: 'text', text: shapeWhitelist(result) }],
   }

@@ -5,7 +5,7 @@
  * 这里锁住三条：默认不返回报告正文、按级别/规则有计数、明细能按页读且不重扫。
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -85,6 +85,18 @@ try {
     assert.doesNotMatch(value.report, /AGENT-SEC-SECRET/)
     assert.doesNotMatch(value.report, /下一页/)
   })
+  await check('分页越界不静默 clamp：明确提示「请求第 N 页，共 M 页」', async () => {
+    const value = await definition.execute({ detail: 'findings', page: 99, page_size: 2 }, {})
+    assert.match(value.report, /请求第 99 页，共 2 页/)
+    assert.match(value.report, /已按第 2 页返回/)
+    assert.match(value.report, /PITFALL-01/, '仍返回最后一页内容')
+  })
+  await check('明细页头打印文件路径与 mtime', async () => {
+    const value = await definition.execute({ detail: 'findings', page_size: 2 }, {})
+    assert.match(value.report, /明细文件：/)
+    assert.match(value.report, new RegExp(findingsPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+    assert.match(value.report, /写入时间 \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/)
+  })
   await check('翻明细用 no_change 复用产物，不重扫', () => {
     const last = calls.at(-1)
     assert.equal(last.args.strategy, 'no_change')
@@ -127,10 +139,77 @@ try {
     const spec = auditToolSpec({ backend: bareBackend, projectRoot: bare })
     const tool = createKernelTool(spec).definition
     const value = await tool.execute({}, {})
-    assert.match(value.report, /未找到 findings JSON/)
+    assert.match(value.report, /本次审计没有定位到明细文件/)
     const detail = await tool.execute({ detail: 'findings' }, {})
-    assert.match(detail.report, /没有可读的审计明细文件/)
+    assert.match(detail.report, /本次审计没有定位到明细文件/)
     rmSync(bare, { recursive: true, force: true })
+  })
+
+  console.log('\n# findings fallback must prove it belongs to this audit')
+  await check('hash 对不上时：旧 mtime 的回退候选被拒，理由写明时间', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderef-audit-stale-'))
+    try {
+      const report = join(dir, '.coderef', 'report')
+      mkdirSync(report, { recursive: true })
+      const reportPath = join(report, 'coderef_audit_deadbeef_20261217_101010.md')
+      writeFileSync(reportPath, '# report\n', 'utf8')
+      const stale = join(dir, '.coderef', 'audit_findings_0ld0ld0ld0ld.json')
+      writeFileSync(stale, JSON.stringify({ findings: [{ severity: 'high', title: 'STALE_FINDING_MARKER', file_path: 'a.js' }] }), 'utf8')
+      // 把 mtime 推到很久以前，模拟「别的项目/上一轮留下的明细」。
+      const old = new Date('2026-01-01T00:00:00Z')
+      utimesSync(stale, old, old)
+      const backend = {
+        call: async () => ({
+          status: 'completed',
+          report: '# report\n',
+          report_path: reportPath,
+          summary: { findings: 1 },
+          evidence: { scan_ts: '2026-12-17 10:10:10' },
+        }),
+      }
+      const tool = createKernelTool(auditToolSpec({ backend, projectRoot: dir })).definition
+      const value = await tool.execute({ detail: 'findings' }, {})
+      assert.match(value.report, /本次审计没有定位到明细文件/)
+      assert.match(value.report, /早于本次扫描时间/)
+      assert.doesNotMatch(value.report, /STALE_FINDING_MARKER/, '不能拿旧明细当本次结果')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  await check('hash 对不上但 mtime ≥ 本次扫描时间：回退可用，并标明是回退候选', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderef-audit-fresh-'))
+    try {
+      const report = join(dir, '.coderef', 'report')
+      mkdirSync(report, { recursive: true })
+      const reportPath = join(report, 'coderef_audit_deadbeef_20261217_101010.md')
+      writeFileSync(reportPath, '# report\n', 'utf8')
+      const fresh = join(dir, '.coderef', 'audit_findings_freshfresfre.json')
+      writeFileSync(fresh, JSON.stringify({ findings: [{ severity: 'blocker', title: '新产物', file_path: 'b.js' }] }), 'utf8')
+      // scan_ts 取「文件 mtime 前 60 秒」的本地时间：无论机器钟是哪天，都能证明
+      // 「明细写于本次扫描之后」，不依赖测试运行日期。
+      const scanTs = new Date(statSync(fresh).mtimeMs - 60_000)
+      const pad = n => String(n).padStart(2, '0')
+      const scanText = `${scanTs.getFullYear()}-${pad(scanTs.getMonth() + 1)}-${pad(scanTs.getDate())} `
+        + `${pad(scanTs.getHours())}:${pad(scanTs.getMinutes())}:${pad(scanTs.getSeconds())}`
+      const backend = {
+        call: async () => ({
+          status: 'completed',
+          report: '# report\n',
+          report_path: reportPath,
+          summary: { findings: 1 },
+          evidence: { scan_ts: scanText },
+        }),
+      }
+      const tool = createKernelTool(auditToolSpec({ backend, projectRoot: dir })).definition
+      const value = await tool.execute({ detail: 'findings' }, {})
+      assert.match(value.report, /命中 1 \/ 1 条/)
+      assert.match(value.report, /新产物/)
+      assert.match(value.report, /回退候选/)
+      assert.match(value.report, /blocker/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 } finally {
   rmSync(root, { recursive: true, force: true })

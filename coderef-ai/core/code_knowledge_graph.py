@@ -506,12 +506,17 @@ class CodeKnowledgeGraph:
 
     @staticmethod
     def _kg_dir() -> str:
-        # 缺省图谱库跟随被检项目自身（project_path/cache/kg），而非安装根：
-        # 避免多项目/跨仓协作时把 9.7MB+ 图谱库写进对方 cwd（真实红线段落，r6）。
-        # 静态法无法拿 project_path，故仅由 _make_db_path 覆写，此处保留兜底。
-        d = os.path.join(os.getcwd(), "cache", "kg")
-        os.makedirs(d, exist_ok=True)
-        return d
+        """已废弃的静态兜底：不再在进程 cwd 下建 cache/kg。
+
+        静态法拿不到 project_path，任何调用都会把图谱库写进「当前工作目录」——
+        多项目/跨仓协作时就是写进别人的仓库。图谱路径只由 `_make_db_path()`
+        按 project_path 生成；走到这里是配置错误，直接抛错，不静默落盘。
+        """
+        raise RuntimeError(
+            "CodeKnowledgeGraph._kg_dir() 不再提供兜底路径："
+            "图谱库必须由 _make_db_path() 按 project_path 生成；"
+            "调用方缺少 project_path 时应显式传入，而不是退回 cwd/cache/kg。"
+        )
 
     def _make_db_path(self) -> str:
         # 图谱库落在被检项目内，随项目走、不污染其他仓库；先建父目录避免 sqlite 打不开

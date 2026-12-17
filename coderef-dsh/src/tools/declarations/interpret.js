@@ -31,7 +31,7 @@ import { isAbsolute, resolve } from 'node:path'
 import { createKernelTool } from '../factory.js'
 import { unwrapSpill } from './spill.js'
 
-export const INTERPRET_ACTIONS = Object.freeze(['health', 'dashboard', 'wiki', 'prompt', 'assets'])
+export const INTERPRET_ACTIONS = Object.freeze(['health', 'dashboard', 'wiki', 'prompt', 'assets', 'scorecard'])
 const OUT_FORMATS = Object.freeze(['json', 'text', 'html'])
 
 function isObject(value) {
@@ -109,6 +109,8 @@ export function interpretToolSpec({ backend, projectRoot, timeoutMs = 300_000 })
       '用户入口不是那一页，而是人话报告 .coderef/report/plain/index.html（常驻层每轮维护）；',
       'action=wiki：生成人话 Wiki（依赖 LLM，无 Key 时诚实阻断）；',
       'action=prompt / assets：Prompt 治理总览 / 已固化创新资产的人话解读。',
+      'action=scorecard：只重算并原子落盘 .coderef/scorecard.json（确定性聚合，不跑完整健康解读）；',
+      '要的是「刷新记分卡」时用它，别传一个不认识的动作当 health。',
       '结论全部来自确定性原语，不靠模型编；无数据的维度写"不可评"，不写"良好"或满分。',
       '论断核验请改用 coderef_verify_findings，本工具不转发 verify。',
     ].join(''),
@@ -122,7 +124,7 @@ export function interpretToolSpec({ backend, projectRoot, timeoutMs = 300_000 })
         action: {
           type: 'string',
           enum: [...INTERPRET_ACTIONS],
-          description: 'health=健康总览（默认）；dashboard=评估台入口；wiki=人话 Wiki；prompt=Prompt 治理；assets=创新资产。',
+          description: 'health=健康总览（默认）；dashboard=评估台入口；wiki=人话 Wiki；prompt=Prompt 治理；assets=创新资产；scorecard=只重算记分卡。',
         },
         out_format: {
           type: 'string',
@@ -136,10 +138,19 @@ export function interpretToolSpec({ backend, projectRoot, timeoutMs = 300_000 })
     timeoutMs,
     ctx: { backend, projectRoot },
     buildArgs: (args, ctx) => {
+      // 未知 action 直接报错，不静默变成 health：模型传 scorecard/别名的动作时，
+      // 以前会拿到一份「健康解读」，看起来成功、实际没做它要的事。
+      const requested = args?.action
+      if (requested !== undefined && !INTERPRET_ACTIONS.includes(requested)) {
+        throw new Error(
+          `未知 action ${JSON.stringify(requested)}：只支持 ${INTERPRET_ACTIONS.join(' / ')}；`
+          + '要刷新记分卡请传 scorecard。',
+        )
+      }
       const mapped = {
         project_path: resolveProjectPath(args, ctx),
         // 坏路径闸：不存在的路径到这里就被拒绝，内核连调用机会都没有。
-        action: INTERPRET_ACTIONS.includes(args?.action) ? args.action : 'health',
+        action: requested ?? 'health',
         out_format: OUT_FORMATS.includes(args?.out_format) ? args.out_format : 'json',
         background: false,
       }
@@ -342,6 +353,21 @@ export function shapeInterpret(result) {
       for (const asset of (Array.isArray(result.assets) ? result.assets : []).slice(0, 10)) {
         lines.push(`- ${asset?.canonical ?? '?'}（${asset?.category ?? '未分类'}）`)
       }
+    }
+  } else if (action === 'scorecard') {
+    lines.push(typeof result.summary === 'string' && result.summary.length > 0
+      ? result.summary : '记分卡已重算。')
+    if (typeof result.path === 'string' && result.path.length > 0) {
+      lines.push(`产物：${result.path}`)
+    }
+    if (Number.isFinite(Number(result.overall))) {
+      lines.push(`总分：${result.overall}/100（记分卡口径，不是 health 的风险读数）。`)
+    }
+    if (Array.isArray(result.dimensions) && result.dimensions.length > 0) {
+      const parts = result.dimensions
+        .slice(0, 8)
+        .map(item => `${item?.id ?? '?'}=${item?.status ?? '?'}${Number.isFinite(Number(item?.score)) ? `(${item.score})` : ''}`)
+      lines.push(`分项：${parts.join(' · ')}`)
     }
   } else if (typeof result.summary === 'string') {
     lines.push(result.summary)

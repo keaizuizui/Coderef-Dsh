@@ -729,11 +729,12 @@ console.log('\n# scope / whitelist: 只读边界')
     }
     assert.deepEqual(spec.parameters.properties.action.enum, ['list', 'core_rules_get'])
   })
-  await check('whitelist 只透传只读动作', async () => {
+  await check('whitelist 未知动作直接报错，不再静默降级成 list', async () => {
     const sneaky = tool(whitelistToolSpec, WHITELIST_LIST)
-    await sneaky.call({ action: 'add', entries: [{ file: 'x.py' }] })
-    assert.equal(sneaky.backend.calls[0].args.action, 'list')
-    assert.equal(sneaky.backend.calls[0].args.entries, undefined)
+    const outcome = await sneaky.call({ action: 'add', entries: [{ file: 'x.py' }] })
+    assert.equal(outcome.isError, true, '未知 action 必须报错')
+    assert.match(outcome.error.message, /未知 action/)
+    assert.equal(sneaky.backend.calls.length, 0, '未识别的动作连内核都不该触达')
   })
   await check('whitelist 的任何写入动作都到不了内核（逐个试）', async () => {
     const sneaky = tool(whitelistToolSpec, WHITELIST_LIST)
@@ -743,14 +744,10 @@ console.log('\n# scope / whitelist: 只读边界')
       { action: 'core_rules_set', core_rules: { entry_files: [] } },
       { action: 'core_rules_reset' },
     ]) {
-      await sneaky.call(attempt)
+      const outcome = await sneaky.call(attempt)
+      assert.equal(outcome.isError, true, `写入动作必须被拒：${attempt.action}`)
     }
-    assert.equal(sneaky.backend.calls.length, 4)
-    for (const call of sneaky.backend.calls) {
-      assert.ok(['list', 'core_rules_get'].includes(call.args.action))
-      assert.equal(call.args.entries, undefined)
-      assert.equal(call.args.core_rules, undefined)
-    }
+    assert.equal(sneaky.backend.calls.length, 0)
   })
   await check('whitelist 描述里写明修改需人工执行', () => {
     const spec = whitelistToolSpec({ backend: fakeBackend({}), projectRoot: () => '/project' })

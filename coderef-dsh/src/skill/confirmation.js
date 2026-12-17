@@ -476,9 +476,13 @@ export function createConfirmationGate({ ctx, logger, trace, roles } = {}) {
    * 这里——跳过、调整、超时、未问过的门都没有人侧凭据，不能派生 human 角色。
    * 这是角色映射唯一允许读取确认门的出口。
    *
-   * @returns {Record<string, string[]>} session id → 人侧回答来源列表
+   * 传 `sessionId` 时只返回那个会话的来源列表：调用方（例如画布标注写回）
+   * 要判断「这次写回的人是谁」，不能拿别的会话的记录来充数。
+   *
+   * @param {string} [sessionId]
+   * @returns {Record<string, string[]> | string[]} 不传 → session id → 来源列表；传 → 该会话的来源列表
    */
-  function answeredBySources() {
+  function answeredBySources(sessionId) {
     /** @type {Record<string, string[]>} */
     const out = {}
     for (const [session, byStage] of states) {
@@ -491,6 +495,9 @@ export function createConfirmationGate({ ctx, logger, trace, roles } = {}) {
         const trimmed = source.trim()
         if (!sources.includes(trimmed)) sources.push(trimmed)
       }
+    }
+    if (typeof sessionId === 'string' && sessionId.length > 0) {
+      return out[String(sessionId)] ?? []
     }
     return out
   }

@@ -9,6 +9,7 @@
  * 缺数据就不写那个键——前端拿不到键就不画那一层，
  * 宁可少一层，不可造一层。
  */
+import { BAND_LABEL, BAND_ORDER, bandLabel } from '../report/severity.js'
 
 /** 一条明细里最多带几条，避免把注入预算烧光。 */
 const MAX_ITEMS = 3
@@ -74,12 +75,11 @@ function tallyOf(report) {
 function levelsOf(items) {
   const seen = new Set()
   for (const item of Array.isArray(items) ? items : []) {
-    const severity = text(item?.severity).toLowerCase()
-    if (severity === 'critical' || severity === 'high' || severity === 'blocker') seen.add('高危')
-    else if (severity === 'medium') seen.add('中危')
-    else if (severity === 'low') seen.add('低危')
+    // 档位映射只在 report/severity.js 维护一份：blocker 也算高危。
+    const label = bandLabel(item?.severity)
+    if (label) seen.add(label)
   }
-  return ['高危', '中危', '低危'].filter(level => seen.has(level))
+  return BAND_ORDER.map(band => BAND_LABEL[band]).filter(level => seen.has(level))
 }
 
 /**

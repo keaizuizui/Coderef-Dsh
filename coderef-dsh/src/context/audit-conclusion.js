@@ -21,6 +21,7 @@
  * 输出上限 60 字，与 four-states.js 的 MAX_DETAIL 一致；
  * 超长时先截正文，保留句尾的过期标记（事实不能被截掉）。
  */
+import { BAND_LABEL, BAND_ORDER, bandLabel } from '../report/severity.js'
 
 /** 与 four-states.js 的 MAX_DETAIL 保持一致。 */
 const MAX_LEN = 60
@@ -79,15 +80,11 @@ function noDataLine(status) {
 }
 
 /** 严重级别外露的只有三档，其余（含缺失）不外露——不替内核补一个类别。 */
-const SEVERITY_ORDER = ['高危', '中危', '低危']
 
 /** @param {unknown} item @returns {string} 高危 / 中危 / 低危 / 空串 */
 function categoryOf(item) {
-  const severity = asText(item?.severity).toLowerCase()
-  if (severity === 'critical' || severity === 'high') return '高危'
-  if (severity === 'medium') return '中危'
-  if (severity === 'low') return '低危'
-  return ''
+  // 档位映射只在 report/severity.js 维护一份：blocker 与 critical/high 同为高危。
+  return bandLabel(item?.severity)
 }
 
 /**
@@ -106,7 +103,7 @@ function categoryText(top) {
     const category = categoryOf(item)
     if (category) seen.add(category)
   }
-  const categories = SEVERITY_ORDER.filter(category => seen.has(category))
+  const categories = BAND_ORDER.map(band => BAND_LABEL[band]).filter(category => seen.has(category))
   if (categories.length === 0) return ''
   if (categories.length === 1) return categories[0]
   return `（${categories.join('、')}）`

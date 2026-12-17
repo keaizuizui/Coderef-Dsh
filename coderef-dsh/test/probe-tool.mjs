@@ -79,9 +79,9 @@ async function driveToVerify(chain, session) {
 
 console.log('\n# 1 声明结构：进注册表、三动作齐、schema 与断言齐备')
 
-await check('KERNEL_TOOL_SPECS 实测 59 条，coderef_probe 只出现一次', () => {
+await check('KERNEL_TOOL_SPECS 实测 60 条，coderef_probe 只出现一次', () => {
   // 55 条基线 + 能力对齐回补的 coderef_query / coderef_memory / coderef_dream。
-  assert.equal(KERNEL_TOOL_SPECS.length, 59, '业务画布入口加入后应为 59')
+  assert.equal(KERNEL_TOOL_SPECS.length, 60, '业务画布 + 架构身份入口加入后应为 60')
   const specs = KERNEL_TOOL_SPECS.map(build => build({ backend: kernelBackend, projectRoot: '/project' }))
   const named = specs.filter(spec => spec.name === 'coderef_probe')
   assert.equal(named.length, 1, '注册表里必须恰好一条 probe 声明')

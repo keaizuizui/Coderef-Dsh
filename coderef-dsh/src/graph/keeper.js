@@ -64,6 +64,8 @@ export function createGraphKeeper({ backend, projectRoot, log, options = {} }) {
   /** @type {import('node:fs').FSWatcher | null} */
   let watcher = null
   let timer = null
+  /** 限频被跳过时排的补刷计时器：冷却结束必须补一次，否则窗口内的改动永久丢失。 */
+  let retryTimer = null
   let closed = false
   let running = false
   let dirty = false
@@ -78,10 +80,35 @@ export function createGraphKeeper({ backend, projectRoot, log, options = {} }) {
   /** @type {{ at: number, text: string, mode: string, nodes: number, edges: number, changed: number, status: string } | null} */
   let lastResult = null
 
-  /** @type {Promise<boolean> | null} */
+  /** @type {Promise<RefreshOutcome> | null} */
   let pending = null
-  /** @type {((ok: boolean) => void) | null} */
+  /** @type {((result: RefreshOutcome) => void) | null} */
   let pendingResolve = null
+
+  /**
+   * @typedef {object} RefreshOutcome
+   * @property {boolean} ok 真的刷新成功才为 true
+   * @property {'refreshed'|'rate_limited'|'not_dirty'|'skipped'|'failed'} status
+   *   可区分「被限频跳过」与「失败/未脏」：rate_limited 不是失败，只是还没到点
+   * @property {string} reason
+   * @property {number} [retryInMs] rate_limited 时：多久后补刷
+   */
+
+  /**
+   * @param {'refreshed'|'rate_limited'|'not_dirty'|'skipped'|'failed'} status
+   * @param {string} reason
+   * @param {boolean} [ok]
+   * @param {number} [retryInMs]
+   * @returns {RefreshOutcome}
+   */
+  function outcome(status, reason, ok = false, retryInMs = undefined) {
+    return {
+      ok,
+      status,
+      reason,
+      ...(Number.isFinite(retryInMs) ? { retryInMs } : {}),
+    }
+  }
 
   /** Resolve projectRoot lazily so a live root can change between calls. */
   function rootDir() {
@@ -140,13 +167,13 @@ export function createGraphKeeper({ backend, projectRoot, log, options = {} }) {
   }
 
   /** Resolve the coalesced promise exactly once. */
-  function settle(ok) {
+  function settle(result) {
     const resolve = pendingResolve
     pending = null
     pendingResolve = null
     if (resolve !== null) {
       try {
-        resolve(ok)
+        resolve(result)
       } catch {
         // A caller that threw is not our problem.
       }
@@ -156,16 +183,22 @@ export function createGraphKeeper({ backend, projectRoot, log, options = {} }) {
   /** One refresh attempt, bounded and fully contained. */
   async function runOnce(trigger) {
     if (closed || running) {
-      settle(false)
+      // 正在跑时又有改动：不能只 settle 掉，否则这次改动要等下一次事件才被看见。
+      if (!closed && dirty) armRetry(debounceMs)
+      settle(outcome('skipped', closed ? '已关闭，不再刷新' : '已有一次刷新在跑'))
       return
     }
     if (!dirty) {
-      settle(false)
+      settle(outcome('not_dirty', '没有变更，未刷新'))
       return
     }
-    if (Date.now() - lastRunAt < minIntervalMs) {
-      // Rate-limited: keep `dirty` so a later change/refresh still lands.
-      settle(false)
+    // Rate-limited: keep `dirty` so a later change/refresh still lands — and above
+    // all schedule the补刷. 之前这里只 settle(false) 就返回，冷却窗口内的改动
+    // 再也等不到一次 armTimer，等于被永久吞掉。
+    const waitMs = lastRunAt === 0 ? 0 : minIntervalMs - (Date.now() - lastRunAt)
+    if (waitMs > 0) {
+      armRetry(waitMs)
+      settle(outcome('rate_limited', `距上次刷新不足 ${minIntervalMs}ms：冷却 ${waitMs}ms 后补刷`, false, waitMs))
       return
     }
 
@@ -173,11 +206,13 @@ export function createGraphKeeper({ backend, projectRoot, log, options = {} }) {
     lastRunAt = Date.now()
     attempts += 1
     dirty = false
-    let ok = false
+    /** @type {RefreshOutcome} */
+    let result = outcome('failed', '刷新未完成')
     try {
       if (!backend.available && !(await backend.start?.())) {
         lastError = `kernel unavailable: ${backend.error || 'not started'}`
         dirty = true
+        result = outcome('failed', lastError)
         log?.warn?.(`coderef-dsh: 图谱刷新跳过：${lastError}`)
       } else {
         const res = await backend.call(
@@ -189,21 +224,23 @@ export function createGraphKeeper({ backend, projectRoot, log, options = {} }) {
         if (lastResult.status === 'error' || lastResult.status === 'partial_failed') {
           lastError = lastResult.text
           dirty = true
+          result = outcome('failed', lastResult.text)
           log?.warn?.(`coderef-dsh: 图谱刷新未完成：${lastResult.text}`)
         } else {
           lastError = ''
           refreshes += 1
-          ok = true
+          result = outcome('refreshed', lastResult.text, true)
           log?.debug?.(`coderef-dsh: 图谱已刷新（${trigger}）— ${lastResult.text}`)
         }
       }
     } catch (error) {
       lastError = String(error?.message ?? error)
       dirty = true
+      result = outcome('failed', lastError)
       log?.warn?.(`coderef-dsh: 图谱刷新失败：${lastError}`)
     } finally {
       running = false
-      settle(ok)
+      settle(result)
     }
   }
 
@@ -215,22 +252,33 @@ export function createGraphKeeper({ backend, projectRoot, log, options = {} }) {
     }, debounceMs)
   }
 
+  /** 冷却结束补刷一次；已排期就不重复排。 */
+  function armRetry(waitMs) {
+    if (closed || retryTimer !== null) return
+    retryTimer = setTimeout(() => {
+      retryTimer = null
+      void runOnce('retry')
+    }, Math.max(1, waitMs))
+    retryTimer.unref?.()
+  }
+
   /**
    * Queue a debounced, rate-limited refresh. Concurrent callers share the same
    * promise so a burst of edits produces exactly one kernel call.
    * @param {string} trigger
    * @param {boolean} force treat this as an explicit request even if not dirty
-   * @returns {Promise<boolean>}
+   * @returns {Promise<RefreshOutcome>}
    */
   function schedule(trigger, force) {
-    if (closed) return Promise.resolve(false)
+    if (closed) return Promise.resolve(outcome('skipped', '已关闭，不再刷新'))
     if (force) dirty = true
     if (pending !== null) return pending
     queuedTrigger = trigger
     pending = new Promise(resolve => {
       pendingResolve = resolve
     })
-    armTimer()
+    // 已在冷却补刷中：别再排一个 debounce，等那次补刷带着全部改动一起跑。
+    if (retryTimer === null) armTimer()
     return pending
   }
 
@@ -291,7 +339,7 @@ export function createGraphKeeper({ backend, projectRoot, log, options = {} }) {
    * Ask for a refresh now (still debounced and rate-limited). An explicit
    * request counts as dirty even if no watcher event was seen.
    * @param {string} [trigger]
-   * @returns {Promise<boolean>}
+   * @returns {Promise<RefreshOutcome>}
    */
   function refresh(trigger = 'manual') {
     return schedule(trigger, true)
@@ -312,7 +360,7 @@ export function createGraphKeeper({ backend, projectRoot, log, options = {} }) {
       last: lastResult,
       lastError,
       dirty,
-      pending: timer !== null || running,
+      pending: timer !== null || retryTimer !== null || running,
       watching: watcher !== null,
       degraded,
     }
@@ -325,13 +373,17 @@ export function createGraphKeeper({ backend, projectRoot, log, options = {} }) {
       clearTimeout(timer)
       timer = null
     }
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer)
+      retryTimer = null
+    }
     try {
       watcher?.close()
     } catch {
       // already gone
     }
     watcher = null
-    settle(false)
+    settle(outcome('skipped', '已关闭，不再刷新'))
   }
 
   return { start, markDirty, refresh, summary, status, close }

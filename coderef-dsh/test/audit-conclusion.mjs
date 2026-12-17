@@ -128,6 +128,15 @@ check('单条：给出类别与件数，不再点名哪一件', () => {
   assert.doesNotMatch(line, /硬编码密码|config\.js/)
 })
 
+check('blocker 也算高危：三处档位映射同一份（report/severity.js）', () => {
+  const line = auditConclusion(statusOf({
+    high: 1,
+    top: [{ title: '密钥明文落盘', file: 'core/a.py', severity: 'blocker' }],
+  }))
+  assert.match(line, /有 1 件高危等你拿主意/)
+  assert.doesNotMatch(line, /密钥明文落盘|core\/a\.py/)
+})
+
 check('标题带规则编号：注入里根本不出现标题，自然也不残留方括号', () => {
   const line = auditConclusion(statusOf({
     high: 1,

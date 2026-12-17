@@ -8,7 +8,7 @@
  *   4. 路由只读、不接受路径参数，非 GET 一律 405。
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -142,6 +142,97 @@ await check('9. 注册：有 webServer 时注册 exact 路由，默认要求已�
   assert.equal(typeof routes[0].handler, 'function')
   result.dispose()
   assert.equal(routes.length, 0)
+})
+
+await check('10. 路由：HEAD 与 GET 同形（200 + 同一组头），405 带 Allow', async () => {
+  const handler = createCanvasRouteHandler({ projectRoot: root })
+  const head = await callRoute(handler, 'HEAD')
+  assert.equal(head.status, 200)
+  assert.equal(head.headers['content-type'], 'application/json; charset=utf-8')
+  assert.equal(head.headers['cache-control'], 'no-store')
+  assert.equal(head.body.ok, true)
+  const put = await callRoute(handler, 'PUT')
+  assert.equal(put.status, 405)
+  assert.equal(put.headers.allow, 'GET, HEAD')
+})
+
+await check('11. 路由：清单读取抛错 → 500 并说明原因（不冒充满分列表）', async () => {
+  const handler = createCanvasRouteHandler({
+    projectRoot: root,
+    list: () => { throw new Error('EACCES: 画布目录不可读') },
+  })
+  const response = await callRoute(handler, 'GET')
+  assert.equal(response.status, 500)
+  assert.equal(response.body.ok, false)
+  assert.match(response.body.error, /画布目录读取异常/)
+  assert.match(response.body.error, /EACCES/)
+})
+
+await check('12. 路由：清单返回 ok:false → 500 并转述理由', async () => {
+  const handler = createCanvasRouteHandler({
+    projectRoot: root,
+    list: () => ({ ok: false, dir: '', files: [], reason: '画布目录的真实路径跑出了项目根' }),
+  })
+  const response = await callRoute(handler, 'GET')
+  assert.equal(response.status, 500)
+  assert.match(response.body.error, /跑出了项目根/)
+})
+
+await check('13. manifest：目录读失败 → ok:false + 原因，不当成「没有画布」', () => {
+  const result = listCanvases({
+    projectRoot: root,
+    readdir: () => { throw new Error('EACCES: permission denied') },
+  })
+  assert.equal(result.ok, false)
+  assert.deepEqual(result.files, [])
+  assert.match(result.reason, /画布目录读不了/)
+  assert.match(result.reason, /EACCES/)
+})
+
+await check('14. manifest：HTML 软链指向项目外 → 不列、不回传绝对路径', () => {
+  const outside = mkdtempSync(join(tmpdir(), 'coderef-canvas-outside-'))
+  process.on('exit', () => rmSync(outside, { recursive: true, force: true }))
+  writeFileSync(join(outside, 'secret.html'), canvasHtml({ title: '项目外页面' }))
+  const linkPath = join(canvasDir, 'linked.html')
+  let linked = false
+  try {
+    symlinkSync(join(outside, 'secret.html'), linkPath, 'file')
+    linked = true
+  } catch (error) {
+    console.log(`    （文件符号链接不可创建，跳过该子项：${String(error?.message ?? error)}）`)
+  }
+  if (linked) {
+    const result = listCanvases({ projectRoot: root })
+    assert.equal(result.ok, true)
+    assert.equal(result.files.some(item => item.file === 'linked.html'), false, '项目外 HTML 不得被列出')
+    assert.doesNotMatch(JSON.stringify(result.files), /coderef-canvas-outside-/, '不得回传项目外绝对路径')
+  }
+})
+
+await check('15. manifest：.coderef/canvas 目录软链到项目外 → ok:false，不列也不读', () => {
+  const realRoot = mkdtempSync(join(tmpdir(), 'coderef-canvas-link-root-'))
+  const outside = mkdtempSync(join(tmpdir(), 'coderef-canvas-link-out-'))
+  process.on('exit', () => {
+    rmSync(realRoot, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
+  })
+  writeFileSync(join(outside, 'page.html'), canvasHtml())
+  mkdirSync(join(realRoot, '.coderef'), { recursive: true })
+  const linkedCanvas = join(realRoot, '.coderef', 'canvas')
+  let linked = false
+  try {
+    symlinkSync(outside, linkedCanvas, process.platform === 'win32' ? 'junction' : 'dir')
+    linked = true
+  } catch (error) {
+    console.log(`    （目录符号链接不可创建，跳过该子项：${String(error?.message ?? error)}）`)
+  }
+  if (linked) {
+    const result = listCanvases({ projectRoot: realRoot })
+    assert.equal(result.ok, false)
+    assert.deepEqual(result.files, [])
+    assert.match(result.reason, /项目根/)
+    assert.doesNotMatch(JSON.stringify(result.files), /page\.html/)
+  }
 })
 
 console.log(`\n${passed} checks passed`)

@@ -148,7 +148,7 @@ try {
     confirm: 'review',
     roles: { 'auditor-x': 'auditor', 'main-x': 'main_ai' },
   })
-  assert.equal(guards.length, 9, '角色守卫必须叠加在路径守卫与治理人闸之上')
+  assert.equal(guards.length, 10, '角色守卫必须叠加在路径守卫、治理人闸与画布标注人闸之上')
   const dispatch = exec => {
     for (const guard of guards) {
       const verdict = guard(exec)

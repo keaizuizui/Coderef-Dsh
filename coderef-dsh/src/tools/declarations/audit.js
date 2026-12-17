@@ -28,12 +28,12 @@ import {
 } from '../../report/known-false-positives.js'
 import { createKernelTool } from '../factory.js'
 import { kernelErrorReason } from '../registry.js'
+import { SEVERITY_ORDER, severityRank } from '../../report/severity.js'
 import { unwrapSpill } from './spill.js'
 
 /** 默认每页条数；上限保证单次返回不会重新变成一整包。 */
 const DEFAULT_PAGE_SIZE = 20
 const MAX_PAGE_SIZE = 100
-const SEVERITY_ORDER = ['blocker', 'critical', 'high', 'medium', 'low', 'info', 'unknown']
 
 /**
  * @param {object} options
@@ -254,7 +254,8 @@ export function shapeReportBody(response) {
  */
 export function shapeAuditSummary(response, projectRoot = '') {
   const summary = isObject(response.summary) ? response.summary : {}
-  const findingsPath = findingsFileFor(response, projectRoot)
+  const located = locateFindings(response, projectRoot)
+  const findingsPath = located.path
   const findings = readFindings(findingsPath)
   const lines = []
 
@@ -303,7 +304,9 @@ export function shapeAuditSummary(response, projectRoot = '') {
       + (Number.isFinite(response.spill_chars) ? `（${response.spill_chars} 字符）` : '')
       + '；以上是读回后的摘要，未载入上下文。')
   }
-  lines.push(`明细：${findingsPath ?? '（未找到 findings JSON；请先跑一次不带 detail 的审计）'}`)
+  lines.push(findingsPath === null
+    ? `明细：本次审计没有定位到明细文件（${located.reason}）`
+    : `明细：${findingsPath}${located.mtimeMs !== null ? `（写入时间 ${formatStamp(located.mtimeMs)}）` : ''}`)
 
   if (findingsPath !== null) {
     lines.push('取明细（不会重扫，按页读取）：')
@@ -362,7 +365,8 @@ function unwrapAuditSpill(response) {
  * @returns {string}
  */
 export function shapeFindingsPage(response, args = {}, projectRoot = '') {
-  const findingsPath = findingsFileFor(response, projectRoot)
+  const located = locateFindings(response, projectRoot)
+  const findingsPath = located.path
   if (findingsPath === null) {
     const spill = typeof response?.file_path === 'string' && response.file_path.length > 0
       ? response.file_path : ''
@@ -375,8 +379,8 @@ export function shapeFindingsPage(response, args = {}, projectRoot = '') {
       ].join('\n')
     }
     return [
-      '没有可读的审计明细文件。',
-      '请先运行一次不带 detail 的 coderef_audit，再按返回里的分页方法读取明细。',
+      `本次审计没有定位到明细文件：${located.reason}`,
+      '请先运行一次不带 detail 的 coderef_audit，再按返回里的分页方法读取明细；不要凭印象补明细。',
     ].join('\n')
   }
   const all = readFindings(findingsPath)
@@ -390,10 +394,12 @@ export function shapeFindingsPage(response, args = {}, projectRoot = '') {
     if (severity.length > 0 && severityOf(finding) !== severity) return false
     if (rule.length > 0 && !ruleOf(finding).toLowerCase().includes(rule.toLowerCase())) return false
     return true
-  }).sort((a, b) => severityRank(a) - severityRank(b))
+  }).sort((a, b) => severityRank(severityOf(a)) - severityRank(severityOf(b)))
 
   const pageSize = clampInt(args?.page_size, 1, MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE)
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize))
+  const requestedRaw = Math.trunc(Number(args?.page))
+  const requested = Number.isFinite(requestedRaw) ? requestedRaw : 1
   const page = clampInt(args?.page, 1, pages, 1)
   const slice = filtered.slice((page - 1) * pageSize, page * pageSize)
 
@@ -404,7 +410,13 @@ export function shapeFindingsPage(response, args = {}, projectRoot = '') {
   const lines = [
     `[审计明细] 命中 ${filtered.length} / ${all.length} 条${filterLine.length > 0 ? `（${filterLine}）` : ''}`,
     `第 ${page}/${pages} 页，每页 ${pageSize} 条`,
+    `明细文件：${findingsPath}${located.mtimeMs !== null ? `（写入时间 ${formatStamp(located.mtimeMs)}）` : ''}`
+      + (located.source === 'fallback' ? '（同目录回退候选，已按 mtime ≥ 本次扫描时间校验归属）' : ''),
   ]
+  // 越界不静默 clamp：说清「你要的第 N 页不存在，共 M 页」，再给实际返回的那页。
+  if (requested !== page) {
+    lines.push(`注意：请求第 ${requested} 页，共 ${pages} 页——已按第 ${page} 页返回。`)
+  }
   let marked = 0
   slice.forEach((finding, index) => {
     const rank = (page - 1) * pageSize + index + 1
@@ -435,34 +447,151 @@ export function shapeFindingsPage(response, args = {}, projectRoot = '') {
 }
 
 /**
- * 找到本次审计对应的 findings JSON。
+ * 找到本次审计对应的 findings JSON，并说明「为什么是它」。
  *
  * 内核把报告写到 `.coderef/report/coderef_audit_<hash>_<ts>.md`，明细写到
- * `.coderef/audit_findings_<hash>.json`。优先按同一 hash 找；找不到再取
- * `.coderef/` 下最新的 findings 文件，最后才放弃。
+ * `.coderef/audit_findings_<hash>.json`。优先按同一 hash 找。
  *
- * @param {any} response
+ * 找不到同 hash 的明细时**不无条件退回最新一份**：`.coderef/` 里可能躺着另一个
+ * 项目的、或上一轮审计的残留，把它的条数当成这次的明细就是「用旧产物回答新问题」。
+ * 回退必须能证明归属与时间：`mtime ≥ 本次扫描时间`（内核 `artifact_freshness.py`
+ * 的 `code_newer` 是同一口径），否认证不出来就明确说「本次审计没有定位到明细文件」。
+ *
+ * @param {any} response 内核返回体（读 `findings_path` / `report_path` / `evidence.scan_ts`）
  * @param {string} projectRoot
- * @returns {string | null}
+ * @returns {{
+ *   path: string | null,
+ *   source: 'explicit' | 'hash' | 'fallback' | 'none',
+ *   reason: string,
+ *   mtimeMs: number | null,
+ *   scanTs: string,
+ * }}
  */
-export function findingsFileFor(response, projectRoot = '') {
-  if (typeof response?.findings_path === 'string' && response.findings_path.length > 0
-    && existsSync(response.findings_path)) {
-    return response.findings_path
+export function locateFindings(response, projectRoot = '') {
+  const scanTs = scanTsOf(response)
+  const explicit = typeof response?.findings_path === 'string' && response.findings_path.length > 0
+    ? response.findings_path : ''
+  if (explicit.length > 0 && existsSync(explicit)) {
+    return { path: explicit, source: 'explicit', reason: '', mtimeMs: mtimeOf(explicit), scanTs }
   }
+
   const reportPath = typeof response?.report_path === 'string' ? response.report_path : ''
   const hash = /^coderef_audit_([0-9a-f]+)_\d{8}_\d{6}\.md$/i.exec(basename(reportPath))?.[1]
   // 只有符合内核命名的报告路径才反推 `.coderef`；任意路径的上级目录不是项目根。
   const coderefDir = hash !== undefined
     ? dirname(dirname(reportPath))
     : (projectRoot.length > 0 ? join(projectRoot, '.coderef') : '')
-  if (coderefDir.length === 0) return null
+  if (coderefDir.length === 0) {
+    return {
+      path: null,
+      source: 'none',
+      reason: '既没有项目根，报告路径也不是内核命名，无法定位明细文件',
+      mtimeMs: null,
+      scanTs,
+    }
+  }
 
   if (hash !== undefined) {
     const exact = join(coderefDir, `audit_findings_${hash}.json`)
-    if (existsSync(exact)) return exact
+    if (existsSync(exact)) {
+      return { path: exact, source: 'hash', reason: '', mtimeMs: mtimeOf(exact), scanTs }
+    }
   }
-  return newestFindings(coderefDir)
+
+  const what = hash !== undefined
+    ? `报告哈希 ${hash} 在 ${coderefDir} 下没有对应的 audit_findings_${hash}.json`
+    : `没有报告哈希可反推，${coderefDir} 下也没找到同名明细`
+  const latest = newestFindings(coderefDir)
+  if (latest === null) {
+    return {
+      path: null,
+      source: 'none',
+      reason: `${what}，该目录下也没有任何 audit_findings_*.json`,
+      mtimeMs: null,
+      scanTs,
+    }
+  }
+
+  // 回退候选：必须能证明它是本次审计写的。
+  const scanMs = parseScanTs(scanTs)
+  const latestName = basename(latest)
+  if (scanMs === null) {
+    return {
+      path: null,
+      source: 'none',
+      reason: `${what}；回退候选 ${latestName} 无法核验归属`
+        + '（内核没有返回本次扫描时间 evidence.scan_ts），不拿它当本次产物',
+      mtimeMs: mtimeOf(latest),
+      scanTs,
+    }
+  }
+  const mtimeMs = mtimeOf(latest)
+  if (mtimeMs === null || mtimeMs + ARTIFACT_CLOCK_TOLERANCE_MS < scanMs) {
+    return {
+      path: null,
+      source: 'none',
+      reason: `${what}；回退候选 ${latestName} 的 mtime `
+        + `${formatStamp(mtimeMs)} 早于本次扫描时间 ${scanTs}，不拿旧产物当本次明细`,
+      mtimeMs,
+      scanTs,
+    }
+  }
+  return {
+    path: latest,
+    source: 'fallback',
+    reason: `${what}；回退到 ${latestName}（mtime ${formatStamp(mtimeMs)} ≥ 扫描时间 ${scanTs}）`,
+    mtimeMs,
+    scanTs,
+  }
+}
+
+/**
+ * 找到本次审计对应的 findings JSON（只要路径；判定与理由见 `locateFindings`）。
+ *
+ * @param {any} response
+ * @param {string} projectRoot
+ * @returns {string | null}
+ */
+export function findingsFileFor(response, projectRoot = '') {
+  return locateFindings(response, projectRoot).path
+}
+
+/** scan_ts 是秒级字符串、findings 落盘可能同一秒内略早，留 1 秒容差。 */
+const ARTIFACT_CLOCK_TOLERANCE_MS = 1000
+
+/** @param {string} file @returns {number | null} */
+function mtimeOf(file) {
+  try {
+    const info = statSync(file)
+    return Number.isFinite(info.mtimeMs) ? info.mtimeMs : null
+  } catch {
+    return null
+  }
+}
+
+/** 内核在 `evidence.scan_ts` 里报本次扫描时间；老返回体可能直接放在顶层。 */
+function scanTsOf(response) {
+  const nested = typeof response?.evidence?.scan_ts === 'string' ? response.evidence.scan_ts : ''
+  const flat = typeof response?.scan_ts === 'string' ? response.scan_ts : ''
+  return (nested || flat).trim()
+}
+
+/** `YYYY-MM-DD HH:mm:ss`（无时区）按本地时间解析；解析不了返回 null。 */
+function parseScanTs(text) {
+  const raw = String(text ?? '').trim()
+  if (raw.length === 0) return null
+  const ms = Date.parse(raw.replace(' ', 'T'))
+  return Number.isFinite(ms) ? ms : null
+}
+
+/** 人话时间；拿不到就说拿不到，不编。 */
+function formatStamp(ms) {
+  if (!Number.isFinite(ms)) return '（mtime 不可读）'
+  try {
+    return new Date(ms).toISOString().replace('T', ' ').slice(0, 19)
+  } catch {
+    return '（mtime 不可读）'
+  }
 }
 
 /** @param {string} dir @returns {string | null} */
@@ -517,12 +646,6 @@ function countBy(findings, keyFn) {
     counts[key] = (counts[key] ?? 0) + 1
   }
   return counts
-}
-
-/** @param {any} finding */
-function severityRank(finding) {
-  const index = SEVERITY_ORDER.indexOf(severityOf(finding))
-  return index === -1 ? SEVERITY_ORDER.length : index
 }
 
 /** @param {any} value @param {number} min @param {number} max @param {number} fallback */
