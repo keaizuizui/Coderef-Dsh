@@ -441,6 +441,12 @@ def _match_toml_section(line: str) -> Optional[str]:
     return (m.group(1) or m.group(2) or "").strip()
 
 
+# npm 本地/工作区协议：workspace:* / file:../x / link: / portal: / catalog:
+# 这些不是远端依赖，不参与 OSV 查漏洞，也不参与"依赖未锁定"判定。
+_LOCAL_DEP_PROTOCOL_RE = re.compile(
+    r'^(?:workspace|file|link|portal|catalog|patch):', re.IGNORECASE)
+
+
 def _split_version_constraint(ver_raw: str) -> Tuple[str, str]:
     """拆分版本约束运算符与版本号。
 
@@ -499,7 +505,12 @@ def _detect_unpinned_deps(deps: List[DependencyInfo], dep_files: List[str]) -> L
     # 锁文件按所属目录限定：仅当 dep.source_file 所在目录存在 lock 文件时，
     # 该依赖的范围约束才视为可复现而被豁免，避免全局 has_lock 掩盖
     # 其它子项目未锁定依赖。
-    _LOCK_BASENAMES = {"package-lock.json", "go.sum", "composer.lock", "Pipfile.lock"}
+    # pnpm / yarn / bun 的锁文件名不带 .lock 后缀，必须显式列出，否则 pnpm 仓
+    # 会被整片误判成"范围约束且无 lock 文件"。
+    _LOCK_BASENAMES = {
+        "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml",
+        "yarn.lock", "bun.lockb", "go.sum", "composer.lock", "Pipfile.lock",
+    }
     lock_dirs = {
         os.path.dirname(os.path.abspath(f))
         for f in dep_files
@@ -912,6 +923,10 @@ class SCAChecker:
             # 非 Python 依赖清单（缺陷 8：多语言供应链漏洞漏检）
             "package.json",
             "package-lock.json",
+            "npm-shrinkwrap.json",
+            "pnpm-lock.yaml",
+            "yarn.lock",
+            "bun.lockb",
             "go.mod",
             "pom.xml",
             "composer.json",
@@ -1054,6 +1069,10 @@ class SCAChecker:
         版本常为 npm 语义化写法（^x.y.z / ~x.y.z / >=x.y.z），无法据此确定精确安装
         版本，故剥离运算符作为"声明基线版本"供本地库范围匹配，constraint 保留用于
         跳过 OSV 精确命中（避免把 ^4.17.20 误当 4.17.20 精确命中）。
+
+        `workspace:*` / `file:` / `link:` / `portal:` / `catalog:` 等是工作区/本地
+        目录协议（pnpm / yarn workspace 常态），不是远端依赖：既无 OSV 可比版本，
+        也不该参与"依赖未锁定"判断，直接跳过。
         """
         deps = []
         try:
@@ -1067,7 +1086,10 @@ class SCAChecker:
             for name, ver in obj.items():
                 if not isinstance(ver, str):
                     continue
-                op, ver_clean = _split_version_constraint(ver.strip())
+                raw = ver.strip()
+                if _LOCAL_DEP_PROTOCOL_RE.match(raw):
+                    continue
+                op, ver_clean = _split_version_constraint(raw)
                 deps.append(DependencyInfo(
                     package=name, version=ver_clean,
                     source_file=filepath, source_line=0,
