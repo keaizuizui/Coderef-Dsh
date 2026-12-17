@@ -187,8 +187,11 @@ SQL_INJECTION_PATTERNS = [
 # 左边界 (?<![\w.])：排除标识符内部的 eval/exec（_detect_eval_exec(、
 # runEval( 是函数名/调用名，不是动态执行）；"." 排除 ast.literal_eval、
 # model.eval 这类安全/框架调用。
+# 只认真正的"命令执行" sink（os.system / subprocess）：eval/exec 是动态代码执行，
+# 已由 DANGEROUS_FUNCTIONS 的 IRON-SEC-06 单独负责——两处都匹配会让同一行 eval
+# 被 IRON-SEC-03 与 IRON-SEC-06 重复上报（外部实测）。
 COMMAND_INJECTION_PATTERNS = [
-    (re.compile(r'(?<![\w.])(?:os\.system|subprocess\.call|subprocess\.Popen|eval|exec)\s*\(\s*.*\+', re.IGNORECASE),
+    (re.compile(r'(?<![\w.])(?:os\.system|subprocess\.call|subprocess\.Popen)\s*\(\s*.*\+', re.IGNORECASE),
      "IRON-SEC-03", "命令注入风险", "high",
      "使用字符串拼接构造系统命令，存在命令注入风险。应使用subprocess.run(list) + shlex.quote()"),
     (re.compile(r'(?<![\w.])(?:os\.system|subprocess\.call|subprocess\.Popen)\s*\(\s*(?:f["\'])', re.IGNORECASE),
