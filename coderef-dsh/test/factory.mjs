@@ -289,7 +289,12 @@ console.log('\n# factory: many tools at once')
 
 console.log('\n# audit on the factory')
 {
-  const backend = fakeBackend({ status: 'completed', report: '# 报告\n发现 3 个问题' })
+  const backend = fakeBackend({
+    status: 'completed',
+    report: '# 报告\n发现 3 个问题',
+    report_path: '/project/.coderef/report/coderef_audit_abcdef12_20261217_101010.md',
+    summary: { total_files: 9, total_lines: 100, findings: 3, high: 1, medium: 2, low: 0 },
+  })
   const audit = createAuditToolDefinition({ backend, projectRoot: () => '/project' })
   const value = await audit.execute({}, {})
 
@@ -298,16 +303,21 @@ console.log('\n# audit on the factory')
     assert.equal(audit.parameters.type, 'object')
     // strategy 是 2026-12-05 新增：不暴露它的话，内核 auto 在无基线时静默退回全量，
     // 7804 文件要 27 分钟。默认 auto，显式值原样透传（见 audit-real.mjs 第 4 条）。
-    assert.deepEqual(Object.keys(audit.parameters.properties), ['path', 'strategy'])
+    assert.deepEqual(
+      Object.keys(audit.parameters.properties),
+      ['path', 'strategy', 'detail', 'severity', 'rule', 'page', 'page_size'],
+    )
   })
   await check('still forwards to the kernel with a project path', () => {
     assert.equal(backend.calls[0].name, 'coderef_audit')
     assert.equal(backend.calls[0].args.project_path, '/project')
     assert.equal(backend.calls[0].args.background, false)
   })
-  await check('still returns a report', () => {
+  await check('default answer is an aggregate summary, not the full report body', () => {
     assert.equal(typeof value.report, 'string')
-    assert.match(value.report, /发现 3 个问题/)
+    assert.match(value.report, /共 3 条发现/)
+    assert.match(value.report, /按检测器 tier/)
+    assert.doesNotMatch(value.report, /发现 3 个问题/, '报告正文不应整段塞进上下文')
   })
 }
 

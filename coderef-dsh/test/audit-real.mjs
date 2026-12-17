@@ -117,10 +117,26 @@ async function main() {
     assert.ok(Array.isArray(blocks))
     assert.equal(blocks[0].type, 'text')
     const text = blocks.map(b => b.text).join('\n')
-    assert.match(text, /审计报告/)          // 人话报告，不是裸 JSON
+    // 默认是聚合摘要：计数 + 路径 + 分页方法，不把 970K 报告正文整段塞进上下文。
+    assert.match(text, new RegExp(`共 ${raw.summary.findings} 条发现`))
+    assert.match(text, /按严重级别/)
+    assert.match(text, /报告：/)
+    assert.match(text, /明细：/)
+    assert.match(text, /detail/)
     assert.ok(text.length > 20)
     assert.equal(text.startsWith('{'), false)
-    assert.equal(text, raw.report)         // completed 无状态前缀
+    assert.notEqual(text, raw.report, '默认不返回报告正文')
+  })
+
+  // 1b. 明细分页：用同一份审计产物，按页读，不再让模型自己解析 970K JSON。
+  await check('detail=findings 按页读明细，且不重扫（strategy=no_change）', () => {
+    const ctx = { backend, projectRoot: root }
+    assert.equal(spec.buildArgs({ detail: 'findings' }, ctx).strategy, 'no_change')
+    assert.equal(spec.buildArgs({ detail: 'findings' }, ctx).background, false)
+    const text = spec.render(raw, { detail: 'findings', page_size: 5 }).map(b => b.text).join('\n')
+    assert.match(text, /\[审计明细\]/)
+    assert.match(text, /第 1\/\d+ 页/)
+    assert.doesNotMatch(text, /审计报告/, '明细分页不夹带整份报告')
   })
 
   // 2. 真内核失败返回（非法 strategy，mcp_server.py:1051-1055）→ 如实降级，不输出报告.

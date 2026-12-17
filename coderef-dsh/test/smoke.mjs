@@ -425,7 +425,14 @@ console.log('\n# audit tool')
 const backendCalls = []
 const fakeBackend = {
   available: true,
-  call: async (name, args) => { backendCalls.push({ name, args }); return { status: 'completed', report: '# 报告\n扫描 3 个文件' } },
+  call: async (name, args) => {
+    backendCalls.push({ name, args })
+    return {
+      status: 'completed',
+      report: '# 报告\n扫描 3 个文件',
+      summary: { total_files: 3, total_lines: 10, findings: 0, high: 0, medium: 0, low: 0 },
+    }
+  },
 }
 const auditTool = createAuditToolDefinition({ backend: fakeBackend, projectRoot: () => '/default' })
 check('tool definition matches the host shape', () => {
@@ -439,7 +446,8 @@ check('forwards to the kernel with the project root', () => {
   assert.equal(backendCalls[0].name, 'coderef_audit')
   assert.equal(backendCalls[0].args.project_path, '/default')
   assert.equal(backendCalls[0].args.background, false)
-  assert.match(defaultRun.report, /扫描 3 个文件/)
+  assert.match(defaultRun.report, /3 个文件/)
+  assert.doesNotMatch(defaultRun.report, /# 报告/, '默认摘要不返回报告正文')
 })
 const explicitRun = await auditTool.execute({ path: '/elsewhere' }, {})
 check('honours an explicit path', () => assert.equal(backendCalls[1].args.project_path, '/elsewhere'))
@@ -448,7 +456,11 @@ check('renders the report as one text block', () => {
 })
 
 console.log('\n# audit response shaping')
-check('passes a plain report through', () => assert.match(shape({ status: 'completed', report: '# r' }), /# r/))
+check('default summary does not dump the plain report body', () => {
+  const text = shape({ status: 'completed', report: '# r', summary: { findings: 0 } })
+  assert.doesNotMatch(text, /# r/)
+  assert.match(text, /报告正文与 findings 明细未载入上下文/)
+})
 check('surfaces a spilled payload by path instead of truncating it', () => {
   const text = shape({ status: 'completed', file_path: '/tmp/result.json', chars: 13268 })
   assert.match(text, /13268/)

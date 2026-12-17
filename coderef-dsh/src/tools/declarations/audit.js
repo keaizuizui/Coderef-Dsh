@@ -16,17 +16,23 @@
  * has exactly one place to look; `src/tools/audit.js` only re-exports it for
  * callers that still import the old path.
  */
-import { readFileSync } from 'node:fs'
-import { isAbsolute, resolve } from 'node:path'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 import {
   KNOWN_FALSE_POSITIVES,
   annotateKnownFalsePositives,
+  isKnownFalsePositiveRule,
   renderKnownFalsePositiveBlock,
   scanKnownFalsePositives,
 } from '../../report/known-false-positives.js'
 import { createKernelTool } from '../factory.js'
 import { kernelErrorReason } from '../registry.js'
+
+/** 默认每页条数；上限保证单次返回不会重新变成一整包。 */
+const DEFAULT_PAGE_SIZE = 20
+const MAX_PAGE_SIZE = 100
+const SEVERITY_ORDER = ['blocker', 'critical', 'high', 'medium', 'low', 'info', 'unknown']
 
 /**
  * @param {object} options
@@ -58,6 +64,8 @@ export function auditToolSpec({ backend, projectRoot, timeoutMs = 600_000 }) {
       '与 grep/read 的差别：grep 只找到「文件里有什么字符串」，read 只给你没判定过的原文；',
       '本工具返回的是按判定规则算出的结论与证据位置，两者不能互相替代——不要用 grep 冒充审计。',
       '即使上下文（含注入摘要）里已经有结论，也仍要调我取当次证据：注入只是提示，不是证据，复述它等于没查。',
+      '默认只回聚合摘要（按严重级别/规则计数 + 报告与明细路径 + 分页方法），不把整份 findings 塞进上下文；',
+      '要看明细时用 detail=findings 配合 severity/rule/page/page_size 分页读取。',
     ].join(''),
     parameters: {
       type: 'object',
@@ -73,6 +81,31 @@ export function auditToolSpec({ backend, projectRoot, timeoutMs = 600_000 }) {
             + 'full：强制全量重扫（慢，仅在基线损坏或首次建图时用）。'
             + 'incr：只算变更影响闭包。no_change：复用既有结论，不重扫（最快，实测 0.2 秒）。',
         },
+        detail: {
+          type: 'string',
+          enum: ['summary', 'findings'],
+          description: '默认 summary：只回聚合计数、规则 Top、产物路径与分页方法；findings：按 severity/rule 分页读明细。',
+        },
+        severity: {
+          type: 'string',
+          enum: ['blocker', 'critical', 'high', 'medium', 'low', 'info'],
+          description: 'detail=findings 时按原始严重级别过滤（blocker/critical/high/medium/low/info）。',
+        },
+        rule: {
+          type: 'string',
+          description: 'detail=findings 时按规则标识过滤（如 AGENT-SEC-SECRET、IRON-SEC-02；支持包含匹配）。',
+        },
+        page: {
+          type: 'integer',
+          minimum: 1,
+          description: 'detail=findings 时的页码，从 1 开始。',
+        },
+        page_size: {
+          type: 'integer',
+          minimum: 1,
+          maximum: MAX_PAGE_SIZE,
+          description: `detail=findings 时每页条数（默认 ${DEFAULT_PAGE_SIZE}，最大 ${MAX_PAGE_SIZE}）。`,
+        },
       },
       additionalProperties: false,
     },
@@ -87,8 +120,11 @@ export function auditToolSpec({ backend, projectRoot, timeoutMs = 600_000 }) {
         ? args.path : ctx.projectRoot
       const root = typeof ctx.projectRoot === 'string' ? ctx.projectRoot : ''
       // strategy 显式透传：不给时内核按 auto（有基线即增量），避免每次都全量重扫。
-      const strategy = typeof args?.strategy === 'string' && args.strategy.length > 0
-        ? args.strategy : 'auto'
+      // detail=findings 是“读已有明细”，用 no_change 复用产物，绝不为了翻页重扫。
+      const detail = args?.detail === 'findings'
+      const strategy = detail
+        ? 'no_change'
+        : (typeof args?.strategy === 'string' && args.strategy.length > 0 ? args.strategy : 'auto')
       return {
         project_path: raw && !isAbsolute(raw) && root ? resolve(root, raw) : raw,
         strategy,
@@ -96,7 +132,10 @@ export function auditToolSpec({ backend, projectRoot, timeoutMs = 600_000 }) {
       }
     },
     assert: assertAuditResult,
-    render: (result) => [{ type: 'text', text: shape(result) }],
+    render: (result, args) => [{
+      type: 'text',
+      text: shape(result, args, typeof projectRoot === 'function' ? projectRoot() : projectRoot),
+    }],
   }
 }
 
@@ -138,44 +177,330 @@ export function assertAuditResult(result) {
  * @param {any} response
  * @returns {string}
  */
-export function shape(response) {
+export function shape(response, args = {}, projectRoot = '') {
   if (typeof response === 'string') return response
   if (response === null || typeof response !== 'object') return '审计未返回结果。'
 
-  if (typeof response.report === 'string' && response.report.length > 0) {
-    const head = response.status === 'completed' ? '' : `[${response.status ?? '?'}] `
-    const spilled = typeof response.report_path === 'string' && response.report_path.length > 0
-      ? response.report_path
-      : (typeof response.file_path === 'string' && response.file_path.length > 0 ? response.file_path : '')
-    // 原始条目一条不删；命中的已知误报规则就地标注。
-    // 有落盘报告时先不附小节，等读完完整报告再合并成一份，避免重复两段清单。
-    const annotation = annotateKnownFalsePositives(response.report, { summary: spilled.length === 0 })
-    let text = `${head}${annotation.text}`
-    if (spilled.length > 0) {
-      let full = ''
-      try {
-        full = readFileSync(spilled, 'utf8')
-      } catch {
-        full = ''
-      }
-      const marks = full.length > 0 ? scanKnownFalsePositives(full) : annotation.marks
-      if (marks.length > 0) {
-        text += `\n\n完整报告已落盘：${spilled}（请用 read 工具查看；命中项按 known_false_positive 处理）`
-        text += `\n\n${renderKnownFalsePositiveBlock(marks)}`
-      }
-    }
-    return text
+  if (response.status === 'error' || (typeof response.error === 'string' && response.error.length > 0)) {
+    return `审计失败：${response.error ?? '内核未说明原因'}`
   }
 
-  if (typeof response.file_path === 'string' && response.file_path.length > 0) {
+  if (args?.detail === 'findings') return shapeFindingsPage(response, args, projectRoot)
+
+  // 没有 summary、也没有可读的明细文件时退回「报告正文」：这是已知误报原地
+  // 标注的唯一呈现位置，默认改摘要不能让这条链路消失。
+  if (!isObject(response.summary) && findingsFileFor(response, projectRoot) === null) {
+    return shapeReportBody(response)
+  }
+  return shapeAuditSummary(response, projectRoot)
+}
+
+/**
+ * 报告正文分支：保留原始条目并就地标注已知误报，落盘时只给路径与规则清单。
+ * @param {any} response
+ * @returns {string}
+ */
+export function shapeReportBody(response) {
+  if (typeof response.report !== 'string' || response.report.length === 0) {
     return [
       `结果较大（${response.chars ?? '?'} 字符），内核已落盘：`,
-      response.file_path,
+      typeof response.file_path === 'string' && response.file_path.length > 0
+        ? response.file_path : '（内核未返回路径）',
       '请用 read 工具读取该文件；不要凭记忆复述审计结论。',
       `已知误报规则（读到对应条目时按 known_false_positive 处理）：${Object.keys(KNOWN_FALSE_POSITIVES).join('、')}`,
     ].join('\n')
   }
 
-  if (response.error) return `审计失败：${response.error}`
-  return String(JSON.stringify(response)).slice(0, 2000)
+  const head = response.status === 'completed' ? '' : `[${response.status ?? '?'}] `
+  const spilled = typeof response.report_path === 'string' && response.report_path.length > 0
+    ? response.report_path
+    : (typeof response.file_path === 'string' && response.file_path.length > 0 ? response.file_path : '')
+  // 原始条目一条不删；命中的已知误报规则就地标注。
+  // 有落盘报告时先不附小节，等读完完整报告再合并成一份，避免重复两段清单。
+  const annotation = annotateKnownFalsePositives(response.report, { summary: spilled.length === 0 })
+  let text = `${head}${annotation.text}`
+  if (spilled.length > 0) {
+    let full = ''
+    try {
+      full = readFileSync(spilled, 'utf8')
+    } catch {
+      full = ''
+    }
+    const marks = full.length > 0 ? scanKnownFalsePositives(full) : annotation.marks
+    if (marks.length > 0) {
+      text += `\n\n完整报告已落盘：${spilled}（请用 read 工具查看；命中项按 known_false_positive 处理）`
+      text += `\n\n${renderKnownFalsePositiveBlock(marks)}`
+    }
+  }
+  return text
+}
+
+/**
+ * 默认摘要：只给计数、规则 Top、产物路径和分页方法。
+ *
+ * 内核的 summary 按检测器 tier 聚合（high/medium/low），findings JSON 则是逐条
+ * 原始 severity（blocker/critical/high/medium/low/info）。两者不是同一口径，
+ * 这里并排写出并标注，避免模型/用户各信一套。
+ *
+ * @param {any} response
+ * @param {string} projectRoot
+ * @returns {string}
+ */
+export function shapeAuditSummary(response, projectRoot = '') {
+  const summary = isObject(response.summary) ? response.summary : {}
+  const findingsPath = findingsFileFor(response, projectRoot)
+  const findings = readFindings(findingsPath)
+  const lines = []
+
+  const total = Number.isFinite(summary.findings) ? summary.findings
+    : (findings === null ? '?' : findings.length)
+  lines.push(
+    `审计完成：${summary.total_files ?? '?'} 个文件 / ${summary.total_lines ?? '?'} 行；共 ${total} 条发现。`,
+  )
+
+  if (findings !== null) {
+    const bySeverity = countBy(findings, severityOf)
+    lines.push(
+      '按严重级别（findings.severity，逐条原始级别）：'
+      + SEVERITY_ORDER.filter(level => bySeverity[level] > 0)
+        .map(level => `${level} ${bySeverity[level]}`).join(' · '),
+    )
+    const byRule = countBy(findings, ruleOf)
+    const topRules = Object.entries(byRule).sort((a, b) => b[1] - a[1]).slice(0, 12)
+    if (topRules.length > 0) {
+      lines.push(`规则 Top ${topRules.length}：${topRules.map(([rule, count]) => `${rule} ${count}`).join(' · ')}`)
+    }
+  }
+
+  const tier = [
+    Number.isFinite(summary.high) ? `high ${summary.high}` : '',
+    Number.isFinite(summary.medium) ? `medium ${summary.medium}` : '',
+    Number.isFinite(summary.low) ? `low ${summary.low}` : '',
+  ].filter(Boolean)
+  if (tier.length > 0) {
+    lines.push(`按检测器 tier（审计 summary，聚合分级）：${tier.join(' · ')}`)
+  }
+  if (findings !== null && tier.length > 0) {
+    lines.push('口径：tier 是检测器聚合分级（critical/blocker 可能并入 high），severity 是逐条原始级别；汇报时请注明用哪一套。')
+  }
+
+  const reportPath = typeof response.report_path === 'string' && response.report_path.length > 0
+    ? response.report_path
+    : (typeof response.file_path === 'string' ? response.file_path : '')
+  const spilled = reportPath.length > 0 && (typeof response.report_path !== 'string' || response.report_path.length === 0)
+  lines.push(`报告${spilled ? '（已落盘）' : ''}：`
+    + (reportPath.length > 0 ? reportPath : '（内核未返回报告路径）')
+    + (spilled && Number.isFinite(response.chars) ? `（${response.chars} 字符）` : ''))
+  if (spilled) lines.push('报告较大已落盘，请用 read 查看；不要凭记忆复述审计结论。')
+  lines.push(`明细：${findingsPath ?? '（未找到 findings JSON；请先跑一次不带 detail 的审计）'}`)
+
+  if (findingsPath !== null) {
+    lines.push('取明细（不会重扫，按页读取）：')
+    lines.push('  coderef_audit {"detail":"findings","severity":"blocker","page":1,"page_size":20}')
+    lines.push('  coderef_audit {"detail":"findings","rule":"AGENT-SEC-SECRET","page":1}')
+    lines.push(`分页：page_size 默认 ${DEFAULT_PAGE_SIZE}、最大 ${MAX_PAGE_SIZE}；返回会给出 total/page/pages。`)
+  }
+  lines.push('报告正文与 findings 明细未载入上下文；需要时按上面的方式分页取。')
+
+  // 已知误报口径：摘要不内联报告，但模型仍要知道哪些规则在本项目里是误报。
+  const marks = scanKnownFalsePositives(reportTextOf(response))
+  if (marks.length > 0) lines.push('', renderKnownFalsePositiveBlock(marks))
+  return lines.join('\n')
+}
+
+/** 报告正文：内存里有就用内存，否则读落盘文件；读不到按空处理。 */
+function reportTextOf(response) {
+  if (typeof response?.report === 'string' && response.report.length > 0) return response.report
+  const file = typeof response?.report_path === 'string' && response.report_path.length > 0
+    ? response.report_path : ''
+  if (file.length === 0) return ''
+  try {
+    return readFileSync(file, 'utf8')
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 明细分页：按 severity/rule 过滤，再按页返回有限条数。
+ *
+ * @param {any} response
+ * @param {any} args
+ * @param {string} projectRoot
+ * @returns {string}
+ */
+export function shapeFindingsPage(response, args = {}, projectRoot = '') {
+  const findingsPath = findingsFileFor(response, projectRoot)
+  if (findingsPath === null) {
+    const spill = typeof response?.file_path === 'string' && response.file_path.length > 0
+      ? response.file_path : ''
+    if (spill.length > 0) {
+      return [
+        `结果较大（${response.chars ?? '?'} 字符），内核已落盘：`,
+        spill,
+        '请用 read 工具读取该文件；不要凭记忆复述审计结论。',
+        `已知误报规则（读到对应条目时按 known_false_positive 处理）：${Object.keys(KNOWN_FALSE_POSITIVES).join('、')}`,
+      ].join('\n')
+    }
+    return [
+      '没有可读的审计明细文件。',
+      '请先运行一次不带 detail 的 coderef_audit，再按返回里的分页方法读取明细。',
+    ].join('\n')
+  }
+  const all = readFindings(findingsPath)
+  if (all === null) {
+    return `审计明细文件读不回来：${findingsPath}；本次不给明细结论。`
+  }
+
+  const severity = typeof args?.severity === 'string' && args.severity.length > 0 ? args.severity : ''
+  const rule = typeof args?.rule === 'string' ? args.rule.trim() : ''
+  const filtered = all.filter(finding => {
+    if (severity.length > 0 && severityOf(finding) !== severity) return false
+    if (rule.length > 0 && !ruleOf(finding).toLowerCase().includes(rule.toLowerCase())) return false
+    return true
+  }).sort((a, b) => severityRank(a) - severityRank(b))
+
+  const pageSize = clampInt(args?.page_size, 1, MAX_PAGE_SIZE, DEFAULT_PAGE_SIZE)
+  const pages = Math.max(1, Math.ceil(filtered.length / pageSize))
+  const page = clampInt(args?.page, 1, pages, 1)
+  const slice = filtered.slice((page - 1) * pageSize, page * pageSize)
+
+  const filterLine = [
+    severity.length > 0 ? `severity=${severity}` : '',
+    rule.length > 0 ? `rule≈${rule}` : '',
+  ].filter(Boolean).join('，')
+  const lines = [
+    `[审计明细] 命中 ${filtered.length} / ${all.length} 条${filterLine.length > 0 ? `（${filterLine}）` : ''}`,
+    `第 ${page}/${pages} 页，每页 ${pageSize} 条`,
+  ]
+  let marked = 0
+  slice.forEach((finding, index) => {
+    const rank = (page - 1) * pageSize + index + 1
+    const file = typeof finding.file_path === 'string' ? finding.file_path
+      : (typeof finding.file === 'string' ? finding.file : '')
+    const line = Number.isFinite(Number(finding.line)) ? Number(finding.line) : 0
+    const known = isKnownFalsePositiveRule(ruleOf(finding))
+    if (known) marked += 1
+    lines.push(`${rank}. [${severityOf(finding)}] ${ruleOf(finding)}${known ? '（known_false_positive）' : ''}｜${String(finding.title ?? '').slice(0, 160)}`)
+    if (file.length > 0) lines.push(`   ${file}${line > 0 ? `:${line}` : ''}`)
+    if (typeof finding.detail === 'string' && finding.detail.length > 0) {
+      lines.push(`   ${finding.detail.slice(0, 240)}`)
+    }
+    if (typeof finding.suggestion === 'string' && finding.suggestion.length > 0) {
+      lines.push(`   建议：${finding.suggestion.slice(0, 200)}`)
+    }
+  })
+  if (marked > 0) {
+    lines.push('', `本页有 ${marked} 条命中已知误报规则（known_false_positive）：按误报处理，不是必须修复项。`)
+  }
+  if (page < pages) {
+    const next = { detail: 'findings', page: page + 1, page_size: pageSize }
+    if (severity.length > 0) next.severity = severity
+    if (rule.length > 0) next.rule = rule
+    lines.push('', `下一页：coderef_audit ${JSON.stringify(next)}`)
+  }
+  return lines.join('\n')
+}
+
+/**
+ * 找到本次审计对应的 findings JSON。
+ *
+ * 内核把报告写到 `.coderef/report/coderef_audit_<hash>_<ts>.md`，明细写到
+ * `.coderef/audit_findings_<hash>.json`。优先按同一 hash 找；找不到再取
+ * `.coderef/` 下最新的 findings 文件，最后才放弃。
+ *
+ * @param {any} response
+ * @param {string} projectRoot
+ * @returns {string | null}
+ */
+export function findingsFileFor(response, projectRoot = '') {
+  if (typeof response?.findings_path === 'string' && response.findings_path.length > 0
+    && existsSync(response.findings_path)) {
+    return response.findings_path
+  }
+  const reportPath = typeof response?.report_path === 'string' ? response.report_path : ''
+  const hash = /^coderef_audit_([0-9a-f]+)_\d{8}_\d{6}\.md$/i.exec(basename(reportPath))?.[1]
+  // 只有符合内核命名的报告路径才反推 `.coderef`；任意路径的上级目录不是项目根。
+  const coderefDir = hash !== undefined
+    ? dirname(dirname(reportPath))
+    : (projectRoot.length > 0 ? join(projectRoot, '.coderef') : '')
+  if (coderefDir.length === 0) return null
+
+  if (hash !== undefined) {
+    const exact = join(coderefDir, `audit_findings_${hash}.json`)
+    if (existsSync(exact)) return exact
+  }
+  return newestFindings(coderefDir)
+}
+
+/** @param {string} dir @returns {string | null} */
+function newestFindings(dir) {
+  try {
+    const candidates = readdirSync(dir)
+      .filter(name => /^audit_findings_.*\.json$/.test(name))
+      .map(name => join(dir, name))
+      .filter(file => {
+        try { return statSync(file).isFile() } catch { return false }
+      })
+      .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)
+    return candidates[0] ?? null
+  } catch {
+    return null
+  }
+}
+
+/** @param {string | null} file @returns {any[] | null} */
+function readFindings(file) {
+  if (file === null) return null
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    return Array.isArray(parsed?.findings) ? parsed.findings : null
+  } catch {
+    return null
+  }
+}
+
+/** 原始严重级别；未知归 unknown，不猜。 */
+function severityOf(finding) {
+  const value = String(finding?.severity ?? '')
+  return SEVERITY_ORDER.includes(value) ? value : 'unknown'
+}
+
+/** 规则标识：rule 字段优先，其次 title 的 [RULE] 前缀，再退 category/tool。 */
+function ruleOf(finding) {
+  if (typeof finding?.rule === 'string' && finding.rule.length > 0) return finding.rule
+  const title = typeof finding?.title === 'string' ? finding.title : ''
+  const bracket = /^\[([^\]]+)\]/.exec(title)?.[1]
+  if (bracket !== undefined) return bracket
+  if (typeof finding?.category === 'string' && finding.category.length > 0) return finding.category
+  if (typeof finding?.tool === 'string' && finding.tool.length > 0) return finding.tool
+  return 'unknown'
+}
+
+/** @param {any[]} findings @param {(f: any) => string} keyFn */
+function countBy(findings, keyFn) {
+  const counts = {}
+  for (const finding of findings) {
+    const key = keyFn(finding)
+    counts[key] = (counts[key] ?? 0) + 1
+  }
+  return counts
+}
+
+/** @param {any} finding */
+function severityRank(finding) {
+  const index = SEVERITY_ORDER.indexOf(severityOf(finding))
+  return index === -1 ? SEVERITY_ORDER.length : index
+}
+
+/** @param {any} value @param {number} min @param {number} max @param {number} fallback */
+function clampInt(value, min, max, fallback) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return fallback
+  return Math.min(max, Math.max(min, Math.trunc(number)))
+}
+
+/** @param {any} value @returns {boolean} */
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }

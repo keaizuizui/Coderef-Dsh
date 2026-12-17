@@ -49,7 +49,7 @@ const FAILURE_PREFIX = 'coderef 工具 '
  *   called on every call with the host `exec`. Defaults to resolving the session's
  *   intent binding before handing it to `buildArgs`. Never defaults to L0.
  * @property {(result: any) => KernelToolVerdict} assert content assertion; decides whether the answer is meaningful
- * @property {(result: any) => Array<{ type: string, text?: string }>} [render] kernel answer -> model content
+ * @property {(result: any, args?: any) => Array<{ type: string, text?: string }>} [render] kernel answer -> model content
  * @property {number} [timeoutMs] kernel-call timeout in milliseconds
  * @property {boolean} [requiresAnswer] the call needs an answer from the user
  * @property {KernelToolContext} [ctx] runtime context handed to `buildArgs`
@@ -230,7 +230,7 @@ export function createKernelTool(spec) {
     // 5. Render for the model.
     let content
     try {
-      content = renderResult === undefined ? defaultRender(result) : renderResult(result)
+      content = renderResult === undefined ? defaultRender(result) : renderResult(result, args)
     } catch (error) {
       return failure(`渲染失败（${describeError(error)}）`)
     }
