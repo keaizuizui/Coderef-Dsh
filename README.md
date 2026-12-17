@@ -450,6 +450,33 @@ coderef-dsh: confirm=auto（不用你点头，AI 自己往下走（记录照留�
 
 ---
 
+### 四、判定层的模型接入（可选，只有合成类任务才用）
+
+审计、图谱、架构诊断都是纯本地静态分析，**不接模型也能跑**；只有 Wiki / 报告 / review
+这类合成任务需要 LLM。接入走环境变量，密钥不进仓库：
+
+| 变量 | 含义 | 默认 |
+|---|---|---|
+| `CODEREF_API_KEY` | 模型 key（合成类任务必填） | 空 → 合成任务诚实 `SKIP` |
+| `CODEREF_BASE_URL` | API 根地址 | `https://api.deepseek.com` |
+| `CODEREF_MODEL` | 模型名或别名 | `deepseek-flash` |
+| `CODEREF_PROVIDER` | `deepseek` / `openai` / `ollama` / `custom` | `deepseek` |
+
+**Ark Coding Plan 的接入口径**（与普通 Ark 推理端点不同，填错会连不上或报 `ModelNotOpen`）：
+
+```bash
+export CODEREF_API_KEY=<你的 key>
+export CODEREF_BASE_URL=https://<你的 Ark 接入点>/api/coding/v3
+export CODEREF_MODEL=deepseek-v4.1-flash
+```
+
+- 路径必须是 `/api/coding/v3`，不要用普通的 `/api/v3`；
+- 模型名用别名 `deepseek-v4.1-flash`；
+- **不要用带日期后缀的模型 ID**（如 `deepseek-v4.1-flash-2026xxxx`），Coding Plan 会返回
+  `ModelNotOpen`；两者不是同一个开通项。
+
+---
+
 ## 审计管线：11 个检测器
 
 判定层的审计不是「一把梭」，是 11 个独立检测器，各自可单独跑（`coderef_scan`）或一键全跑（`coderef_audit`）。
