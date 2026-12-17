@@ -47,11 +47,23 @@ const VERDICT_OUTCOME = Object.freeze({
   unverifiable: OUTCOME_UNKNOWN,
 })
 
-/** Outcome → the label the model reads. */
+/**
+ * Outcome → the label the model reads.
+ *
+ * `reference_confirmed` is deliberately not spelled "已证实": this tool只核引用，
+ * 不核语义。把两个概念拆开写，模型才不会把“符号存在”当成“漏洞成立”。
+ */
 const OUTCOME_LABEL = Object.freeze({
-  [OUTCOME_CONFIRMED]: '已证实',
-  [OUTCOME_REFUTED]: '已驳回',
+  [OUTCOME_CONFIRMED]: '引用已确认',
+  [OUTCOME_REFUTED]: '引用不存在',
   [OUTCOME_UNKNOWN]: '无法核验',
+})
+
+/** reference_confirmed 的三态（与内核 verdict 分开命名）。 */
+const REFERENCE_LABEL = Object.freeze({
+  [OUTCOME_CONFIRMED]: 'yes',
+  [OUTCOME_REFUTED]: 'no',
+  [OUTCOME_UNKNOWN]: 'unknown',
 })
 
 /**
@@ -210,9 +222,10 @@ export function verifyFindingsToolSpec({ backend, projectRoot, timeoutMs = 300_0
       '它只做确定性引用核验，不是"交付物是否满足需求"的验收工具；后者不要用本工具。',
       '确定性核验一条或一组代码论断（LLM / CodeRabbit 的 finding）是否成立：',
       '用知识图谱 + 静态原语核对论断引用的文件与符号是否真实存在，逐条给出 verdict 与证据链。',
-      'verdict 只有 confirmed（已证实）/ refuted（已驳回）/ 无法核验 三类结论——',
-      '「无法核验」（部分符号命中、仅文件存在、无确定性证据）不等于证实，不可据此采信论断。',
-      '已证实只代表论断引用的代码目标真实存在，不代表论断的语义结论正确。',
+      '输出把两件事拆开：reference_confirmed（引用核验）与 logic_confirmed（语义核验）。',
+      'reference_confirmed=yes 只表示论断引用的文件/符号真实存在；logic_confirmed 本工具一律 unknown，不做语义判断。',
+      'verdict=confirmed 是内核的引用判定，不等于 logic_confirmed；',
+      '「无法核验」（部分符号命中、仅文件存在、无确定性证据）不等于引用成立，也不等于语义成立。',
       '与 grep/read 的差别：grep 只能看到字符串出现过，read 只能看到原文，两者都回答不了「这条论断引用的文件与符号真的存在吗」；',
       '本工具用知识图谱 + 静态原语逐条给 verdict 与证据链。即使上下文里已有结论，也要调我核验当次引用——注入不是证据。',
     ].join(''),
@@ -469,7 +482,9 @@ export function shapeVerifyFindings(result, options = {}) {
     [OUTCOME_UNKNOWN, counts[OUTCOME_UNKNOWN]],
   ].filter(([, count]) => count > 0)
   const headline = [
-    `论断核验：${results.length} 条 —— ${named.map(([outcome, count]) => `${OUTCOME_LABEL[outcome]} ${count} 条`).join('、')}`,
+    `引用核验（只核引用，不核语义）：${results.length} 条 —— ${named.map(([outcome, count]) => `${OUTCOME_LABEL[outcome]} ${count} 条`).join('、')}`,
+    '口径：reference_confirmed=引用文件/符号是否存在；logic_confirmed=论断的语义结论是否成立。'
+      + '本工具只判 reference_confirmed，logic_confirmed 一律 unknown；不要拿前者当后者。',
   ]
 
   const grounding = groundingRate(spans)
@@ -491,7 +506,12 @@ export function shapeVerifyFindings(result, options = {}) {
         ? '无法核验（内核判为已确认，但没有可定位证据，降级）'
         : (VERDICT_DETAIL[verdict] ?? OUTCOME_LABEL[OUTCOME_UNKNOWN])
     headline.push('')
-    headline.push(`#${index + 1} ${label}｜verdict=${verdict}｜${finding.title ?? ''}`)
+    headline.push(
+      `#${index + 1} ${label}｜verdict=${verdict}`
+      + `｜reference_confirmed=${REFERENCE_LABEL[outcome]}`
+      + '｜logic_confirmed=unknown'
+      + `｜${finding.title ?? ''}`,
+    )
     const meta = []
     if (finding.rule) meta.push(`规则 ${finding.rule}`)
     if (finding.severity) meta.push(`级别 ${finding.severity}`)
@@ -503,7 +523,8 @@ export function shapeVerifyFindings(result, options = {}) {
   })
 
   headline.push('')
-  headline.push('提示：verdict=confirmed 只代表论断引用的代码目标真实存在，不代表论断的语义结论正确；')
+  headline.push('提示：reference_confirmed=yes 只代表引用目标真实存在；logic_confirmed 仍为 unknown，'
+    + '论断的语义结论要另读源码判断。')
   headline.push('静态图谱对动态调用与反射天然不完整，未命中不代表一定不存在。')
   return headline.join('\n')
 }

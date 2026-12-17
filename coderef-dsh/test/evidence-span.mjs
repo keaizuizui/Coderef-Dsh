@@ -4,7 +4,7 @@
  * 四条判据：
  *   1. 每条论断都产出 `{file,start_line,end_line,status}`，status 只有 exact/approx/none；
  *   2. 定位失败不是「静默通过」，而是可计数的 none；
- *   3. confirmed 但定位失败 → 降级为无法核验，不能借用「已证实」；
+ *   3. confirmed 但定位失败 → 降级为无法核验，不能借用「引用已确认」；
  *   4. 聚合定位率：分母为 0 报不可算，不写 0%。
  */
 import assert from 'node:assert/strict'
@@ -126,7 +126,7 @@ const answer = {
   count: 3,
   tally: { confirmed: 2, refuted: 0, partially_confirmed: 0, file_exists_only: 1, unverifiable: 0 },
   results: [
-    resultOf({ line: 12, title: '可定位的已证实' }),
+    resultOf({ line: 12, title: '可定位的引用已确认' }),
     resultOf({ fileFound: false, title: '内核确认但定位失败', severity: 'critical' }),
     { ...resultOf({ verdict: 'file_exists_only', title: '仅文件存在' }) },
   ],
@@ -134,16 +134,16 @@ const answer = {
 
 const report = shapeVerifyFindings(answer, { projectRoot: '/project' })
 
-check('可定位的 confirmed 仍渲染为「已证实」', () => {
-  const line = report.split('\n').find(text => text.includes('可定位的已证实'))
-  assert.match(line, /已证实/)
+check('可定位的 confirmed 仍渲染为「引用已确认」', () => {
+  const line = report.split('\n').find(text => text.includes('可定位的引用已确认'))
+  assert.match(line, /引用已确认/)
   assert.match(line, /verdict=confirmed/)
 })
 
-check('定位失败的 confirmed 被降级，且该行不出现「已证实」', () => {
+check('定位失败的 confirmed 被降级，且该行不出现「引用已确认」', () => {
   const line = report.split('\n').find(text => text.includes('内核确认但定位失败'))
   assert.ok(line !== undefined)
-  assert.doesNotMatch(line, /已证实/)
+  assert.doesNotMatch(line, /引用已确认/)
   assert.match(line, /无法核验/)
   assert.match(line, /verdict=confirmed/, 'verdict 原样保留，模型能看到内核的判断')
 })
@@ -154,14 +154,20 @@ check('每条论断都带一行定位说明', () => {
   assert.match(report, /定位：仅定位到文件/)
 })
 
-check('汇总行只数有效结论：两处 confirmed 里只有一处算「已证实 1 条」', () => {
-  assert.match(report, /已证实 1 条/)
+check('汇总行只数有效结论：两处 confirmed 里只有一处算「引用已确认 1 条」', () => {
+  assert.match(report, /引用已确认 1 条/)
   assert.match(report, /无法核验 2 条/)
 })
 
 check('报告带聚合定位率，且写清三类计数', () => {
   assert.match(report, /证据定位率 33%/)
   assert.match(report, /精确 1 \/ 仅文件 1 \/ 未定位 1/)
+})
+
+check('口径拆开：reference_confirmed 与 logic_confirmed 分列，逻辑一律 unknown', () => {
+  assert.match(report, /reference_confirmed=yes/)
+  assert.match(report, /logic_confirmed=unknown/)
+  assert.match(report, /只核引用，不核语义/)
 })
 
 console.log(`\n${passed} checks passed`)

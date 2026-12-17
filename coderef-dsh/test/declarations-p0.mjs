@@ -147,8 +147,8 @@ console.log('\n# verify_findings: the three outcomes')
     findings: [{ title: 'run 未处理空值', file: 'src/index.js', symbols: ['run'] }],
   }, {})
 
-  await check('a confirmed finding is rendered as 已证实', () => {
-    assert.match(outcome.report, /已证实/)
+  await check('a confirmed finding is rendered as 引用已确认', () => {
+    assert.match(outcome.report, /引用已确认/)
     assert.match(outcome.report, /verdict=confirmed/)
   })
   await check('the text carries the evidence behind the verdict', () => {
@@ -177,12 +177,12 @@ console.log('\n# verify_findings: the three outcomes')
     findings: [{ title: '引用了不存在的文件', file: 'src/nope.js' }],
   }, {})
 
-  await check('a refuted finding is rendered as 已驳回', () => {
-    assert.match(outcome.report, /已驳回/)
+  await check('a refuted finding is rendered as 引用不存在', () => {
+    assert.match(outcome.report, /引用不存在/)
     assert.match(outcome.report, /verdict=refuted/)
   })
   await check('a refuted finding is not dressed up as a proof', () => {
-    assert.doesNotMatch(outcome.report, /已证实/)
+    assert.doesNotMatch(outcome.report, /引用已确认/)
   })
 }
 
@@ -197,12 +197,12 @@ console.log('\n# verify_findings: the three outcomes')
     assert.match(outcome.report, /无法核验/)
     assert.match(outcome.report, /verdict=unverifiable/)
   })
-  await check('an unverifiable finding is never rendered as 已证实', () => {
+  await check('an unverifiable finding is never rendered as 引用已确认', () => {
     // The word must not appear anywhere — not even next to a count of zero.
-    assert.doesNotMatch(outcome.report, /已证实/)
+    assert.doesNotMatch(outcome.report, /引用已确认/)
   })
   await check('an unverifiable finding is not counted as a proof in the headline', () => {
-    assert.match(outcome.report, /论断核验：1 条 —— 无法核验 1 条/)
+    assert.match(outcome.report, /引用核验（只核引用，不核语义）：1 条 —— 无法核验 1 条/)
   })
 }
 
@@ -219,10 +219,10 @@ console.log('\n# verify_findings: the three outcomes')
   await check('partially confirmed and file-exists-only are both 无法核验', () => {
     assert.match(outcome.report, /verdict=partially_confirmed/)
     assert.match(outcome.report, /verdict=file_exists_only/)
-    assert.doesNotMatch(outcome.report, /已证实/)
+    assert.doesNotMatch(outcome.report, /引用已确认/)
   })
   await check('the two unknown findings are counted as unknown, not as proofs', () => {
-    assert.match(outcome.report, /论断核验：2 条 —— 无法核验 2 条/)
+    assert.match(outcome.report, /引用核验（只核引用，不核语义）：2 条 —— 无法核验 2 条/)
   })
 }
 
@@ -277,7 +277,7 @@ console.log('\n# verify_findings: the content assertion')
     assert.match(outcome.report, /知识图谱不存在/)
   })
   await check('a missing knowledge graph never produces a verdict', () => {
-    assert.doesNotMatch(outcome.report, /已证实|已驳回/)
+    assert.doesNotMatch(outcome.report, /引用已确认|引用不存在/)
   })
 }
 
@@ -461,7 +461,7 @@ console.log('\n# the factory contract these declarations rely on')
     assert.match(outcome.content[0].text, /未声明内容断言/)
   })
   await check('the unverified answer never reaches the model', () => {
-    assert.doesNotMatch(outcome.content[0].text, /已证实/)
+    assert.doesNotMatch(outcome.content[0].text, /引用已确认/)
   })
 }
 
@@ -488,7 +488,7 @@ console.log('\n# the factory contract these declarations rely on')
     await assert.rejects(() => tool.execute({ findings: [{ title: 'x' }] }, {}), /内核调用失败.*内核不可用/)
   })
   await check('a throwing kernel never produces a verdict', async () => {
-    await assert.rejects(() => tool.execute({ findings: [{ title: 'x' }] }, {}), /^(?!.*已证实).*$/)
+    await assert.rejects(() => tool.execute({ findings: [{ title: 'x' }] }, {}), /^(?!.*引用已确认).*$/)
   })
 }
 
@@ -568,7 +568,7 @@ const python = resolvedPython.python
     await check('the real kernel proves the existing symbol at most partially, and refutes the missing file', () => {
       // 5.X 的判定顺序：符号命中也可能因为入口管线外降级为 partially_confirmed，
       // 所以这里接受 confirmed / partially_confirmed 两种确定性结论；
-      // 但不接受任何「无法核验」混进来当作已证实以外的第三态混淆。
+      // 但不接受任何「无法核验」混进来当作引用已确认以外的第三态混淆。
       const byTitle = new Map(raw.results.map(f => [f.title, f.verdict]))
       const symbolVerdict = byTitle.get('run 可能未处理空值')
       assert.ok(
@@ -611,14 +611,14 @@ const python = resolvedPython.python
         return matched === null ? '' : matched[1]
       })
       assert.deepEqual(verdicts, raw.results.map(f => f.verdict))
-      assert.match(outcome.report, /已驳回 1 条/)
+      assert.match(outcome.report, /引用不存在 1 条/)
     })
-    await check('the declaration never lets a file-only finding borrow the word 已证实', () => {
+    await check('the declaration never lets a file-only finding borrow the word 引用已确认', () => {
       const fileOnlyLine = outcome.report.split('\n').find(line => line.includes('verdict=file_exists_only'))
       assert.ok(fileOnlyLine !== undefined, '报告里没有 file_exists_only 那一行')
       assert.match(fileOnlyLine, /无法核验/)
-      assert.doesNotMatch(fileOnlyLine, /已证实/)
-      // 汇总行只数真实结论：本轮没有 confirmed，就不许出现「已证实 N 条」。
+      assert.doesNotMatch(fileOnlyLine, /引用已确认/)
+      // 汇总行只数真实结论：本轮没有 confirmed，就不许出现「引用已确认 N 条」。
       const unknown = raw.results.filter(f => f.verdict !== 'confirmed' && f.verdict !== 'refuted').length
       assert.ok(outcome.report.includes(`无法核验 ${unknown} 条`), '汇总行没有如实计入无法核验的条数')
     })
