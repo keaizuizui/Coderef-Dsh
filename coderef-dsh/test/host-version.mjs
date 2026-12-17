@@ -23,7 +23,7 @@ import {
 } from '../src/health/host.js'
 
 const PKG = dirname(dirname(fileURLToPath(import.meta.url)))
-const RANGE = '>=0.2.2-rc.3 <=0.3.0-rc.1'
+const RANGE = '>=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0'
 
 let passed = 0
 const failures = []
@@ -57,14 +57,19 @@ console.log('\n# 版本比较（预发布排序）')
 
 console.log('\n# 区间判定')
 {
-  check('区间内的版本通过', () => assert.ok(satisfiesRange('0.3.0-rc.1', RANGE)))
-  check('区间外的版本不通过', () => assert.ok(!satisfiesRange('0.3.0', RANGE)))
+  check('区间内的版本通过', () => assert.ok(satisfiesRange('0.3.0-rc.3', RANGE)))
+  check('0.2 线区间内的版本通过', () => assert.ok(satisfiesRange('0.2.5', RANGE)))
+  check('区间外的版本不通过', () => assert.ok(!satisfiesRange('0.4.0', RANGE)))
   check('无法解析的版本一律不通过（不因读不懂就放行）', () => {
     assert.ok(!satisfiesRange('nightly', RANGE))
   })
-  check('空区间不通过', () => assert.ok(!satisfiesRange('0.3.0-rc.1', '')))
+  check('空区间不通过', () => assert.ok(!satisfiesRange('0.3.0-rc.3', '')))
   check('不认识的比较符直接抛错，不默默忽略', () => {
-    assert.throws(() => satisfiesRange('0.3.0-rc.1', '^0.3.0'), /unsupported range token/)
+    assert.throws(() => satisfiesRange('0.3.0-rc.3', '^0.3.0'), /unsupported range token/)
+  })
+  check('|| 并集：任一段满足即通过', () => {
+    assert.ok(satisfiesRange('0.2.5', '>=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0'))
+    assert.ok(!satisfiesRange('0.2.1', '>=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0'))
   })
 }
 
@@ -76,12 +81,12 @@ console.log('\n# 探针结论三分')
     assert.equal(detected.source, 'env')
   })
   check('区间内：不给注入行（不制造噪音）', () => {
-    const verdict = probeHost({ env: { DSH_VERSION: '0.3.0-rc.1' }, range: RANGE })
+    const verdict = probeHost({ env: { DSH_VERSION: '0.3.0-rc.3' }, range: RANGE })
     assert.equal(verdict.supported, true)
     assert.equal(verdict.line, '')
   })
   check('区间外：给出明确告警，并承认判定仍照常执行', () => {
-    const verdict = probeHost({ env: { DSH_VERSION: '0.3.0' }, range: RANGE })
+    const verdict = probeHost({ env: { DSH_VERSION: '0.4.0' }, range: RANGE })
     assert.equal(verdict.supported, false)
     assert.match(verdict.line, /不在实测区间/)
     assert.match(verdict.line, /判定照常执行/)
@@ -115,7 +120,7 @@ console.log('\n# 探针结论三分')
 console.log('\n# 区间来源不漂移')
 {
   check('插件自己的 package.json 可读', () => assert.ok(hasManifest()))
-  check('声明的区间就是实测区间（改上界必须同时改测试与 README）', () => {
+  check('声明的区间就是实测区间（改区间必须同时改测试与 README）', () => {
     assert.equal(declaredHostRange(), RANGE)
   })
   check('package.json 与测试同源（不写第二份字面量）', () => {

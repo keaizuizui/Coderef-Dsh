@@ -13,7 +13,7 @@ dsh 插件（JS 薄壳，不 import 任何 @deepseek-ai/dsh-*）
   ├── agent/pre-step    每轮注入意图与梦   ← 5.x 靠模型自觉
   ├── tools/execute     观测真实执行       ← 5.x 完全看不见
   ├── resident          回合结束后自己跑     ← 5.x 要模型调用
-  └── 内嵌 stdio client ──▶ CodeRef 6.2.0（判定层）
+  └── 内嵌 stdio client ──▶ CodeRef 6.3.0（判定层）
                              audit / scan / architecture / flow_verify
                              dream（job 契约、五种证据核验、DREAM.md 六节）
                              memory_index / operation_memory
@@ -244,7 +244,7 @@ config:
 
 ## 内核补丁
 
-内核按 6.2.0 **原样使用**，例外是 5 个内核补丁（`coderef-dsh/patches/` 4 个 + `mods/patches/` 1 个）：
+内核按 6.3.0 **原样使用**，例外是 5 个内核补丁（`coderef-dsh/patches/` 4 个 + `mods/patches/` 1 个）：
 
 | 补丁 | 内容 | 为什么必须改 |
 |---|---|---|
@@ -297,10 +297,11 @@ dsh plugin --profile web add "file:<此目录绝对路径>"
 
 ### 宿主版本：区间是实测出来的，不是猜的
 
-`engines.dsh = ">=0.2.2-rc.3 <=0.3.0-rc.1"`（`coderef-dsh` 与 `coderef-ui` 一致）。
+`engines.dsh = ">=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"`（`coderef-dsh` 与 `coderef-ui` 一致，lock 同步）。
 
-- 宿主用 `semver.satisfies(version, range, { includePrerelease: true })` 判定。预发布版在 semver 里**小于**同名正式版，所以旧写法 `<0.3.0` 会把 `0.3.0-rc.1` 静默放行——声明看起来封了板，实际没封。上界收到 `<=0.3.0-rc.1` 之后，`0.3.0-rc.2`、`0.3.0` 都进不来，直到它们各自被实测。
-- `test/host-range.mjs` 把这条区间变成判据：用与宿主同口径的比较逐条断言哪些版本进得来、哪些进不来，并核对两个包与 README 的声明没有漂移。
+- 已实测：`0.3.0-rc.2` / `0.3.0-rc.3`（npm 当前 `latest` 为 rc.3，尚无 0.3.0 正式版）。两个包必须一起改；只改 Host 会得到「工具在、侧栏没了」。
+- 宿主用 `semver.satisfies(version, range, { includePrerelease: true })` 判定。预发布版在 semver 里**小于**同名正式版，所以旧写法 `<0.3.0` 会把 `0.3.0-rc.*` 静默放行——声明看起来封了板，实际没封。第一段上界因此写成 `<0.3.0-0`（连 `0.3.0-0` 本身都不含），0.3 线单独开第二段；`<0.4.0-0` 挡住未实测的 0.4 线。
+- `test/host-range.mjs` 把这条区间变成判据：用与宿主同口径的比较逐条断言哪些版本进得来、哪些进不来，并核对两个包、lock 与 README 的声明没有漂移。
 - **`dsh plugin add` 不校验 engines**。CLI 这条路只是把参数转给 pnpm；校验发生在插件管理器的市场/升级路径上（带「同版本对」的豁免）。所以「装上了」不等于「被支持」，别拿安装成功当兼容性证据。
 
 ## 配置
@@ -407,7 +408,9 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 
 > 这套 testkit 只存在于 0.2 时代的 dsh **检出**（`DSH_ROOT/packages/core/tools/node_modules`）。0.3 的 npm 发行里没有 `dsh-agent-loop-testkit`，所以在该布局下 `pipeline.mjs` 与 `metrics.mjs` 的真 Host 段会显式 SKIP 并说明缺口，不记 PASS——0.3 的等效验证见下节。
 
-## 在 dsh 0.3.0-rc.1 上的实测
+## 在 dsh 0.3 上的实测
+
+6.3.0 的实测版本是 `0.3.0-rc.2` / `0.3.0-rc.3`（npm 当前 latest 为 rc.3，尚无 0.3.0 正式版）。下表保留 `0.3.0-rc.1` 的首次详细接缝记录，作为同一条接缝的基线；rc.2 / rc.3 复跑同一套判定。
 
 环境：`@deepseek-ai/dsh@0.3.0-rc.1`（npm 发行，非检出）+ Node 24.22.3；两个插件以 `file:` 装进 profile；判定层用 CodeRef 5.21 的 `core.mcp_server`（默认 `lite` 工具面）。宿主本身没有可用的离线模型，所以用一个进程内**替身 adapter**（按剧本产 chunk、不发网络请求）把真实回合跑起来——验证的是宿主接缝，不是模型质量。
 
@@ -421,7 +424,7 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 | 常驻（跨回合） | `acp` profile 同一进程跑三轮：第二轮回合结束后台调 `coderef_change_guard`，第三轮注入 `[常驻] 深检通过：未发现变更退化（31s 前，回合结束后自动执行）` 与 `[常驻] 记忆复核：跳过（没有可复核的笔记）` | 通过 |
 | 会话启动 | `headless` 单轮任务退出码 0；`acp` 三轮均 `stopReason: end_turn`；`web` 监听并给出带 token 的入口 URL | 通过 |
 | 侧栏 client | web 启动图里出现 `/plugins/@local/dsh-coderef-ui/client.js&rev=…`，即 Client 半被宿主当作浏览器插件发布 | 通过（发布层面） |
-| 宿主版本探针 | `DSH_VERSION=0.3.0` 跑一轮：注入里出现 `[宿主] dsh 0.3.0 不在实测区间（>=0.2.2-rc.3 <=0.3.0-rc.1）内…`；不设该变量时读真实 manifest 判定为支持、不注入（不制造噪音） | 通过 |
+| 宿主版本探针 | `DSH_VERSION=0.4.0` 跑一轮：注入里出现 `[宿主] dsh 0.4.0 不在实测区间（>=0.2.2-rc.3 <0.3.0-0 \|\| >=0.3.0-rc.1 <0.4.0-0）内…`；不设该变量时读真实 manifest 判定为支持、不注入（不制造噪音） | 通过 |
 | **真 GUI（Chromium）** | headful Chrome 1440×1000 打开带 token 的入口，选替身模型发一轮：DOM 里 `.coderef-card` 在、`borderTop 1px`、`data-state=unknown`；右侧边栏挂载 `.coderef-assistant`，四态行渲染；无 pageerror / slot crash | 通过（证据 `.gui-evidence/gui-turn.png`） |
 
 同一套接缝还有可复跑的手工入口，不需要模型：
@@ -450,7 +453,8 @@ DSH_030_ROOT=/path/to/dsh-030 node scripts/verify-dsh-030.mjs
 
 - 真**模型**驱动的多轮 GUI 交互（沙箱里没有宿主可用的模型凭据）：渲染链路用替身模型跑通了，
   但结论摘要的语义质量不在这次验证范围内。
-- `0.3.0` 正式版与 `0.3.0-rc.2`：没有实测，也不在 `engines` 区间内。
+- `0.3.0` 正式版：npm 尚未发布（latest 为 `0.3.0-rc.3`）。区间允许它进入是 0.3 线的语义，不是单独验过正式版。
+- `0.4` 线：未实测，被 `<0.4.0-0` 挡住。
 - `npm run bundle` 已改为本地 esbuild（`build/client-bundle.mjs`），不再引用仓库外的
   `packages/client/tsdown.client.ts`；`test/client-bundle.mjs` 锁住产物形状与卡片样式。
   「404 闸」已补真 GUI 复验（证据 `.gui-evidence/gui-404-gate.png`）：0.3.0-rc.1 web profile 下

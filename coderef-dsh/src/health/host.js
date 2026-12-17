@@ -81,17 +81,27 @@ export function compareVersions(a, b) {
 
 /**
  * Same comparison the host uses (`semver.satisfies(..., { includePrerelease: true })`).
- * Only `>= <= > <` with space-separated AND are supported; anything else throws
- * so a range the host would read differently cannot be silently "verified".
+ * Supported: `||` unions of space-separated AND groups, each token one of
+ * `>= <= > <`. Anything else throws so a range the host would read differently
+ * cannot be silently "verified".
  * @param {string} version
  * @param {string} range
  * @returns {boolean}
  */
 export function satisfiesRange(version, range) {
   if (typeof range !== 'string' || range.trim().length === 0) return false
-  for (const token of range.trim().split(/\s+/)) {
+  const clauses = range.split('||').map(clause => clause.trim())
+  // 先校验全部子句，避免短路让后半段的非法 token 被静默跳过。
+  for (const clause of clauses) {
+    if (clause.length === 0) throw new Error('unsupported range token: (empty)')
+    for (const token of clause.split(/\s+/)) {
+      if (/^(>=|<=|>|<)(.+)$/.test(token) === false) {
+        throw new Error(`unsupported range token: ${token}`)
+      }
+    }
+  }
+  return clauses.some(clause => clause.split(/\s+/).every(token => {
     const matched = /^(>=|<=|>|<)(.+)$/.exec(token)
-    if (matched === null) throw new Error(`unsupported range token: ${token}`)
     const order = compareVersions(version, matched[2].trim())
     if (order === null) return false
     const operator = matched[1]
@@ -99,8 +109,8 @@ export function satisfiesRange(version, range) {
     if (operator === '<=' && order > 0) return false
     if (operator === '>' && order <= 0) return false
     if (operator === '<' && order >= 0) return false
-  }
-  return true
+    return true
+  }))
 }
 
 /**
