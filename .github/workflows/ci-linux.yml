@@ -30,6 +30,12 @@ jobs:
         working-directory: coderef-ui
         run: npm install --no-audit --no-fund
 
+      # 单独一条显式闸：run-all 里的 ui-suite 在缺 node_modules 时会整段 SKIP，
+      # 新鲜度检查不能跟着一起被跳过。这里直接跑，产物漂移就红。
+      - name: Verify committed UI bundle is fresh
+        working-directory: coderef-ui
+        run: node test/bundle-fresh.mjs
+
       - name: Run Host + frontend Node suites
         env:
           CODEREF_HOME: ${{ github.workspace }}/coderef-ai
