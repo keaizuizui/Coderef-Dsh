@@ -121,6 +121,39 @@ def _is_narrative_context(stripped: str, m) -> bool:
 
 
 # ═══════════════════════════════════════════════════════════════════
+# 文档目录识别
+# ═══════════════════════════════════════════════════════════════════
+
+# 兼容根 docs/ 与 monorepo 工作区文档目录（如 packages/docs）。
+_DOC_DIR_NAMES = {"docs", "doc", "documentation"}
+# 依赖/构建缓存里的 docs 不是项目文档，遍历时剪枝。
+_DOC_WALK_SKIP = {
+    ".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv",
+    "env", "dist", "build", "site-packages", "vendor", "third_party",
+    "third-party", "cache", ".cache", ".tox", ".mypy_cache", ".pytest_cache",
+    "coverage", ".next", "out",
+}
+
+
+def _find_docs_dirs(project_path: str) -> List[str]:
+    """返回项目内所有文档目录（确定性排序）。
+
+    旧实现只看 `<root>/docs`：zod 这类 monorepo 的真实文档在 `packages/docs`，
+    仍会被判成「项目没有 docs/ 目录」。这里按目录名识别根目录与工作区成员
+    包下的文档目录，并跳过依赖/构建缓存，避免把 node_modules/docs 当项目文档。
+    """
+    found: List[str] = []
+    for root, dirs, _files in os.walk(project_path):
+        dirs[:] = [d for d in dirs if d not in _DOC_WALK_SKIP]
+        for d in sorted(dirs):
+            if d.lower() in _DOC_DIR_NAMES:
+                full = os.path.join(root, d)
+                if not any(full == x or full.startswith(x + os.sep) for x in found):
+                    found.append(full)
+    return sorted(found)
+
+
+# ═══════════════════════════════════════════════════════════════════
 # 完整性检查器
 # ═══════════════════════════════════════════════════════════════════
 
@@ -308,8 +341,8 @@ class IntegrityChecker:
         """检查文档覆盖率：每个业务模块目录是否都有对应文档"""
         issues = []
 
-        docs_dir = os.path.join(project_path, "docs")
-        if not os.path.isdir(docs_dir):
+        docs_dirs = _find_docs_dirs(project_path)
+        if not docs_dirs:
             issues.append(IntegrityIssue(
                 category="doc_coverage",
                 severity="high",
@@ -320,12 +353,13 @@ class IntegrityChecker:
             ))
             return issues
 
-        # 收集 docs/ 下所有 .md 文件
+        # 收集所有文档目录下的文档文件（.md / .mdx；monorepo 文档站常用 .mdx）
         doc_files: Set[str] = set()
-        for root, _, files in os.walk(docs_dir):
-            for f in files:
-                if f.endswith(".md"):
-                    doc_files.add(os.path.splitext(f)[0].lower())
+        for docs_dir in docs_dirs:
+            for root, _, files in os.walk(docs_dir):
+                for f in files:
+                    if f.lower().endswith((".md", ".mdx")):
+                        doc_files.add(os.path.splitext(f)[0].lower())
 
         # 按目录分组 .py 文件
         dir_py_count: Dict[str, int] = defaultdict(int)
@@ -335,8 +369,11 @@ class IntegrityChecker:
             dir_py_count[d] += 1
             dir_py_files[d].append(os.path.basename(fp))
 
-        # 只检查代码目录（排除 docs/、测试目录等）
-        code_dirs = {d for d in dir_py_count if not d.startswith(docs_dir)}
+        # 只检查代码目录（排除任意文档目录及其子目录、测试目录等）
+        code_dirs = {
+            d for d in dir_py_count
+            if not any(d == dd or d.startswith(dd + os.sep) for dd in docs_dirs)
+        }
 
         for py_dir in sorted(code_dirs):
             py_count = dir_py_count[py_dir]
