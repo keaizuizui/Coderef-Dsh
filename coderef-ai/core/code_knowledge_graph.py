@@ -287,6 +287,32 @@ def _is_excluded_path(rel: str, project_path: str, exclude_dirs) -> bool:
                for d in exclude_dirs)
 
 
+def _is_search_noise_path(file_path: str) -> bool:
+    """搜索召回时优先排除的测试/示例路径。
+
+    `search` 既要确定性又要能召回业务入口：测试/示例里的 main/run 会占满
+    LIMIT 名额（flask 实测 20 条结果里 17 条来自 tests/，真正的 cli.main
+    被挤掉）。这里按路径段与文件名后缀识别，供 SQL 结果在截断前过滤。
+    """
+    p = str(file_path or "").replace("\\", "/").lower()
+    if not p:
+        return False
+    parts = [x for x in p.split("/") if x]
+    if not parts:
+        return False
+    noise_segments = {
+        "test", "tests", "__tests__", "spec", "specs", "testing", "fixtures",
+        "e2e", "example", "examples", "sample", "samples", "demo", "demos",
+        "bench", "benchmark", "benchmarks",
+    }
+    if any(seg in noise_segments for seg in parts[:-1]):
+        return True
+    name = parts[-1]
+    if name.startswith(("test_", "example_", "sample_")):
+        return True
+    return bool(re.search(r"[._-](?:test|spec)\.[a-z0-9]+$", name))
+
+
 def _collect_analysis_ids(analysis, exclude_dirs=None, is_excluded=None):
     """预收集项目内模块节点 id 与「类名→类节点 id」映射。
 
@@ -2097,14 +2123,37 @@ class CodeKnowledgeGraph:
         return rows.rowcount if rows.rowcount != -1 else len(edge_ids)
 
     def search(self, keyword: str, limit: int = 30) -> KGQueryResult:
-        """全文搜索：名称、文件路径、docstring"""
+        """全文搜索：名称、文件路径、docstring。
+
+        排序是确定性的：先精确名、再关键词前缀、再点号后缀，其次函数/方法
+        优先，最后按文件/行号/名字/id 兜底。测试与示例路径在截断前剔除，
+        避免它们的同名符号占满名额（flask 的 cli.main 曾被 tests/ 挤出）；
+        同一份图谱重复查询给出同一批节点。
+        """
         self._connect()
         pattern = f"%{keyword}%"
         rows = self._conn.execute(
             """SELECT * FROM nodes
                WHERE name LIKE ? OR file_path LIKE ? OR props LIKE ?
-               LIMIT ?""",
-            (pattern, pattern, pattern, limit)).fetchall()
+               ORDER BY CASE WHEN lower(name) = lower(?) THEN 0
+                             WHEN lower(name) LIKE lower(?) THEN 1
+                             WHEN lower(name) LIKE lower(?) THEN 2
+                             ELSE 3 END,
+                        CASE type WHEN 'function' THEN 0
+                                  WHEN 'method' THEN 1
+                                  WHEN 'class' THEN 2
+                                  WHEN 'module' THEN 3
+                                  ELSE 4 END,
+                        file_path ASC, start_line ASC, name ASC, id ASC""",
+            (pattern, pattern, pattern, keyword,
+             f"{keyword}%", f"%.{keyword}")).fetchall()
+        rows = [r for r in rows if not _is_search_noise_path(r["file_path"])]
+        try:
+            cap = int(limit)
+        except Exception:  # noqa: BLE001 —— 非法 limit 退回默认
+            cap = 30
+        if cap >= 0:
+            rows = rows[:cap]
         nodes = [self._row_to_node(r) for r in rows]
         return KGQueryResult(nodes=nodes, total=len(nodes), query_type="search")
 
