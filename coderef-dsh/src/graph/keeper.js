@@ -244,8 +244,10 @@ export function createGraphKeeper({ backend, projectRoot, log, options = {} }) {
     }
     const root = rootDir()
     try {
-      // Non-recursive by design: only the project root's direct files are seen.
-      watcher = watch(root, { persistent: false }, (eventType, filename) => {
+      // Recursive: a subdirectory edit must reach the graph too. `qualifies`
+      // still drops node_modules/dist/lib and non-source files, so the watcher
+      // stays dumb and the filtering rules live in one place.
+      watcher = watch(root, { persistent: false, recursive: true }, (eventType, filename) => {
         if (closed || !filename) return
         // `rename` fires for create/delete, `change` for modify; both matter.
         if (eventType !== 'change' && eventType !== 'rename') return
@@ -263,7 +265,7 @@ export function createGraphKeeper({ backend, projectRoot, log, options = {} }) {
         watcher = null
       })
       degraded = ''
-      log?.info?.(`coderef-dsh: 正在监听 ${root}（非递归，仅顶层文件）`)
+      log?.info?.(`coderef-dsh: 正在监听 ${root}（递归，含子目录）`)
     } catch (error) {
       watcher = null
       degraded = `监听不可用：${String(error?.message ?? error)}`

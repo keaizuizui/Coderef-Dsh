@@ -219,6 +219,20 @@ console.log('\n# watcher availability')
   keeper.close()
 }
 
+{
+  const backend = fakeKernel()
+  const root = mkdtempSync(join(tmpdir(), 'coderef-keeper-nested-'))
+  mkdirSync(join(root, 'src', 'deep'), { recursive: true })
+  const keeper = createGraphKeeper({ backend, projectRoot: root, log: quiet, options: { debounceMs: 50, minIntervalMs: 0 } })
+  keeper.start()
+  writeFileSync(join(root, 'src', 'deep', 'nested.js'), 'export const y = 2\n', 'utf8')
+  await wait(700)
+  await check('an edit in a subdirectory reaches the kernel (recursive watch)', () => {
+    assert.ok(backend.calls.length >= 1, 'subdirectory edits must not be missed')
+  })
+  keeper.close()
+}
+
 console.log('\n# summary shape')
 {
   const full = fakeKernel(() => ({
