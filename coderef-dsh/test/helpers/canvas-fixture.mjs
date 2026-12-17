@@ -162,8 +162,83 @@ export function makeFixtureProject(options = {}) {
 }
 
 /**
- * 假内核桥：只回答画布需要的两个工具，名字与返回体形状都按真实内核来。
- * @param {{semantics?: any, flowVerify?: any, calls?: Array<any>}} [options]
+ * 内核图谱查询的最小真实形状（stats / search / relations）。
+ *
+ * 节点 id 与内核一致（`func:<模块>:<符号>`），每条函数节点都带 file_path 与
+ * start_line、props.doc —— 候选层要的正是这些真实字段，不是编出来的动作名。
+ */
+export function fixtureGraphNodes() {
+  return [
+    { id: 'mod:app/main', type: 'module', name: 'main', file_path: '/tmp/fixture/app/main.py', start_line: 0, props: { language: 'python' } },
+    { id: 'func:app/main:main', type: 'function', name: 'main', file_path: '/tmp/fixture/app/main.py', start_line: 3, props: { doc: 'Start the demo pipeline.' } },
+    { id: 'func:app/main:run_job', type: 'function', name: 'run_job', file_path: '/tmp/fixture/app/main.py', start_line: 15, props: { doc: 'Execute one job end to end.' } },
+    { id: 'func:app/main:compute_result', type: 'function', name: 'compute_result', file_path: '/tmp/fixture/app/main.py', start_line: 22, props: { doc: 'Compute the summary value.' } },
+    { id: 'func:app/main:publish_result', type: 'function', name: 'publish_result', file_path: '/tmp/fixture/app/main.py', start_line: 27, props: { doc: 'Write the result to stdout.' } },
+    { id: 'func:core/util:helper', type: 'function', name: 'helper', file_path: '/tmp/fixture/core/util.py', start_line: 3, props: { doc: 'Normalize a value.' } },
+  ]
+}
+
+export function fixtureGraphEdges() {
+  return [
+    { source: 'mod:app/main', target: 'func:app/main:main', type: 'CONTAINS' },
+    { source: 'mod:app/main', target: 'func:app/main:run_job', type: 'CONTAINS' },
+    { source: 'mod:app/main', target: 'func:app/main:compute_result', type: 'CONTAINS' },
+    { source: 'mod:app/main', target: 'func:app/main:publish_result', type: 'CONTAINS' },
+    { source: 'mod:core/util', target: 'func:core/util:helper', type: 'CONTAINS' },
+    { source: 'func:app/main:main', target: 'func:app/main:run_job', type: 'CALLS' },
+    { source: 'func:app/main:run_job', target: 'func:app/main:compute_result', type: 'CALLS' },
+    { source: 'func:app/main:run_job', target: 'func:app/main:publish_result', type: 'CALLS' },
+  ]
+}
+
+/**
+ * 假的知识图谱查询：与内核 `coderef_query` 的三种 query_type 同形状。
+ * @param {{nodes?: any[], edges?: any[]}} [options]
+ */
+export function makeFakeGraphQuery(options = {}) {
+  const nodes = options.nodes ?? fixtureGraphNodes()
+  const edges = options.edges ?? fixtureGraphEdges()
+  const byId = new Map(nodes.map(node => [node.id, node]))
+  return args => {
+    const type = args?.query_type
+    if (type === 'stats') {
+      return {
+        node_count: nodes.length,
+        edge_count: edges.length,
+        calls: edges.filter(edge => edge.type === 'CALLS').length,
+        node_types: {},
+        edge_types: {},
+      }
+    }
+    if (type === 'search') {
+      const keyword = String(args?.keyword ?? '').toLowerCase()
+      const limit = Number(args?.limit ?? 30)
+      return {
+        nodes: nodes.filter(node => {
+          const doc = String(node?.props?.doc ?? '').toLowerCase()
+          return node.name.toLowerCase().includes(keyword) || doc.includes(keyword)
+        }).slice(0, limit),
+        total: nodes.length,
+      }
+    }
+    if (type === 'relations') {
+      const id = String(args?.node_id ?? '')
+      const related = edges.filter(edge => edge.source === id || edge.target === id)
+      const ids = new Set([id])
+      for (const edge of related) { ids.add(edge.source); ids.add(edge.target) }
+      return {
+        nodes: [...ids].map(nodeId => byId.get(nodeId)).filter(Boolean),
+        edges: related,
+        total: related.length,
+      }
+    }
+    return { error: `假图谱不支持 query_type=${String(type)}` }
+  }
+}
+
+/**
+ * 假内核桥：只回答画布需要的工具，名字与返回体形状都按真实内核来。
+ * @param {{semantics?: any, flowVerify?: any, calls?: Array<any>, query?: Function}} [options]
  */
 export function makeFakeBackend(options = {}) {
   const calls = options.calls ?? []
@@ -183,6 +258,10 @@ export function makeFakeBackend(options = {}) {
         }
       }
       if (name === 'coderef_flow_verify') return options.flowVerify ?? fixtureFlowVerify()
+      if (name === 'coderef_query') {
+        if (typeof options.query === 'function') return options.query(args)
+        throw new Error(`假内核没有这个工具：${name}`)
+      }
       throw new Error(`假内核没有这个工具：${name}`)
     },
   }

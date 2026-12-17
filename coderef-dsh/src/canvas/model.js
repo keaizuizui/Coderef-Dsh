@@ -127,6 +127,46 @@ export function makeAction({
 }
 
 /**
+ * 造一张「业务动作候选」卡（待确认）。
+ *
+ * 候选只来自知识图谱的真实符号：必须有 `文件#L行号` 锚点；它**不是**业务口径，
+ * 因此固定带 `confirmed:false` / `declared:false`，徽标固定「待确认」，
+ * 不带四态 status——候选永远不能被当成确证。
+ *
+ * @param {object} input
+ * @returns {any}
+ */
+export function makeCandidate({
+  id, board, symbol, action, sub, anchor, module = '', doc = '', entry = '', order = 0,
+}) {
+  const parsed = anchorOf({ anchor })
+  const hasAnchor = isNonEmptyString(parsed.file) && parsed.line > 0
+  return {
+    id,
+    board,
+    kind: 'candidate',
+    action,
+    sub,
+    symbol,
+    module,
+    doc,
+    entry,
+    order,
+    anchor: parsed.raw,
+    anchorFile: parsed.file,
+    anchorLine: parsed.line,
+    stage: 'unlabeled',
+    status: null,
+    confirmed: false,
+    declared: false,
+    source: 'kg-call-graph',
+    badge: hasAnchor
+      ? { tone: 'candidate', text: '待确认' }
+      : { tone: 'anchorless', text: '无代码落点' },
+  }
+}
+
+/**
  * 造一张 Judgment 卡。`condition` 必须来自已记录状态：
  *   target_arch（人写的 branches[].condition）/ kernel（四态事实）。
  * 任何其它来源直接拒绝——这是「条件不凭空造」的闸。
@@ -245,6 +285,21 @@ export function checkModel(model) {
     if (card.kind === 'conclusion') {
       if (!GRADES.includes(card.grade)) errors.push(`Conclusion ${card.id} 没有合法分级：${String(card.grade)}`)
       if (!isNonEmptyString(card.evidence)) errors.push(`Conclusion ${card.id} 没有证据`)
+    }
+    if (card.kind === 'candidate') {
+      // 候选只描述「代码里有什么」，不是业务口径：锚点必须 100%，且不许被标成确证。
+      if (!isNonEmptyString(card.anchor) || !(Number(card.anchorLine) > 0)) {
+        errors.push(`候选卡 ${card.id} 没有代码锚点（候选必须带 文件#L行号）`)
+      }
+      if (card.confirmed === true || card.declared === true) {
+        errors.push(`候选卡 ${card.id} 被标成已确证/已声明：候选只能是「待确认」`)
+      }
+      if (card.status !== null && card.status !== undefined) {
+        errors.push(`候选卡 ${card.id} 带了四态状态（${String(card.status)}）：候选不参与确证`)
+      }
+      if (STATUSES.includes(card.badge?.tone) || card.badge?.tone === 'conclusion') {
+        errors.push(`候选卡 ${card.id} 的徽标是 ${String(card.badge?.tone)}：候选不得标成确证/结论`)
+      }
     }
   }
 

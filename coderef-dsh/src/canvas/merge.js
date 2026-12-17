@@ -15,7 +15,7 @@ import { basename } from 'node:path'
 
 import {
   BADGE_BY_STATUS, STATUSES, moduleOfEvidence, badgeFor, anchorOf, gradeFor,
-  makeAction, makeConclusion, makeHandoff, makeJudgment,
+  makeAction, makeCandidate, makeConclusion, makeHandoff, makeJudgment,
 } from './model.js'
 import { declaredHandoffs, describeTargetArch } from './target-arch.js'
 
@@ -125,11 +125,14 @@ function edgePairs(semantics, moduleToBoard) {
  * @param {string} [input.semanticsPath] 语义文件路径（展示用）
  * @param {string} [input.semanticsSource] 'file' | 'kernel'
  * @param {string} [input.semanticsAge] 语义文件 mtime（展示用，不进指纹）
+ * @param {any[]} [input.candidates] 调用链候选（candidates.js 产出；只读真实符号）
+ * @param {any} [input.candidateMeta] 候选收集的元信息（含空结果原因）
  * @returns {any} 画布模型（尚未排布、未落盘）
  */
 export function assembleModel({
   mode, arch, semantics, flowVerify, replayInput, flowId, title, projectRoot,
   semanticsPath = '', semanticsSource = 'kernel', semanticsAge = '',
+  candidates = [], candidateMeta = null,
 }) {
   const nodes = indexNodes(semantics)
   const statusMap = statusByModule(flowVerify)
@@ -332,7 +335,11 @@ export function assembleModel({
 
   // ── 未标注板：所有没进任何业务板的真实模块，必须计数可见 ──────────────────
   const coveredModules = new Set()
-  for (const card of cards) if (nonEmpty(card.module)) coveredModules.add(card.module)
+  for (const card of cards) {
+    // 候选不构成"业务标注"：不能让候选把模块从「未标注」里顶掉。
+    if (card.kind === 'candidate') continue
+    if (nonEmpty(card.module)) coveredModules.add(card.module)
+  }
   const unannotated = [...nodes.keys()].filter(module => !coveredModules.has(module))
   const byActor = {}
   for (const module of unannotated) {
@@ -358,6 +365,48 @@ export function assembleModel({
       .map(([actor, count]) => `${actorName(semantics, actor)} ${count}`).join(' · '),
     badge: { tone: 'none', text: '未标注' },
   })
+
+  // ── 业务动作候选：来自知识图谱调用链，独立成板，绝不写 target_arch ──────
+  const candidateList = Array.isArray(candidates) ? candidates.filter(isObject) : []
+  let candidateAnchored = 0
+  if (candidateList.length > 0) {
+    addBoard({
+      id: 'board:candidates',
+      title: '业务动作候选（待确认）',
+      short: '候选动作',
+      color: 'purple',
+      kind: 'candidate',
+      labeled: false,
+      note: `${candidateList.length} 条来自知识图谱调用链 · 待确认，不是业务口径`,
+    })
+    for (const candidate of candidateList) {
+      const card = makeCandidate({
+        id: nonEmpty(candidate.id) ? candidate.id : `candidate:${String(candidate.nodeId ?? candidate.symbol)}`,
+        board: 'board:candidates',
+        symbol: nonEmpty(candidate.symbol) ? candidate.symbol : String(candidate.action ?? ''),
+        action: nonEmpty(candidate.action) ? candidate.action : String(candidate.symbol ?? ''),
+        sub: [
+          '调用链候选 · 待确认',
+          nonEmpty(candidate.module) ? candidate.module : '',
+          nonEmpty(candidate.doc) ? candidate.doc : '',
+        ].filter(Boolean).join(' · '),
+        anchor: String(candidate.anchor ?? ''),
+        module: nonEmpty(candidate.module) ? candidate.module : '',
+        doc: nonEmpty(candidate.doc) ? candidate.doc : '',
+        entry: nonEmpty(candidate.entry) ? candidate.entry : '',
+        order: Number.isFinite(Number(candidate.order)) ? Number(candidate.order) : 0,
+      })
+      if (nonEmpty(card.anchor) && card.anchorLine > 0) candidateAnchored += 1
+      cards.push(card)
+    }
+    notes.push(`业务动作候选 ${candidateList.length} 条：来自知识图谱 CALLS 边，全部标「待确认」；`
+      + '没有写进 target_arch，也没有标 declared/确证。')
+  } else if (candidateMeta !== null && candidateMeta !== undefined) {
+    const reason = nonEmpty(candidateMeta.reason)
+      ? candidateMeta.reason
+      : '知识图谱里没有可用的调用链候选'
+    notes.push(`业务动作候选为空：${reason}`)
+  }
 
   // ── 板间箭头：只画真实存在的调用边 ──────────────────────────────────────
   const { pairs, intra } = edgePairs(semantics, moduleToBoard)
@@ -509,6 +558,18 @@ export function assembleModel({
         nodes: Number.isFinite(graph.nodes) ? graph.nodes : 0,
         calls: Number.isFinite(graph.calls_edges) ? graph.calls_edges : 0,
       },
+      // 候选是独立来源（调用链），与 L1/L2/L3 并列展示；cards 为 0 时 reason 说明原因。
+      candidates: candidateMeta === null || candidateMeta === undefined
+        ? null
+        : {
+            source: 'kg-call-graph',
+            entries: Array.isArray(candidateMeta.entries) ? candidateMeta.entries.length : 0,
+            cards: candidateList.length,
+            anchors: candidateAnchored,
+            skipped: Number.isFinite(candidateMeta?.stats?.skipped) ? candidateMeta.stats.skipped : 0,
+            truncated: candidateMeta?.stats?.truncated === true,
+            reason: nonEmpty(candidateMeta.reason) ? candidateMeta.reason : '',
+          },
       flow: flow === null ? null : { id: flow.id, name: flow.name, steps: Array.isArray(flow.steps) ? flow.steps.length : 0 },
       replay: replay === null ? null : {
         entry: replay.entry?.node ?? replay.entry?.spec ?? '',
@@ -533,10 +594,11 @@ export function assembleModel({
   }
 }
 
-/** 模型里所有出现过状态的卡片数（给工具摘要用）。 */
+/** 模型里所有出现过状态的卡片数（给工具摘要用）。候选不参与确证，不计入。 */
 export function countByStatus(model) {
   const counts = {}
   for (const card of Array.isArray(model?.cards) ? model.cards : []) {
+    if (card?.kind === 'candidate') continue
     if (isObject(card?.badge) && card.badge.tone !== 'none' && card.badge.tone !== 'anchorless') {
       counts[card.badge.tone] = (counts[card.badge.tone] ?? 0) + 1
     }

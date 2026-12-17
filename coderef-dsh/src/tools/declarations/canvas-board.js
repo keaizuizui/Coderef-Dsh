@@ -80,6 +80,8 @@ export function canvasBoardToolSpec({ backend, projectRoot, timeoutMs = 300_000,
       '还能沿一条真实路径走一遍（四态：确证/在链上/管线外/缺失），并展开「主干 ↓ + 旁支 ├── 条件? → 结论（分级）」的分支流。',
       '业务口径来自人写的 .coderef/target_arch.json；没有它时退化为启发式板并在页面首屏明写「不是业务方确认」。',
       '数据全部来自真实内核（business_semantics / flow_verify），不调用模型、不编造条件与结论。',
+      '另有「业务动作候选」：从知识图谱调用链（CALLS 边）聚合真实符号、文件行号与 docstring，独立成板并标「待确认」；',
+      '候选不写入 target_arch，也不计入确证。',
       '产物是 .coderef/canvas/ 下的自包含 HTML；工具只回路径与计数，HTML 正文不返回。',
       '要走一遍路径就传 entry + steps（与 coderef_flow_verify 同口径）；不传则卡片一律标「未跑路径」。',
     ].join(''),
@@ -202,6 +204,27 @@ export function assertCanvasBoard(result, canvasDir) {
   if (result.replay === null || typeof result.replay !== 'object') {
     return { ok: false, reason: '返回体缺少 replay 段：不跑路径也要明说，不能留空' }
   }
+  // 候选层：只允许「待确认」，且锚点必须 100% 有效；空结果必须带原因。
+  if (result.candidates === null || typeof result.candidates !== 'object') {
+    return { ok: false, reason: '返回体缺少 candidates 段：候选（或为空的原因）必须写出来' }
+  }
+  const candidateCount = result.candidates.count
+  if (!Number.isFinite(candidateCount) || candidateCount < 0) {
+    return { ok: false, reason: '返回体缺少候选计数，无法确认候选是否全部带锚点' }
+  }
+  if (result.candidates.anchored !== candidateCount) {
+    return {
+      ok: false,
+      reason: `候选锚点有效率不是 100%：${String(result.candidates.anchored)}/${String(candidateCount)}；`
+        + '候选必须带 文件#L行号',
+    }
+  }
+  if (result.candidates.confirmed !== 0) {
+    return { ok: false, reason: `有 ${String(result.candidates.confirmed)} 条候选被标成确证：候选只能是「待确认」` }
+  }
+  if (candidateCount === 0 && (typeof result.candidates.reason !== 'string' || result.candidates.reason.length === 0)) {
+    return { ok: false, reason: '候选为空却没写原因：空结果必须说明是没图谱、没入口，还是被截断' }
+  }
   for (const key of ['html', 'html_body', 'html_str', 'graph_html', 'page', 'body']) {
     if (key in result) {
       return { ok: false, reason: `返回体夹带了 HTML 正文（${key}），拒绝进入模型上下文` }
@@ -234,6 +257,12 @@ export function renderCanvasBoard(result) {
   ]
   if (typeof result.message === 'string' && result.message.length > 0) lines.push(result.message)
   lines.push(`板 ${result.boards ?? '?'} 块 · 卡 ${result.cards ?? '?'} 张 · 板间方向 ${result.arrows ?? '?'} 个 · 冲突 ${result.conflicts ?? '?'} 条`)
+  if (result.candidates && typeof result.candidates === 'object') {
+    const cand = result.candidates
+    lines.push(cand.count > 0
+      ? `业务动作候选：${cand.count} 条（来自调用链，全部「待确认」，锚点 ${cand.anchored}/${cand.count}；没有写入 target_arch）`
+      : `业务动作候选：本次为空（${cand.reason || '知识图谱里没有可用的调用链候选'}）`)
+  }
   if (typeof result.fingerprint === 'string') lines.push(`内容指纹：${result.fingerprint}`)
   if (typeof result.data_age === 'string' && result.data_age.length > 0) {
     lines.push(`语义数据时间：${result.data_age}`)

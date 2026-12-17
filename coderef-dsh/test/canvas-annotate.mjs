@@ -110,6 +110,34 @@ await check('7. 写回结果不合法 → 拒绝落盘（不让坏架构进仓�
   assert.match(result.reason, /不合法|缺少/)
 })
 
+await check('7b. 候选板不进草案：待确认动作永远不会被 apply 写进 target_arch', () => {
+  const withCandidates = gridLayout(assembleModel({
+    mode: 'heuristic',
+    arch: null,
+    semantics: fixtureSemantics(),
+    flowVerify: null,
+    replayInput: null,
+    projectRoot: root,
+    candidates: [{
+      id: 'candidate:func:app/main:run_job', symbol: 'run_job', action: 'run_job',
+      module: 'app/main', anchor: 'app/main.py#L15', doc: '', entry: 'main', depth: 1, order: 2,
+    }],
+    candidateMeta: { ok: true, entries: [{ name: 'main' }], reason: '', stats: { skipped: 0 } },
+  }))
+  const draft = buildProposal({ model: withCandidates, projectRoot: root })
+  assert.equal(draft.tech_roles.some(role => role.name.includes('候选')), false)
+  assert.equal(draft.tech_roles.some(role => role.target_modules.includes('app/main')), false)
+  const withoutCandidates = gridLayout(assembleModel({
+    mode: 'heuristic', arch: null, semantics: fixtureSemantics(), flowVerify: null,
+    replayInput: null, projectRoot: root,
+  }))
+  assert.equal(
+    draft.basis.modules,
+    buildProposal({ model: withoutCandidates, projectRoot: root }).basis.modules,
+    '候选符号不能被算成已标注模块',
+  )
+})
+
 await check('8. 工具入口：propose / apply 两个动作都能用，且拒绝无效 action', async () => {
   const toolRoot = mkdtempSync(join(tmpdir(), 'coderef-canvas-annotate-tool-'))
   process.on('exit', () => rmSync(toolRoot, { recursive: true, force: true }))

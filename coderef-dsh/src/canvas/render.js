@@ -140,10 +140,13 @@ body{background:var(--bg);color:var(--ink);font:14px/1.5 -apple-system,"Segoe UI
 .card__badge[data-tone="none"]{color:#9CA3AF;border-color:#D1D5DB;opacity:.7}
 .card__badge[data-tone="conclusion"]{color:#4C1D95}
 .card__badge[data-tone="judgment"]{color:#7C2D12}
+.card__badge[data-tone="candidate"]{color:#7C3AED;border-style:dashed}
 .card[data-kind="judgment"]{background:#FFF7ED;border-style:dashed}
 .card[data-kind="conclusion"]{background:#F5F3FF;border-style:dashed}
 .card[data-kind="summary"]{background:#F9FAFB;border-style:dashed}
 .card[data-kind="module"]{background:#F9FAFB}
+.card[data-kind="candidate"]{background:#FAF5FF;border-style:dashed}
+#candBanner{background:#EDE9FE;border-bottom-color:#C4B5FD;color:#4C1D95}
 .focusing .board{opacity:.16;filter:saturate(.35)}
 .focusing .board.is-focus{opacity:1;filter:none}
 .focusing #edges{opacity:0}
@@ -180,6 +183,7 @@ body{background:var(--bg);color:var(--ink);font:14px/1.5 -apple-system,"Segoe UI
     <div class="stamp">指纹 __FINGERPRINT__</div>
   </div>
   <div class="banner" id="banner" hidden></div>
+  <div class="banner" id="candBanner" hidden></div>
   <div class="workspace">
     <div class="rail" id="rail"><div class="rail-title">画板</div></div>
     <div class="stage" id="stage">
@@ -309,6 +313,12 @@ function showCard(card) {
     if (card.coveredSteps !== undefined) rows.push('覆盖步骤：' + esc(String(card.coveredSteps)));
   } else if (card.kind === 'summary') {
     rows.push(esc(card.detail || card.sub || ''));
+  } else if (card.kind === 'candidate') {
+    rows.push('候选（待确认）：来自知识图谱调用链，不是业务方写的业务动作，也没有写入 target_arch。');
+    rows.push('符号：<span class="mono">' + esc(card.symbol || card.action) + '</span>');
+    rows.push('真实出处：<span class="mono">' + esc(card.anchor) + '</span>');
+    if (card.doc) rows.push('docstring：' + esc(card.doc));
+    if (card.entry) rows.push('来自入口：<span class="mono">' + esc(card.entry) + '</span> · 第 ' + esc(String(card.order || 0)) + ' 跳');
   } else if (card.module) {
     rows.push('<span class="mono">' + esc(card.module) + '</span>');
     rows.push('真实出处：<span class="mono">' + esc(card.anchor || '（无 anchor：只能当无代码落点）') + '</span>');
@@ -628,6 +638,20 @@ function buildBanner() {
   banner.textContent = '这个项目还没有业务定义（.coderef/target_arch.json）：板与卡片来自启发式（business_semantics 的 actor / 模块名），不是业务方确认；业务动作名、判断与结论需要人写。';
 }
 
+function buildCandidateBanner() {
+  const cand = DATA.source && DATA.source.candidates ? DATA.source.candidates : null;
+  if (!cand) return;
+  const banner = document.getElementById('candBanner');
+  banner.hidden = false;
+  if (cand.cards > 0) {
+    banner.textContent = '业务动作候选：' + cand.cards + ' 条来自知识图谱调用链（' + cand.entries
+      + ' 个入口），全部标「待确认」——不是业务方确认的动作名，也没有写入 target_arch。';
+  } else {
+    banner.textContent = '业务动作候选：本次为空（' + (cand.reason || '知识图谱里没有可用的调用链候选')
+      + '）。空的地方就是没证据，不是「没有业务动作」的结论。';
+  }
+}
+
 function buildFoot() {
   const src = DATA.source || {};
   const sem = src.semantics || {};
@@ -643,6 +667,14 @@ function buildFoot() {
   parts.push('<span class="k">语义</span> ' + (sem.modules || 0) + ' 模块（已判角色 ' + (sem.actorLabeled || 0) + '，来源 ' + esc(sem.source === 'file' ? '内核落盘文件' : '内核实时') + '）');
   parts.push('<span class="k">标注</span> ' + (src.annotation && src.annotation.by === 'human'
     ? '人写 ' + src.annotation.cards + ' 条' : '没有人工标注') + '（未标注 ' + DATA.unannotated.count + ' 个模块，见灰板）');
+  if (src.candidates) {
+    const cand = src.candidates;
+    const extra = (cand.skipped > 0 ? '；跳过 ' + cand.skipped + ' 个无行号节点' : '')
+      + (cand.truncated ? '；已按上限截断' : '');
+    parts.push('<span class="k">动作候选</span> ' + (cand.cards > 0
+      ? cand.cards + ' 条（调用链 · 待确认；锚点 ' + cand.anchors + '/' + cand.cards + extra + '）'
+      : '<span class="warn">0 条（' + esc(cand.reason || '图谱里没有可用调用链') + '）</span>'));
+  }
   parts.push('<span class="k">流程</span> ' + (DATA.replay
     ? esc(DATA.replay?.entry?.node || DATA.replay?.entry?.spec || '（回放未注明入口）')
     : '本次未跑路径'));
@@ -658,6 +690,7 @@ function boot() {
   document.getElementById('modeChip').dataset.mode = DATA.mode;
   document.getElementById('modeChip').textContent = DATA.mode === 'declared' ? '业务口径：人写' : '业务口径：启发式';
   buildBanner();
+  buildCandidateBanner();
   buildBoards();
   buildRail();
   buildFoot();

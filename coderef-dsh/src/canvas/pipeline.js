@@ -14,6 +14,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import { branchText } from './branch-text.js'
+import { collectCandidates } from './candidates.js'
 import { applyCardCap, applyLayout, gridLayout, readLayout } from './layout.js'
 import { assembleModel, countByStatus } from './merge.js'
 import { checkModel } from './model.js'
@@ -197,6 +198,26 @@ export async function generateBoard({ projectRoot, backend, args = {}, timeoutMs
     return { ok: false, status: 'failed', error: '业务语义里没有任何模块：拒绝生成空画布' }
   }
 
+  // P0 候选层（来源 D）：只读知识图谱，不写 target_arch；失败也不拖垮画布。
+  let candidateLoad
+  try {
+    candidateLoad = await collectCandidates({
+      projectRoot: root,
+      backend,
+      timeoutMs: Math.min(timeoutMs, 60_000),
+    })
+  } catch (error) {
+    candidateLoad = {
+      ok: false,
+      reason: `业务动作候选收集失败：${String(error?.message ?? error)}`,
+      source: 'kg-call-graph',
+      entries: [],
+      candidates: [],
+      stats: {},
+      notes: [],
+    }
+  }
+
   const requestedSteps = Array.isArray(args?.steps) ? args.steps : []
   const truncated = requestedSteps.length > REPLAY_STEP_LIMIT
   const replayInput = nonEmpty(args?.entry) && requestedSteps.length > 0
@@ -224,6 +245,8 @@ export async function generateBoard({ projectRoot, backend, args = {}, timeoutMs
     projectRoot: root,
     semanticsPath: semantics.path ? '.coderef/business_semantics.json' : '',
     semanticsSource: semantics.source,
+    candidates: candidateLoad.ok ? candidateLoad.candidates : [],
+    candidateMeta: candidateLoad,
   })
 
   if (replayLoad.ok === false && replayInput !== null) {
@@ -280,6 +303,21 @@ export async function generateBoard({ projectRoot, backend, args = {}, timeoutMs
 
   const dataAge = semantics.mtime > 0 ? new Date(semantics.mtime).toISOString() : ''
   const statuses = countByStatus(laid)
+  const candidateCards = laid.cards.filter(card => card.kind === 'candidate')
+  const candidates = {
+    source: 'kg-call-graph',
+    count: candidateCards.length,
+    anchored: candidateCards.filter(card => typeof card.anchor === 'string' && card.anchor.length > 0
+      && Number(card.anchorLine) > 0).length,
+    confirmed: candidateCards.filter(card => card.confirmed === true || card.status !== null).length,
+    entries: candidateLoad.ok && Array.isArray(candidateLoad.entries) ? candidateLoad.entries.length : 0,
+    skipped: Number.isFinite(candidateLoad?.stats?.skipped) ? candidateLoad.stats.skipped : 0,
+    reason: candidateLoad.ok === false || candidateCards.length === 0
+      ? (typeof candidateLoad.reason === 'string' && candidateLoad.reason.length > 0
+        ? candidateLoad.reason
+        : '知识图谱里没有可用的调用链候选')
+      : '',
+  }
   const replay = laid.replay === null
     ? { steps: 0, resolved: 0, open: 0, truncated, ran: false }
     : {
@@ -307,12 +345,14 @@ export async function generateBoard({ projectRoot, backend, args = {}, timeoutMs
     conflicts: laid.conflicts.length,
     written: written.written,
     replay,
+    candidates,
     data_age: dataAge,
     layout: layoutApplied ?? { applied: 0, skipped: 0, skippedIds: [] },
     notes: laid.notes,
     message: `${laid.mode === 'declared' ? '业务口径来自人写的 target_arch' : '业务口径来自启发式（没有 target_arch）'}：`
       + `${laid.boards.length} 块板、${laid.cards.length} 张卡、${laid.arrows.length} 个板间方向`
       + `${laid.conflicts.length > 0 ? `、${laid.conflicts.length} 条冲突并列展示` : ''}`
+      + `${candidates.count > 0 ? `；业务动作候选 ${candidates.count} 条（全部待确认）` : '；业务动作候选为空'}`
       + `${replay.ran ? `；回放 ${replay.steps} 步（${replay.resolved} 步有落点）` : '；本次没跑路径'}`,
   }
 }

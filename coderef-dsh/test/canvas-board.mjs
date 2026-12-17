@@ -17,7 +17,9 @@ import { createKernelTool } from '../src/tools/factory.js'
 import {
   assertCanvasBoard, canvasBoardToolSpec, renderCanvasBoard,
 } from '../src/tools/declarations/canvas-board.js'
-import { makeFakeBackend, makeFixtureProject } from './helpers/canvas-fixture.mjs'
+import {
+  makeFakeBackend, makeFakeGraphQuery, makeFixtureProject,
+} from './helpers/canvas-fixture.mjs'
 
 let passed = 0
 const check = async (label, fn) => {
@@ -66,7 +68,9 @@ await check('1. declared：产物落盘，render 只回路径 + 计数 + 边界�
   assert.equal(model.mode, 'declared')
   assert.equal(model.cards.find(card => card.action === '验流程在不在链上').module, 'core/flow_verify')
   // 内核被真实调用：先语义（若文件不在）或 flow_verify；此处语义文件在场，只应有 flow_verify
-  assert.deepEqual(backend.calls.map(item => item.name), ['coderef_flow_verify'])
+  // 候选层还会打 coderef_query（本假内核不提供 → 候选为空并写原因），不影响回放调用。
+  const names = backend.calls.map(item => item.name)
+  assert.equal(names.filter(name => name === 'coderef_flow_verify').length, 1)
 })
 
 await check('2. 不传 entry/steps：不跑内核回放，卡片标「未跑路径」', async () => {
@@ -75,7 +79,10 @@ await check('2. 不传 entry/steps：不跑内核回放，卡片标「未跑路�
   const { call } = makeTool(root, backend)
   const outcome = await call({})
   assert.equal(outcome.isError, false, outcome.content?.[0]?.text)
-  assert.deepEqual(backend.calls, [], '没有回放入口就不该调用 flow_verify')
+  assert.equal(
+    backend.calls.some(item => item.name === 'coderef_flow_verify'), false,
+    '没有回放入口就不该调用 flow_verify',
+  )
   assert.match(outcome.content[0].text, /本次没跑路径/)
   const model = JSON.parse(readFileSync(join(root, '.coderef', 'canvas', 'boards.json'), 'utf8'))
   assert.equal(model.replay, null)
@@ -154,7 +161,9 @@ await check('9. 断言层：错误信封 / 缺路径 / 越界路径 / 夹带 HTM
   const base = {
     status: 'completed', mode: 'declared', result_path: join(canvasDir, 'boards.html'),
     boards: 3, cards: 10, arrows: 2, conflicts: 0, fingerprint: 'abc', notes: ['n'],
-    replay: { ran: false }, message: 'ok',
+    replay: { ran: false },
+    candidates: { count: 0, anchored: 0, confirmed: 0, reason: '没有图谱' },
+    message: 'ok',
   }
   assert.equal(assertCanvasBoard(base, canvasDir).ok, true)
   assert.equal(assertCanvasBoard({ ...base, result_path: '/tmp/boards.html' }, canvasDir).ok, false)
@@ -162,6 +171,12 @@ await check('9. 断言层：错误信封 / 缺路径 / 越界路径 / 夹带 HTM
   assert.equal(assertCanvasBoard({ ...base, html: '<html>' }, canvasDir).ok, false)
   assert.equal(assertCanvasBoard({ ...base, boards: 0 }, canvasDir).ok, false)
   assert.equal(assertCanvasBoard({ ...base, conflicts: undefined }, canvasDir).ok, false)
+  // 候选层：锚点必须 100%，零确证，空结果必须写原因。
+  assert.equal(assertCanvasBoard({ ...base, candidates: undefined }, canvasDir).ok, false)
+  assert.equal(assertCanvasBoard({ ...base, candidates: { count: 2, anchored: 1, confirmed: 0 } }, canvasDir).ok, false)
+  assert.equal(assertCanvasBoard({ ...base, candidates: { count: 1, anchored: 1, confirmed: 1 } }, canvasDir).ok, false)
+  assert.equal(assertCanvasBoard({ ...base, candidates: { count: 0, anchored: 0, confirmed: 0 } }, canvasDir).ok, false)
+  assert.equal(assertCanvasBoard({ ...base, candidates: { count: 1, anchored: 1, confirmed: 0 } }, canvasDir).ok, true)
 })
 
 await check('10. render 遇到空结果不崩，也不输出 undefined / [object Object]', () => {
@@ -184,6 +199,36 @@ await check('11. 内容没变（written=false）时文案说「本次未重写�
   })[0].text
   assert.match(text, /未重写/)
   assert.doesNotMatch(text, /已生成/)
+})
+
+await check('12. 有图谱：候选进独立板、全部「待确认」、零确证，渲染摘要写明', async () => {
+  const root = makeFixtureProject({ declared: true, semantics: true })
+  const backend = makeFakeBackend({ query: makeFakeGraphQuery() })
+  const { call } = makeTool(root, backend)
+  const outcome = await call({})
+  assert.equal(outcome.isError, false, outcome.content?.[0]?.text)
+  const text = outcome.content[0].text
+  assert.match(text, /业务动作候选：4 条/)
+  assert.match(text, /待确认/)
+  const model = JSON.parse(readFileSync(join(root, '.coderef', 'canvas', 'boards.json'), 'utf8'))
+  const board = model.boards.find(item => item.id === 'board:candidates')
+  assert.ok(board, '候选必须有独立板块')
+  const cards = model.cards.filter(card => card.kind === 'candidate')
+  assert.equal(cards.length, 4)
+  for (const card of cards) {
+    assert.equal(card.badge.text, '待确认')
+    assert.equal(card.confirmed, false)
+    assert.equal(card.declared, false)
+    assert.equal(card.status, null)
+    assert.match(card.anchor, /\.py#L\d+$/)
+  }
+  assert.deepEqual(model.source.candidates, {
+    source: 'kg-call-graph', entries: 2, cards: 4, anchors: 4, skipped: 0, truncated: false, reason: '',
+  })
+  // 候选不写进 target_arch：文件内容保持人写的样子。
+  const target = JSON.parse(readFileSync(join(root, '.coderef', 'target_arch.json'), 'utf8'))
+  assert.equal(target.savedBy, 'human')
+  assert.equal(Object.keys(target).includes('candidates'), false)
 })
 
 console.log(`\n${passed} checks passed`)

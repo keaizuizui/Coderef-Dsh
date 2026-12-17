@@ -110,8 +110,10 @@ export function buildProposal({ model, projectRoot, note = '' }) {
   const techRoles = []
   for (const board of boards) {
     if (board.id === 'board:unlabeled' || board.id === 'board:unassigned') continue
+    // 候选是「待确认」的代码符号，不是业务角色：绝不进草案（否则会被 apply 写进 target_arch）。
+    if (board.kind === 'candidate') continue
     const modules = [...new Set(cards
-      .filter(card => card.board === board.id && nonEmpty(card.module))
+      .filter(card => card.board === board.id && card.kind !== 'candidate' && nonEmpty(card.module))
       .map(card => card.module))]
     if (modules.length === 0) continue
     techRoles.push({
@@ -127,8 +129,8 @@ export function buildProposal({ model, projectRoot, note = '' }) {
     project: nonEmpty(projectRoot) ? resolve(projectRoot).split(/[/\\]/).pop() : '',
     basis: {
       mode: model?.mode ?? 'heuristic',
-      boards: boards.length,
-      modules: cards.filter(card => nonEmpty(card.module)).length,
+      boards: boards.filter(board => board.kind !== 'candidate').length,
+      modules: cards.filter(card => card.kind !== 'candidate' && nonEmpty(card.module)).length,
       unannotated: model?.unannotated?.count ?? 0,
     },
     tech_roles: techRoles,
