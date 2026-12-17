@@ -155,10 +155,12 @@ try {
     await check('已审计的健康解读渲染成分数 + 高危清单 + 数据来源', () => {
       assert.equal(outcome.isError, false)
       assert.match(outcome.summary, /82\/100/)
-      assert.match(text, /82\/100（良好）/)
+      assert.match(text, /风险读数：82\/100（良好/)
       assert.match(text, /审计发现 5 条：高危 2 \/ 中危 2 \/ 低危 1/)
       assert.match(text, /高危清单：空指针风险、边界越界/)
       assert.match(text, /数据来源：audit_findings/)
+      assert.match(text, /风险读数/)
+      assert.match(text, /加权健康记分卡不是同一指标/)
       assert.equal(backend.calls[0].args.background, false)
     })
     await check('envelope / 原始 JSON 不进上下文', () => {
@@ -169,7 +171,7 @@ try {
     await check('definition.execute 也返回同一份人话解读', async () => {
       const definition = createInterpretToolDefinition({ backend: fakeBackend(HEALTH_AUDITED), projectRoot: root })
       const value = await definition.execute({ action: 'health' })
-      assert.match(value.report, /82\/100（良好）/)
+      assert.match(value.report, /风险读数：82\/100（良好/)
     })
   }
 
@@ -183,9 +185,9 @@ try {
     const outcome = await tool.call({ action: 'health' })
     const text = outcome.content[0].text
     assert.equal(outcome.isError, false)
-    assert.match(text, /健康读数：不可评/)
+    assert.match(text, /风险读数：不可评/)
     assert.match(text, /未审计 ≠ 无风险/)
-    assert.doesNotMatch(text, /良好|满分|健康读数：\s*\d/)
+    assert.doesNotMatch(text, /良好|满分|风险读数：\s*\d/)
     assert.doesNotMatch(text, /SHOULD_NOT_LEAK_INTO_CONTEXT/)
   })
   await check('错误信封（wiki 无 Key / dashboard 无审计）：按 K5 判 isError=true', async () => {
@@ -245,7 +247,7 @@ try {
     assert.match(verdict.summary, /82\/100/)
 
     const text = shapeInterpret({ file_path: spillFile, chars: 5432 })
-    assert.match(text, /82\/100（良好）/)
+    assert.match(text, /风险读数：82\/100（良好/)
     assert.doesNotMatch(text, /SPILL_INTERNAL_SHOULD_NOT_LEAK/)
     assert.doesNotMatch(text, /请用 read 工具读取/)
     assert.doesNotMatch(text, /不要凭记忆复述/)
@@ -253,7 +255,7 @@ try {
     const { tool } = build({ file_path: spillFile, chars: 5432 })
     const outcome = await tool.call({ action: 'health' })
     assert.equal(outcome.isError, false)
-    assert.match(outcome.content[0].text, /82\/100（良好）/)
+    assert.match(outcome.content[0].text, /风险读数：82\/100（良好/)
   })
   await check('载荷读不回：assert 拒绝、shape 不可评，不凭一个路径说已落盘', async () => {
     // 合成输入（非内核返回）：指向不存在的文件。

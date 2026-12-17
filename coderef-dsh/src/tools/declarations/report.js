@@ -119,6 +119,8 @@ export function reportToolSpec({ backend, projectRoot, timeoutMs = 300_000 }) {
       '证据不足的维度标 unknown（不可评），不给 0 分。',
       '工具只回两条页面路径与文件清单，并把整份 HTML 留在磁盘上——不把页面正文或 envelope 塞进上下文。',
       '健康分请在页面里看；本工具不替页面下「良好 / 满分」的结论。',
+      '口径：评估台的「健康记分卡」是按维度权重聚合的加权分（证据覆盖可能不足），',
+      '与 coderef_interpret(action=health) 的 0-100 风险读数不是同一指标，不要混用。',
     ].join(''),
     // 与 coderef-ai/core/tools_manifest.py 的 coderef_report.inputSchema 对齐：
     // project_path（这里用声明惯例的 path 映射）、output_dir、open_server、host、port。
@@ -300,5 +302,7 @@ export function shapeReport(result, options = {}) {
   }
 
   lines.push('提示：健康分与各维度结论请以页面为准；证据不足的维度标 unknown（不可评），本工具不代替页面给分。')
+  lines.push('口径：页面里的健康记分卡是维度加权分（证据覆盖可能低于 100%）；'
+    + 'coderef_interpret 的 0-100 是审计发现驱动的风险读数。两者同名不同义，不要混用。')
   return lines.join('\n')
 }

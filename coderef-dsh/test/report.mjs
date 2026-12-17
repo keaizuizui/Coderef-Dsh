@@ -150,6 +150,12 @@ try {
       assert.match(text, /技术深挖页/)
       assert.equal(assertReport(REPORT_OK).ok, true)
     })
+    await check('明确指出评估台加权分与 interpret 风险读数不是同一指标', () => {
+      const text = shapeReport(REPORT_OK, { projectRoot: root })
+      assert.match(text, /维度加权分/)
+      assert.match(text, /风险读数/)
+      assert.match(text, /同名不同义/)
+    })
     await check('不知道项目根（直接调用 shapeReport）时不追加人话报告段', () => {
       assert.doesNotMatch(shapeReport(REPORT_OK), /人话报告/)
     })

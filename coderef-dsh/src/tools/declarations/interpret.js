@@ -99,7 +99,8 @@ export function interpretToolSpec({ backend, projectRoot, timeoutMs = 300_000 })
     name: 'coderef_interpret',
     description: [
       '用户说「给我一份人能读的报告，不要 JSON」「让不懂代码的人一屏看懂项目状态」「这个项目现在健康吗」时调用本工具。',
-      'action=health：确定性人话健康总览（只在确实审计过时给分，未审计诚实提示不给分）；',
+      'action=health：审计发现驱动的风险读数（0=风险最高，100=未检出风险；只在确实审计过时给分，未审计诚实提示不给分）；',
+      '它与评估台的加权健康记分卡不是同一指标：评估台按维度权重聚合、证据覆盖可能不足，不能互相替代。',
       'action=dashboard：已存在评估台时只回它的技术深挖页路径（五 Tab），不再产第二份仪表盘；',
       '用户入口不是那一页，而是人话报告 .coderef/report/plain/index.html（常驻层每轮维护）；',
       'action=wiki：生成人话 Wiki（依赖 LLM，无 Key 时诚实阻断）；',
@@ -221,7 +222,7 @@ export function assertInterpret(result) {
   return {
     ok: true,
     summary: action === 'health'
-      ? (result.audit_ran === true ? `健康解读已生成（${result.score}/100）` : '零数据降级：健康不可评')
+      ? (result.audit_ran === true ? `风险解读已生成（${result.score}/100）` : '零数据降级：风险不可评')
       : `${action} 解读已生成`,
   }
 }
@@ -272,7 +273,7 @@ export function shapeInterpret(result) {
   if (action === 'health') {
     if (result.audit_ran === true) {
       const score = Number.isFinite(result.score) ? result.score : '?'
-      lines.push(`健康读数：${score}/100（${result.score_label ?? '未标注'}）。`)
+      lines.push(`风险读数：${score}/100（${result.score_label ?? '未标注'}；0=风险最高，100=未检出风险）。`)
       const tally = isObject(result.tally)
         ? `高危 ${result.tally.high ?? 0} / 中危 ${result.tally.medium ?? 0} / 低危 ${result.tally.low ?? 0}`
         : '分级统计缺失'
@@ -282,9 +283,10 @@ export function shapeInterpret(result) {
       }
       lines.push(`数据来源：${result.data_source ?? '未标注'}；知识图谱${result.kg_stats ? '已构建' : '未构建'}。`)
       if (result.data_stale === true) lines.push('注意：审计数据已过期，建议重新审计后再据此判断。')
-      lines.push('健康分只反映已检出问题，不代表代码无错。')
+      lines.push('风险读数只反映已检出问题，不代表代码无错。')
+      lines.push('它与 coderef_report 评估台的加权健康记分卡不是同一指标（后者按维度权重聚合，可能只覆盖部分维度）；汇报时请写清用的是哪一个。')
     } else {
-      lines.push('健康读数：不可评（尚未运行 coderef_audit，没有审计数据）。')
+      lines.push('风险读数：不可评（尚未运行 coderef_audit，没有审计数据）。')
       lines.push(
         `确定性背景：知识图谱${result.kg_stats ? '已构建' : '未构建'}；`
         + `Prompt 合规 ${result.prompt?.prompt_count ?? 0} 条。`,
