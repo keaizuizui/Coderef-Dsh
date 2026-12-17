@@ -33,6 +33,13 @@ function buildNarrative(d) {
   const roleNames = roles.map((r) => r.name).join('、');
   const part = roles.length ? `由 ${roles.length} 大块组成（${roleNames}）` : '结构尚未定义';
   const modTxt = `${s.module_total || 0} 个代码模块`;
+  // 未定标（没有目标架构）：对齐度不可比。此前会把 module_assigned 缺失渲染成
+  // 「对齐度 0%」，被读成代码质量问题（zod 仓实测误判）。
+  if (s.calibrated === false) {
+    const n = s.gap_total || 0;
+    return `${d.project} 目前有 ${modTxt}。尚未设置目标架构，对齐度不可比（不做 0% 判定）。`
+      + (n === 0 ? '当前没有检测到结构问题。' : `另有 ${n} 项结构问题待定标后归类。`);
+  }
   const alignPct = Math.round((s.alignment || 0) * 100);
   const alignTxt = alignPct >= 95 ? '整体架构已基本归位'
     : alignPct >= 60 ? '大部分模块已归位，仍有关键缺口'
@@ -138,16 +145,19 @@ export default function ReportView({ data, onExplore }) {
               </div>
             </React.Fragment>
           ))}
-          <div className="rp-role-card rp-role-free">
-            <div className="rp-role-name">未建模区</div>
-            <div className="rp-role-mods">
-              {(modules || []).filter((m) => !m.role).map((m) => (
-                <span key={m.name} className="rp-mod-chip rp-mod-free" title={m.name}>
-                  {m.short}
-                </span>
-              ))}
+          {/* 未定标时没有「归属」可言：不把全部模块列成「未建模区」 */}
+          {data.summary?.calibrated !== false && (
+            <div className="rp-role-card rp-role-free">
+              <div className="rp-role-name">未建模区</div>
+              <div className="rp-role-mods">
+                {(modules || []).filter((m) => !m.role).map((m) => (
+                  <span key={m.name} className="rp-mod-chip rp-mod-free" title={m.name}>
+                    {m.short}
+                  </span>
+                ))}
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </section>
 

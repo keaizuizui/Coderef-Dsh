@@ -162,14 +162,19 @@ def _build_flows(target_arch: dict) -> List[dict]:
 def _build_summary(gap_result: Optional[dict], gaps: List[dict],
                    module_names: List[str], modules: List[dict],
                    cycle_mods: set) -> dict:
-    """汇总口径：空图谱/无代码态走 no_code。"""
+    """汇总口径：空图谱/无代码态走 no_code；未定标时对齐度不可比（不是 0%）。"""
     s = (gap_result or {}).get("summary") or {}
     a = (gap_result or {}).get("alignment") or {}
     no_code = len(module_names) == 0
+    # 未设置目标架构（tech_roles 为空）时没有"归属"可比：此前渲染成
+    # 「N 个代码模块 + 对齐度 0%」，会被读成代码质量问题（zod 实测误判）。
+    calibrated = bool(a.get("calibrated"))
+    comparable = (not no_code) and calibrated
     return {
         "no_code": no_code,
-        "alignment": None if no_code else a.get("module_assigned", 0),
-        "role_coverage": None if no_code else a.get("role_coverage", 0),
+        "calibrated": calibrated,
+        "alignment": a.get("module_assigned") if comparable else None,
+        "role_coverage": a.get("role_coverage") if comparable else None,
         "module_total": len(modules),
         "gap_total": len(gaps),
         "cycle_total": len(cycle_mods),

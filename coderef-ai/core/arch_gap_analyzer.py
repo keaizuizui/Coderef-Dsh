@@ -944,7 +944,13 @@ def _summarize(gaps: List[dict], unassigned_total: int,
 def _build_alignment(roles: List[dict], role_has_impl: Dict[str, bool],
                      nodes: dict, assigned_ids: Set[str],
                      project_path: str) -> tuple:
-    """对齐度（Phase 0 简化）：角色覆盖度 + 模块归属度。"""
+    """对齐度（Phase 0 简化）：角色覆盖度 + 模块归属度。
+
+    未定标（tech_roles 为空）时**不产出 0%**：没有目标架构就没有"归属"可言，
+    0.0 会被读成"代码对齐度为零"的代码质量问题（外部实测 zod 仓由此误判）。
+    此时 module_assigned 置 None、calibrated=False，调用方按"不可比"呈现。
+    """
+    calibrated = bool(roles)
     total_roles = len(roles)
     impl_roles = sum(1 for v in role_has_impl.values() if v)
     # 口径与 unassigned/`arch_verify` 对齐：total_mods 与 assigned_ids 均排除 test 模块
@@ -956,22 +962,34 @@ def _build_alignment(roles: List[dict], role_has_impl: Dict[str, bool],
         1 for nid in assigned_ids
         if not _is_test_module(
             module_of(nodes[nid], project_path) or nodes[nid].get("name", "")))
-    module_assigned = round(assigned_production / total_mods, 2) if total_mods else 1.0
+    module_assigned = (round(assigned_production / total_mods, 2)
+                       if (calibrated and total_mods) else None)
     alignment = {
-        "role_coverage": round(impl_roles / total_roles, 2) if total_roles else 1.0,
+        "calibrated": calibrated,
+        "role_coverage": round(impl_roles / total_roles, 2) if total_roles else None,
         "module_assigned": module_assigned,
         "modules_production": total_mods,
         "note": "Phase 0 简化对齐度：role_coverage=已实现角色/总角色；"
                 "module_assigned=已归属模块/总模块（total_mods=排除测试模块后的模块数，"
-                "与图谱模块节点总数口径不同）",
+                "与图谱模块节点总数口径不同）；未设置目标架构时两者为 null（不可比，"
+                "不是 0%）",
     }
     return alignment, module_assigned
 
 
-def _coverage_guidance(roles: List[dict], module_assigned: float,
+def _coverage_guidance(roles: List[dict], module_assigned: Optional[float],
                        unassigned_total: int, flows: List[dict]) -> List[str]:
-    """覆盖引导（①）：target 覆盖面低或业务流不足时显式提示。"""
+    """覆盖引导（①）：target 覆盖面低或业务流不足时显式提示。
+
+    module_assigned 为 None 表示未定标（没有目标架构）：此时不给"覆盖率低"的
+    误导性提示，只提示先定标。
+    """
     guidance: List[str] = []
+    if not roles:
+        guidance.append(
+            "尚未设置目标架构（tech_roles 为空），对齐度不可比；"
+            "请先用 coderef_target_arch_set 定标后再评估覆盖与差距")
+        return guidance
     empty_target_roles = [
         role.get("name", role.get("id", ""))
         for role in roles
@@ -981,7 +999,7 @@ def _coverage_guidance(roles: List[dict], module_assigned: float,
         guidance.append(
             "以下角色未声明 target_modules：" + "、".join(empty_target_roles)
             + "。请在 define-target 阶段补全真实实现模块")
-    if module_assigned < 0.3:
+    if module_assigned is not None and module_assigned < 0.3:
         guidance.append(
             f"target_modules 覆盖不完整（module_assigned={module_assigned}，"
             f"{unassigned_total} 个游离模块），建议在 define-target 阶段基于真实调用"
@@ -1091,8 +1109,13 @@ def analyze_gap(project_path: str, target_arch: Dict[str, Any],
     gaps.extend(_detect_missing(roles, project_path, nodes, idx=mod_index))
 
     # 2) 游离模块（真游离 free 优先，未建模 unmodeled 次之；豁免 vendor/产物噪声）
-    unassigned_gaps, unassigned_total, unassigned_free, unassigned_unmodeled = _detect_unassigned(
-        nodes, adj, project_path, assigned_ids, max_unassigned)
+    #    未定标时不做该判定：没有 target_modules，「未归属/未建模」是缺失目标架构的
+    #    产物而不是代码问题（否则 zod 这类仓会被报成「311 个模块未建模」）。
+    if roles:
+        unassigned_gaps, unassigned_total, unassigned_free, unassigned_unmodeled = \
+            _detect_unassigned(nodes, adj, project_path, assigned_ids, max_unassigned)
+    else:
+        unassigned_gaps, unassigned_total, unassigned_free, unassigned_unmodeled = [], 0, 0, 0
     gaps.extend(unassigned_gaps)
 
     # 3) 依赖违例
