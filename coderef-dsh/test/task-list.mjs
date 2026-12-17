@@ -81,6 +81,18 @@ try {
     }
   })
 
+  await check('taskQueue 未注入时返回 enabled:false，不抛错、不冒充空队列', async () => {
+    const disabled = taskListToolSpec({ backend: kernelBackend, projectRoot: root, taskQueue: null })
+    const disabledTool = createKernelTool(disabled)
+    const outcome = await disabledTool.call({}, execFor('s1', ''))
+    assert.equal(outcome.isError, false)
+    assert.match(outcome.summary, /任务队列未启用/)
+    const text = outcome.content.map(block => block.text).join('\n')
+    assert.match(text, /\[任务队列\] 未启用/)
+    assert.match(text, /这是配置决定，不是错误/)
+    assert.doesNotMatch(text, /共 0 张任务卡/, '未启用不能被读成“队列为空”')
+  })
+
   console.log('\n# 2 选了已领的卡会被 conflict：list 显示领取者，再 claim 被拒')
   await check('已领卡显示领取者，第二人 claim 复用队列互斥被拒、不覆盖', async () => {
     const claim = await queue.claimFor('s1', 'WI-L0-a')

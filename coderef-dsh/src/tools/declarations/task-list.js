@@ -40,11 +40,14 @@ export function taskListToolSpec({ backend, projectRoot, taskQueue, timeoutMs = 
         return backend.call(name, args, options)
       }
       if (taskQueue === null || typeof taskQueue?.list !== 'function') {
-        // 队列未启用时失败关闭：不给模型「队列是空的」这种假象。
+        // 未启用不是错误：给模型一个明确的 enabled:false，而不是让它读成
+        // “工具坏了”或“队列是空的”。本工具仍然可回答“为什么没有卡”。
         return {
           tool: name,
           project_path: root(),
-          error: 'coderef-dsh 任务队列未启用（taskQueue 未注入），无法查看任务卡',
+          enabled: false,
+          reason: 'coderef-dsh 任务队列未启用（taskQueue 未注入）',
+          cards: [],
         }
       }
       // list() 已按 L0 → L1 → L2 排好序并附上 claimedBy；这里不重排、不改名。
@@ -58,6 +61,7 @@ export function taskListToolSpec({ backend, projectRoot, taskQueue, timeoutMs = 
       '列出当前可领取的任务卡：按优先级 L0 → L1 → L2 排列，并标明每张卡是否已被领取、领取者是谁。',
       '子 agent 想自己选活时调用它；看队列不等于已领取，要执行仍需先领取对应 work_item_id。',
       '这是只读查询，不领取、不执行、不改任何文件。',
+      '未启用时返回 enabled:false 与原因，不当作错误；这不是“队列为空”。',
     ].join(''),
     parameters: {
       type: 'object',
@@ -81,6 +85,9 @@ export function taskListToolSpec({ backend, projectRoot, taskQueue, timeoutMs = 
       if (typeof result.error === 'string' && result.error.length > 0) {
         return { ok: false, reason: result.error }
       }
+      if (result.enabled === false) {
+        return { ok: true, summary: '任务队列未启用（enabled:false）' }
+      }
       if (result.tool !== TASK_LIST_TOOL) {
         return { ok: false, reason: '返回体 tool 字段与调用工具不一致' }
       }
@@ -102,6 +109,16 @@ export function taskListToolSpec({ backend, projectRoot, taskQueue, timeoutMs = 
     },
     // Gate 4：只渲染白名单字段的人话，不倒大 JSON，不输出 status 之类新字段。
     render: result => {
+      if (result?.enabled === false) {
+        return [{
+          type: 'text',
+          text: [
+            '[任务队列] 未启用：本次没有任务卡可看。',
+            `原因：${typeof result.reason === 'string' && result.reason.length > 0 ? result.reason : 'taskQueue 未注入'}。`,
+            '这是配置决定，不是错误；要使用任务队列，请在插件配置里启用 taskQueue。',
+          ].join('\n'),
+        }]
+      }
       // render 是可被单独调用的：缺 cards 的输入不该让渲染层抛异常。
       const cards = result?.cards
       if (!Array.isArray(cards)) {
