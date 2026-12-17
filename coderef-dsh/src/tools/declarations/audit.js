@@ -16,7 +16,15 @@
  * has exactly one place to look; `src/tools/audit.js` only re-exports it for
  * callers that still import the old path.
  */
+import { readFileSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
+
+import {
+  KNOWN_FALSE_POSITIVES,
+  annotateKnownFalsePositives,
+  renderKnownFalsePositiveBlock,
+  scanKnownFalsePositives,
+} from '../../report/known-false-positives.js'
 import { createKernelTool } from '../factory.js'
 import { kernelErrorReason } from '../registry.js'
 
@@ -136,7 +144,27 @@ export function shape(response) {
 
   if (typeof response.report === 'string' && response.report.length > 0) {
     const head = response.status === 'completed' ? '' : `[${response.status ?? '?'}] `
-    return `${head}${response.report}`
+    const spilled = typeof response.report_path === 'string' && response.report_path.length > 0
+      ? response.report_path
+      : (typeof response.file_path === 'string' && response.file_path.length > 0 ? response.file_path : '')
+    // 原始条目一条不删；命中的已知误报规则就地标注。
+    // 有落盘报告时先不附小节，等读完完整报告再合并成一份，避免重复两段清单。
+    const annotation = annotateKnownFalsePositives(response.report, { summary: spilled.length === 0 })
+    let text = `${head}${annotation.text}`
+    if (spilled.length > 0) {
+      let full = ''
+      try {
+        full = readFileSync(spilled, 'utf8')
+      } catch {
+        full = ''
+      }
+      const marks = full.length > 0 ? scanKnownFalsePositives(full) : annotation.marks
+      if (marks.length > 0) {
+        text += `\n\n完整报告已落盘：${spilled}（请用 read 工具查看；命中项按 known_false_positive 处理）`
+        text += `\n\n${renderKnownFalsePositiveBlock(marks)}`
+      }
+    }
+    return text
   }
 
   if (typeof response.file_path === 'string' && response.file_path.length > 0) {
@@ -144,6 +172,7 @@ export function shape(response) {
       `结果较大（${response.chars ?? '?'} 字符），内核已落盘：`,
       response.file_path,
       '请用 read 工具读取该文件；不要凭记忆复述审计结论。',
+      `已知误报规则（读到对应条目时按 known_false_positive 处理）：${Object.keys(KNOWN_FALSE_POSITIVES).join('、')}`,
     ].join('\n')
   }
 

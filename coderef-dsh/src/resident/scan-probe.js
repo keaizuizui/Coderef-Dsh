@@ -11,7 +11,7 @@
  *   - 走 gates.js 的空值闸门：`status` 不对、计数对不上、文件数为 0 都不放行。
  *   - 失败不抛给调用方；失败时 summary() 返回空串，宁可这一轮不注入。
  */
-import { KNOWN_FALSE_POSITIVES } from '../report/tech-plain.js'
+import { isKnownFalsePositiveRule, ruleIdOfTitle } from '../report/known-false-positives.js'
 import { assertResidentAllowed } from './allowlist.js'
 import { createEmptyGate } from './gates.js'
 
@@ -282,14 +282,12 @@ function ruleOf(finding) {
 function ruleIdOf(finding) {
   const explicit = String(finding?.rule ?? finding?.code ?? '').trim().toUpperCase()
   if (/^[A-Z][A-Z0-9-]*$/.test(explicit)) return explicit
-  const match = titleOf(finding).match(/^\s*\[([A-Za-z0-9][A-Za-z0-9-]*)\]/)
-  return match ? match[1].toUpperCase() : ''
+  return ruleIdOfTitle(titleOf(finding))
 }
 
-/** 该条是否已登记为误报——与 tech-plain 的人话报告共用同一张表。 */
+/** 该条是否已登记为误报——与报告/模型侧共用同一份规则清单。 */
 function isKnownFalsePositive(finding) {
-  const id = ruleIdOf(finding)
-  return id !== '' && Object.prototype.hasOwnProperty.call(KNOWN_FALSE_POSITIVES, id)
+  return isKnownFalsePositiveRule(ruleIdOf(finding))
 }
 
 /** @param {any} finding */

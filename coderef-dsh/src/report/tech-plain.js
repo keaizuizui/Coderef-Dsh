@@ -15,22 +15,18 @@
  * - 输出不残留 [RULE-ID] 这类原始规则编号；
  * - 空输入不崩溃，给明确文案。
  *
- * 不 import 任何东西，不写文件，无副作用。
+ * 只 import 共享的误报清单与纯函数，不读写文件，无副作用。
  */
 
-/** 已知误报：规则 ID → 人话解释（本项目的实测结论，不随输入改变）。 */
-export const KNOWN_FALSE_POSITIVES = Object.freeze({
-  'AGENT-SEC-36':
-    '代码里用的是不带 shell 的调用方式（execFileSync 参数数组），外部输入拼不进命令，这类攻击进不来，**误报**。',
-  'IRON-SEC-01':
-    '命中的 `turnKey` 是会话标识，不是密钥，没有被盗用的价值，**误报**。',
-})
+/** 已知误报规则清单来自共享真源，避免报告/巡检/模型侧各维护一份。 */
+import {
+  FP_LABELS,
+  KNOWN_FALSE_POSITIVES,
+  isKnownFalsePositiveRule,
+  ruleIdOfTitle,
+} from './known-false-positives.js'
 
-// 误报的短标签（用于分组展示，不带括号里的技术限定词）。
-const FP_LABELS = Object.freeze({
-  'AGENT-SEC-36': '命令注入',
-  'IRON-SEC-01': '硬编码凭据',
-})
+export { KNOWN_FALSE_POSITIVES } from './known-false-positives.js'
 
 // 单条规则的人话剧本。键是去掉方括号后的规则 ID。
 const RULE_PLAYBOOK = Object.freeze({
@@ -167,12 +163,6 @@ function asText(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : ''
 }
 
-/** 从标题里取出规则 ID，例如 "[AGENT-SEC-36] 命令注入（Node）" → "AGENT-SEC-36" */
-function ruleIdOf(title) {
-  const match = asText(title).match(/^\s*\[([A-Za-z0-9][A-Za-z0-9-]*)\]/)
-  return match ? match[1].toUpperCase() : ''
-}
-
 /** 去掉标题里的 [RULE-ID] 前缀与 - warn / - fail 尾巴，得到可读短标签。 */
 function labelOf(title) {
   let text = asText(title)
@@ -189,8 +179,8 @@ function isKnownSuggestion(finding) {
 
 /** 该条是否应被扔进「不用你管」。 */
 function isIgnorable(finding) {
-  const ruleId = ruleIdOf(finding.title)
-  if (ruleId && Object.prototype.hasOwnProperty.call(KNOWN_FALSE_POSITIVES, ruleId)) return true
+  const ruleId = ruleIdOfTitle(finding.title)
+  if (isKnownFalsePositiveRule(ruleId)) return true
   if (isKnownSuggestion(finding)) return true
   if (SEVERITY_IGNORE.has(asText(finding.severity))) return true
   if (KIND_IGNORE.has(asText(finding.kind))) return true
@@ -257,8 +247,8 @@ export function classifyFindings(findings) {
 function tallyOf(mustDecide, discuss, ignore) {
   let falsePositive = 0
   for (const finding of ignore) {
-    const ruleId = ruleIdOf(finding.title)
-    if (ruleId && Object.prototype.hasOwnProperty.call(KNOWN_FALSE_POSITIVES, ruleId)) {
+    const ruleId = ruleIdOfTitle(finding.title)
+    if (isKnownFalsePositiveRule(ruleId)) {
       falsePositive += 1
     }
   }
@@ -332,7 +322,7 @@ function ignoreBreakdown(tally) {
 
 /** 选出一条 finding 的人话剧本。 */
 function playbookOf(finding) {
-  const ruleId = ruleIdOf(finding.title)
+  const ruleId = ruleIdOfTitle(finding.title)
   if (ruleId && Object.prototype.hasOwnProperty.call(RULE_PLAYBOOK, ruleId)) {
     return RULE_PLAYBOOK[ruleId]
   }
@@ -392,8 +382,8 @@ function renderIgnoreSection(ignore) {
   const fpGroups = new Map()
   const suggestionLabels = []
   for (const finding of ignore) {
-    const ruleId = ruleIdOf(finding.title)
-    if (ruleId && Object.prototype.hasOwnProperty.call(KNOWN_FALSE_POSITIVES, ruleId)) {
+    const ruleId = ruleIdOfTitle(finding.title)
+    if (isKnownFalsePositiveRule(ruleId)) {
       const label = FP_LABELS[ruleId] || labelOf(finding.title) || ruleId
       if (!fpGroups.has(label)) {
         fpGroups.set(label, { count: 0, reason: KNOWN_FALSE_POSITIVES[ruleId] })
@@ -529,7 +519,7 @@ export function renderTechReport(findings, meta = {}, askHuman = true) {
 export function plainTitle(finding) {
   const raw = asText(/** @type {any} */ (finding)?.title ?? /** @type {any} */ (finding)?.detail)
   if (raw.length === 0) return ''
-  const ruleId = ruleIdOf(raw)
+  const ruleId = ruleIdOfTitle(raw)
   if (ruleId !== '' && Object.prototype.hasOwnProperty.call(RULE_PLAYBOOK, ruleId)) {
     const title = asText(RULE_PLAYBOOK[ruleId]?.title)
     if (title.length > 0) return title
