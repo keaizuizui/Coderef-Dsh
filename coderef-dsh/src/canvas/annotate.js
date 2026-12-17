@@ -20,8 +20,76 @@ import { fingerprintOf, stableJson } from './write.js'
 /** 草案目录（相对项目根）。 */
 export const PROPOSAL_SEGMENTS = ['.coderef', 'canvas', '.proposals']
 
+/** 确认门 stage 前缀：草案指纹并入门内键，旧确认不能用于新草案。 */
+export const CANVAS_ANNOTATE_STAGE_PREFIX = 'canvas-annotate'
+
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const nonEmpty = value => typeof value === 'string' && value.trim().length > 0
+
+/**
+ * 草案内容指纹（与 writeProposal 落盘名同源）。
+ * @param {any} proposal
+ * @returns {string}
+ */
+export function proposalFingerprint(proposal) {
+  return fingerprintOf(stableJson(proposal))
+}
+
+/**
+ * 草案 → 确认门 stage：`canvas-annotate:<内容指纹>`。
+ *
+ * 确认门只按 stage 记账；若 stage 保持常量，人确认过的旧草案会替新草案开门。
+ * 把指纹并进 stage 后，草案内容一变 stage 就变，旧确认自然不再命中。
+ *
+ * @param {any} proposal
+ * @returns {string}
+ */
+export function confirmationStageFor(proposal) {
+  return `${CANVAS_ANNOTATE_STAGE_PREFIX}:${proposalFingerprint(proposal)}`
+}
+
+/**
+ * 解析草案（对象或 `.proposals/` 下的文件），并给出内容指纹与确认 stage。
+ *
+ * 路径与来源校验由 applyProposal 与本函数共用，避免两处判断漂移。
+ *
+ * @param {object} options
+ * @param {string} options.projectRoot
+ * @param {any} [options.proposal]
+ * @param {string} [options.proposalPath]
+ * @param {(path: string) => boolean} [options.exists]
+ * @param {(path: string) => string} [options.readFile]
+ * @returns {{ ok: true, draft: any, fingerprint: string, stage: string } | { ok: false, reason: string }}
+ */
+export function loadProposal({
+  projectRoot, proposal, proposalPath,
+  exists = existsSync, readFile = path => readFileSync(path, 'utf8'),
+} = {}) {
+  const root = typeof projectRoot === 'string' && projectRoot.length > 0 ? resolve(projectRoot) : ''
+  if (root.length === 0) return { ok: false, reason: '项目根缺失，无法读取草案' }
+  let draft = proposal
+  if (draft === undefined && nonEmpty(proposalPath)) {
+    const dir = join(root, ...PROPOSAL_SEGMENTS)
+    const path = resolve(proposalPath)
+    if (!path.startsWith(dir + (dir.endsWith('/') ? '' : '/')) && !path.startsWith(dir + '\\')) {
+      return { ok: false, reason: `草案路径不在 .proposals/ 内：${path}` }
+    }
+    if (!exists(path)) return { ok: false, reason: `草案文件不存在：${path}` }
+    try { draft = JSON.parse(readFile(path)) } catch (error) {
+      return { ok: false, reason: `草案文件不是合法 JSON：${String(error?.message ?? error)}` }
+    }
+  }
+  if (!isObject(draft)) return { ok: false, reason: '缺少草案（proposal / proposalPath）' }
+  if (draft.savedBy !== 'ai' || draft.status !== 'proposal') {
+    return { ok: false, reason: '草案必须带 savedBy=ai 且 status=proposal（防止把未确认的产物当生效配置）' }
+  }
+  return {
+    ok: true,
+    draft,
+    fingerprint: proposalFingerprint(draft),
+    stage: confirmationStageFor(draft),
+  }
+}
 
 /**
  * 从画布模型里提草案：只提 `tech_roles`（板 + 目标模块），业务流留空。
@@ -128,21 +196,15 @@ export function applyProposal({
   }
 
   // ② 草案来源：对象或文件，二者都必须明确是 AI 草案。
-  let draft = proposal
-  if (draft === undefined && nonEmpty(proposalPath)) {
-    const dir = join(root, ...PROPOSAL_SEGMENTS)
-    const path = resolve(proposalPath)
-    if (!path.startsWith(dir + (dir.endsWith('/') ? '' : '/')) && !path.startsWith(dir + '\\')) {
-      return { ok: false, reason: `草案路径不在 .proposals/ 内：${path}` }
+  //    同时算内容指纹与绑定了指纹的确认 stage：旧草案的确认不能替新草案开门。
+  const loaded = loadProposal({ projectRoot: root, proposal, proposalPath, exists, readFile })
+  if (!loaded.ok) return { ok: false, reason: loaded.reason }
+  const draft = loaded.draft
+  if (nonEmpty(confirmation.stage) && confirmation.stage !== loaded.stage) {
+    return {
+      ok: false,
+      reason: `确认门记录 stage（${confirmation.stage}）与这份草案的指纹 stage（${loaded.stage}）不一致：旧确认不能用于新草案`,
     }
-    if (!exists(path)) return { ok: false, reason: `草案文件不存在：${path}` }
-    try { draft = JSON.parse(readFile(path)) } catch (error) {
-      return { ok: false, reason: `草案文件不是合法 JSON：${String(error?.message ?? error)}` }
-    }
-  }
-  if (!isObject(draft)) return { ok: false, reason: '缺少草案（proposal / proposalPath）' }
-  if (draft.savedBy !== 'ai' || draft.status !== 'proposal') {
-    return { ok: false, reason: '草案必须带 savedBy=ai 且 status=proposal（防止把未确认的产物当生效配置）' }
   }
 
   // ③ 现有目标架构：读不到就新建；读得到但坏了就拒绝（不覆盖人写的内容）。

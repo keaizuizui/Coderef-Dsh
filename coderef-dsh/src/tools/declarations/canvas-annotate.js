@@ -11,14 +11,15 @@
  *   2. apply **只收 `confirmation_id`**：确认人（answeredBy）与「已批准」都从确认门
  *      记录读，不从模型参数读。以前三个字段全由调用方给，
  *      `answeredBy === confirmedBy && approved === true` 于是能被同一次调用自满足，
- *      等于 AI 自签 `savedBy:'human'`；
+ *      等于 AI 自签 `savedBy:'human'`；现在 confirmation_id 还是绑定了草案内容
+ *      指纹的 stage（`canvas-annotate:<指纹>`），旧草案的确认不能替新草案开门；
  *   3. 只写 `tech_roles` / `business_flows`，其它顶层键原样保留；合并结果必须过
  *      target_arch_schema 同名字段校验，不合法就不落盘。
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
-import { applyProposal, buildProposal, writeProposal } from '../../canvas/annotate.js'
+import { applyProposal, buildProposal, confirmationStageFor, loadProposal, writeProposal } from '../../canvas/annotate.js'
 import { sessionKey } from '../../guards/deny.js'
 import { withReportOutput, toReport } from './host-tool-output.js'
 
@@ -45,6 +46,7 @@ export function createCanvasAnnotateTool({ projectRoot, confirmation = null }) {
       '等人确认后再 apply 写进 .coderef/target_arch.json。',
       '草案落在 .coderef/canvas/.proposals/，AI 不得自确认：apply 只收 confirmation_id，',
       '确认人（answeredBy）与批准状态都从确认门记录读，模型填的 confirmed_by / approved 一概不采信。',
+      'confirmation_id 是绑定了草案内容指纹的 stage（canvas-annotate:<指纹>）：草案一变，旧确认自动失效。',
       '只写 tech_roles / business_flows；业务动作名、判断条件、结论仍要人来写，工具不代笔。',
     ].join(''),
     parameters: {
@@ -65,7 +67,7 @@ export function createCanvasAnnotateTool({ projectRoot, confirmation = null }) {
         },
         confirmation_id: {
           type: 'string',
-          description: 'apply 时的确认门记录 id（由确认门产生，可追溯）。确认人与批准状态从这条记录读，不能由模型代填。',
+          description: 'apply 时的确认门 stage（由 propose 给出：canvas-annotate:<草案指纹>）。确认人与批准状态从这条记录读，不能由模型代填；旧草案的 stage 不能用于新草案。',
         },
       },
       required: ['action'],
@@ -101,6 +103,7 @@ export function createCanvasAnnotateTool({ projectRoot, confirmation = null }) {
         }
         const written = writeProposal({ projectRoot: root, proposal })
         if (!written.ok) return toReport({ ok: false, reason: written.reason })
+        const stage = confirmationStageFor(proposal)
         return toReport({
           ok: true,
           summary: [
@@ -108,7 +111,9 @@ export function createCanvasAnnotateTool({ projectRoot, confirmation = null }) {
             `角色 ${proposal.tech_roles.length} 个 · 覆盖模块 ${proposal.tech_roles.reduce((n, role) => n + role.target_modules.length, 0)} 个`,
             `没有标注的模块 ${proposal.basis.unannotated ?? 0} 个，仍在「未标注」板里计数。`,
             '业务流（business_flows）留空：业务动作名、判断条件、结论需要人写，工具不代笔。',
-            `下一步：把「${written.path}」给人看，确认后用 action=apply + confirmation_id 写回。`,
+            `确认 stage：${stage}`,
+            `下一步：把「${written.path}」给人看，确认后用 action=apply + confirmation_id=${stage} 写回。`,
+            `这个 stage 绑定了草案指纹 ${written.fingerprint}：草案内容一变，旧确认自动失效。`,
           ].join('\n'),
         })
       }
@@ -123,9 +128,9 @@ export function createCanvasAnnotateTool({ projectRoot, confirmation = null }) {
             ok: false,
             reason: [
               '缺少 confirmation_id：写回必须指向一条真实发生过的确认门记录。',
-              '  apply 只收 confirmation_id；确认人（answeredBy）与「已批准」都从这条记录读，',
-              '  模型自填 confirmed_by / confirmation_approved 不算数。',
-              '  出路：先让人对这份草案答复一次确认门，再把那条记录的 id 传进来。',
+              '  apply 只收 confirmation_id（propose 给出的 canvas-annotate:<草案指纹>）；',
+              '  确认人（answeredBy）与「已批准」都从这条记录读，模型自填 confirmed_by / confirmation_approved 不算数。',
+              '  出路：先让人对这份草案答复一次确认门，再把那条记录的 stage 传进来。',
             ].join('\n'),
           })
         }
@@ -136,9 +141,29 @@ export function createCanvasAnnotateTool({ projectRoot, confirmation = null }) {
           })
         }
 
+        // 确认 stage 必须绑在这份草案的内容指纹上。只按常量 stage 记账时，
+        // 旧草案的确认会替新草案开门；这里先读出草案算 stage，再要求传入的
+        // confirmation_id 与它一字不差。
+        const loaded = loadProposal({
+          projectRoot: root,
+          proposalPath: nonEmpty(args.proposal_path) ? args.proposal_path : undefined,
+        })
+        if (!loaded.ok) return toReport({ ok: false, reason: loaded.reason })
+        const expectedStage = loaded.stage
+        if (confirmationId !== expectedStage) {
+          return toReport({
+            ok: false,
+            reason: [
+              `confirmation_id「${confirmationId}」与这份草案的确认 stage「${expectedStage}」不一致。`,
+              '  依据：stage 绑定了草案内容指纹；草案一变，旧确认不能用于新草案。',
+              `  出路：重新请人对「${args.proposal_path}」这份草案过门，并用 propose 给出的 stage。`,
+            ].join('\n'),
+          })
+        }
+
         // requireConfirmed 返回拒绝理由或 undefined；它只认「已确认」，
         // 跳过/调整/超时/从未问过都不算。
-        const refusal = confirmation.requireConfirmed(exec, confirmationId)
+        const refusal = confirmation.requireConfirmed(exec, expectedStage)
         if (typeof refusal === 'string' && refusal.length > 0) {
           return toReport({ ok: false, reason: refusal })
         }
@@ -167,10 +192,10 @@ export function createCanvasAnnotateTool({ projectRoot, confirmation = null }) {
 
         const result = applyProposal({
           projectRoot: root,
-          proposalPath: nonEmpty(args.proposal_path) ? args.proposal_path : undefined,
+          proposal: loaded.draft,
           confirmedBy: humans[0],
           // approved 是「确认门记录已确认」的结论，不是模型给的布尔值。
-          confirmation: { id: confirmationId, answeredBy: humans[0], approved: true },
+          confirmation: { id: confirmationId, stage: expectedStage, answeredBy: humans[0], approved: true },
         })
         if (!result.ok) return toReport({ ok: false, reason: result.reason })
         return toReport({

@@ -165,6 +165,10 @@ async function gateWith(selected, session = 's-canvas', stage = 'canvas-annotate
   return { gate, record }
 }
 
+/** 从 propose 报告里取草案路径 / 确认 stage（stage 绑定草案指纹）。 */
+const proposalPathOf = report => report.match(/(\/[^\s]+target-arch-[0-9a-f]+\.json)/)?.[1]
+const stageOf = report => report.match(/确认 stage：(\S+)/)?.[1]
+
 await check('9. 自填 confirmed_by / approved 必须被拒：apply 只认确认门记录', async () => {
   const toolRoot = mkdtempSync(join(tmpdir(), 'coderef-canvas-annotate-apply-'))
   process.on('exit', () => rmSync(toolRoot, { recursive: true, force: true }))
@@ -173,11 +177,16 @@ await check('9. 自填 confirmed_by / approved 必须被拒：apply 只认确认
   writeFileSync(archPath, JSON.stringify(fixtureTargetArch(), null, 2))
   writeFileSync(join(toolRoot, '.coderef', 'canvas', 'boards.json'), JSON.stringify(model, null, 2))
 
-  const human = await gateWith(['确认继续'])
-  const tool = createCanvasAnnotateTool({ projectRoot: () => toolRoot, confirmation: human.gate })
-  const proposed = await tool.execute({ action: 'propose' })
-  const proposalPath = proposed.report.match(/(\/[^\s]+target-arch-[0-9a-f]+\.json)/)?.[1]
+  const proposer = createCanvasAnnotateTool({ projectRoot: () => toolRoot })
+  const proposed = await proposer.execute({ action: 'propose' })
+  const proposalPath = proposalPathOf(proposed.report)
   assert.ok(proposalPath)
+  const stage = stageOf(proposed.report)
+  assert.match(stage, /^canvas-annotate:[0-9a-f]{16}$/)
+
+  // 真人确认必须发生在「这份草案的指纹 stage」上。
+  const human = await gateWith(['确认继续'], 's-canvas', stage)
+  const tool = createCanvasAnnotateTool({ projectRoot: () => toolRoot, confirmation: human.gate })
 
   // ① 只填 confirmed_by + confirmation_approved（没有确认门记录 id）→ 拒
   const noId = await tool.execute({
@@ -189,32 +198,33 @@ await check('9. 自填 confirmed_by / approved 必须被拒：apply 只认确认
   assert.match(noId.report, /confirmation_id/)
   assert.equal(JSON.parse(readFileSync(archPath, 'utf8')).annotation, undefined, '被拒时不得写 annotation')
 
-  // ② 拼一个自造 id（确认门里没有这条）→ 拒
+  // ② 拼一个自造 id（或旧格式常量 stage）→ 与草案指纹 stage 不一致，拒
   const forgedId = await tool.execute({
     action: 'apply',
     proposal_path: proposalPath,
-    confirmation_id: 'self-forged',
+    confirmation_id: 'canvas-annotate',
     confirmed_by: '张三',
     confirmation_approved: true,
   }, { agent: { session: { id: 's-canvas' } } })
-  assert.match(forgedId.report, /未获确认/)
+  assert.match(forgedId.report, /不一致/)
+  assert.match(forgedId.report, /旧确认不能用于新草案/)
   assert.equal(JSON.parse(readFileSync(archPath, 'utf8')).annotation, undefined)
 
   // ③ 记录存在但不属于本会话 → 拒
   const otherSession = await tool.execute({
     action: 'apply',
     proposal_path: proposalPath,
-    confirmation_id: 'canvas-annotate',
+    confirmation_id: stage,
   }, { agent: { session: { id: 's-other' } } })
   assert.match(otherSession.report, /未获确认/)
 
   // ④ 跳过 ≠ 确认 → 拒
-  const skipped = await gateWith(['跳过'], 's-skip')
+  const skipped = await gateWith(['跳过'], 's-skip', stage)
   const skipTool = createCanvasAnnotateTool({ projectRoot: () => toolRoot, confirmation: skipped.gate })
   const afterSkip = await skipTool.execute({
     action: 'apply',
     proposal_path: proposalPath,
-    confirmation_id: 'canvas-annotate',
+    confirmation_id: stage,
   }, { agent: { session: { id: 's-skip' } } })
   assert.match(afterSkip.report, /跳过了这道门/)
   assert.equal(JSON.parse(readFileSync(archPath, 'utf8')).annotation, undefined)
@@ -223,7 +233,7 @@ await check('9. 自填 confirmed_by / approved 必须被拒：apply 只认确认
   const applied = await tool.execute({
     action: 'apply',
     proposal_path: proposalPath,
-    confirmation_id: 'canvas-annotate',
+    confirmation_id: stage,
     // 故意填另一名字：必须被忽略，不能盖过确认门记录里的 answeredBy。
     confirmed_by: '冒名者',
   }, { agent: { session: { id: 's-canvas' } } })
@@ -231,10 +241,79 @@ await check('9. 自填 confirmed_by / approved 必须被拒：apply 只认确认
   assert.match(applied.report, /确认人：张三/)
   const written = JSON.parse(readFileSync(archPath, 'utf8'))
   assert.equal(written.annotation.confirmedBy, '张三', '确认人只来自确认门记录')
-  assert.equal(written.annotation.confirmationId, 'canvas-annotate')
+  assert.equal(written.annotation.confirmationId, stage)
 })
 
-await check('10. 角色闸：AI 调 action=apply 被拒，人放行；propose 不拦', () => {
+await check('10. 旧确认绑在旧草案上：拿它写新草案必须被拒', async () => {
+  const toolRoot = mkdtempSync(join(tmpdir(), 'coderef-canvas-annotate-stale-'))
+  process.on('exit', () => rmSync(toolRoot, { recursive: true, force: true }))
+  mkdirSync(join(toolRoot, '.coderef', 'canvas'), { recursive: true })
+  const archPath = join(toolRoot, '.coderef', 'target_arch.json')
+  writeFileSync(archPath, JSON.stringify(fixtureTargetArch(), null, 2))
+  const boardsPath = join(toolRoot, '.coderef', 'canvas', 'boards.json')
+  writeFileSync(boardsPath, JSON.stringify(model, null, 2))
+
+  const proposer = createCanvasAnnotateTool({ projectRoot: () => toolRoot })
+  const first = await proposer.execute({ action: 'propose' })
+  const firstPath = proposalPathOf(first.report)
+  const firstStage = stageOf(first.report)
+  assert.ok(firstPath && firstStage)
+
+  // 人确认的是「第一份草案」。确认人记录所在的 gate 只认这个 stage。
+  const human = await gateWith(['确认继续'], 's-stale', firstStage)
+  const tool = createCanvasAnnotateTool({ projectRoot: () => toolRoot, confirmation: human.gate })
+
+  // 改了画布数据 → 草案内容变 → 指纹 stage 跟着变。
+  const changed = JSON.parse(JSON.stringify(model))
+  const anchor = changed.cards.find(card => card.board !== 'board:unlabeled' && card.board !== 'board:unassigned' && card.module)
+  assert.ok(anchor, '夹具里应有带模块的已标注卡')
+  changed.cards.push({ ...anchor, id: 'card:changed', module: 'core/changed_module' })
+  writeFileSync(boardsPath, JSON.stringify(changed, null, 2))
+
+  const second = await proposer.execute({ action: 'propose' })
+  const secondPath = proposalPathOf(second.report)
+  const secondStage = stageOf(second.report)
+  assert.ok(secondPath && secondStage)
+  assert.notEqual(secondPath, firstPath, '草案内容变了，落盘名（指纹）应不同')
+  assert.notEqual(secondStage, firstStage, '草案指纹变了，确认 stage 也必须不同')
+
+  // 拿旧确认写新草案 → 拒，且不得落 any annotation。
+  const stale = await tool.execute({
+    action: 'apply',
+    proposal_path: secondPath,
+    confirmation_id: firstStage,
+  }, { agent: { session: { id: 's-stale' } } })
+  assert.match(stale.report, /不一致/)
+  assert.match(stale.report, /旧确认不能用于新草案/)
+  assert.equal(JSON.parse(readFileSync(archPath, 'utf8')).annotation, undefined, '旧确认不得写新草案')
+
+  // 新 stage 没被问过，也不放行。
+  const unasked = await tool.execute({
+    action: 'apply',
+    proposal_path: secondPath,
+    confirmation_id: secondStage,
+  }, { agent: { session: { id: 's-stale' } } })
+  assert.match(unasked.report, /未获确认/)
+  assert.equal(JSON.parse(readFileSync(archPath, 'utf8')).annotation, undefined)
+
+  // 对新草案重新过门后，才能写回。
+  await human.gate.request({
+    sessionId: 's-stale',
+    stage: secondStage,
+    title: '画布标注写回（新草案）',
+    summary: '草案已更新，等待确认',
+    timeoutMs: 1000,
+  })
+  const fresh = await tool.execute({
+    action: 'apply',
+    proposal_path: secondPath,
+    confirmation_id: secondStage,
+  }, { agent: { session: { id: 's-stale' } } })
+  assert.match(fresh.report, /目标架构已写回/)
+  assert.equal(JSON.parse(readFileSync(archPath, 'utf8')).annotation.confirmationId, secondStage)
+})
+
+await check('11. 角色闸：AI 调 action=apply 被拒，人放行；propose 不拦', () => {
   const asAgent = () => 'agent'
   const asHuman = () => 'human'
   const withRoles = () => true
