@@ -393,14 +393,14 @@ def _kg_class_node(rel: str, module_key: str, cls, cid: str = "") -> KGNode:
 
 
 def _kg_method_node(rel: str, module_key: str, cls, m,
-                    owner: str = "") -> KGNode:
+                    owner: str = "", mid: str = "") -> KGNode:
     """构造方法节点（method:<相对路径>:<类名>.<方法名>）
 
     owner 是类节点 id 里冒号后的类 token（同名声明可能带 #kind@行号 后缀）；
-    不传时用类名，保持未去歧义时的既有 id。
+    不传时用类名，保持未去歧义时的既有 id。mid 由调用方按重载去歧义后传入
+    （见 _ast_method_ids）；不传时沿用默认 id。
     """
-    token = owner or cls.name
-    mid = f"method:{module_key}:{token}.{m.name}"
+    mid = mid or f"method:{module_key}:{owner or cls.name}.{m.name}"
     return KGNode(
         id=mid, type="method", name=f"{cls.name}.{m.name}",
         file_path=rel,
@@ -446,6 +446,34 @@ def _class_owner_token(module_key: str, class_id: str) -> str:
     """类节点 id → 方法 id 里的类 token（去掉 `class:<模块>:` 前缀）。"""
     prefix = f"class:{module_key}:"
     return class_id[len(prefix):] if class_id.startswith(prefix) else class_id
+
+
+def _ast_method_ids(module_key: str, owner: str, methods) -> Dict[int, str]:
+    """为一批方法分配唯一节点 id（按对象身份返回映射）。
+
+    默认 id 仍是 `method:<模块key>:<类token>.<方法名>`；同一类里出现同名方法时
+    （getter/setter 成对声明、TS 重载、Python `@overload`），追加 `#@<起始行>`
+    区分每一份声明，避免 INSERT OR REPLACE 把多份声明合并成一个节点
+    （zod 实测 288 份 method 声明只落 286 个节点）。行号仍相同再补 `~序号`，
+    保证 id 一定唯一且顺序确定。唯一名不加后缀，保持既有 id 口径。
+    """
+    valid = [m for m in (methods or ())
+             if getattr(m, "name", "") and m.name != "<anonymous>"]
+    name_counts = Counter(m.name for m in valid)
+    ids: Dict[int, str] = {}
+    used: set = set()
+    for m in valid:
+        base = f"method:{module_key}:{owner}.{m.name}"
+        if name_counts[m.name] > 1:
+            line = int(getattr(m, "start_line", 0) or 0)
+            base = f"{base}#@{line}"
+        mid, seq = base, 2
+        while mid in used:
+            mid = f"{base}~{seq}"
+            seq += 1
+        used.add(mid)
+        ids[id(m)] = mid
+    return ids
 
 
 def _resolve_import_target(imp: str, mod_ids: set) -> str:
@@ -966,9 +994,11 @@ class CodeKnowledgeGraph:
                 n += 1
                 self._upsert_edge(KGEdge(source=module_id, target=cid, type="CONTAINS"))
 
+                method_ids = _ast_method_ids(module_key, cls.name,
+                                             getattr(cls, "methods", []))
                 for m in getattr(cls, "methods", []):
-                    mid = f"method:{module_key}:{cls.name}.{m.name}"
-                    self._upsert_node(_kg_method_node(rel, module_key, cls, m))
+                    mid = method_ids.get(id(m)) or f"method:{module_key}:{cls.name}.{m.name}"
+                    self._upsert_node(_kg_method_node(rel, module_key, cls, m, mid=mid))
                     n += 1
                     self._upsert_edge(KGEdge(source=cid, target=mid, type="CONTAINS"))
 
@@ -1064,8 +1094,7 @@ class CodeKnowledgeGraph:
                 first, _, rest = call.func_name.partition(".")
                 if first in ("self", "cls") and rest:
                     mid = self._caller_method_id(caller_id, rest)
-                    if mid and self._node_exists(mid):
-                        callee_id = mid
+                    callee_id = self._resolve_method_variant(mid) if mid else None
                 if not callee_id:
                     callee_id = self._resolve_instance_call(call, var_host, caller_id)
                 if not callee_id:
@@ -1134,15 +1163,17 @@ class CodeKnowledgeGraph:
                         file_path, module_key, cls, cid=cid))
                     n += 1
                 owner = _class_owner_token(module_key, cid)
+                method_ids = _ast_method_ids(
+                    module_key, owner, getattr(cls, "methods", None) or ())
                 for m in getattr(cls, "methods", None) or ():
                     mname = getattr(m, "name", "")
                     if not mname or mname == "<anonymous>":
                         continue
-                    mid = f"method:{module_key}:{owner}.{mname}"
+                    mid = method_ids.get(id(m)) or f"method:{module_key}:{owner}.{mname}"
                     if self._node_exists(mid):
                         continue
                     self._upsert_node(_kg_method_node(
-                        file_path, module_key, cls, m, owner=owner))
+                        file_path, module_key, cls, m, owner=owner, mid=mid))
                     n += 1
             for func in getattr(ar, "functions", None) or ():
                 if getattr(func, "is_method", False):
@@ -1247,11 +1278,13 @@ class CodeKnowledgeGraph:
                     if base_id:
                         e += add_edge(cid, base_id, "INHERITS")
                 owner = _class_owner_token(module_key, cid)
+                method_ids = _ast_method_ids(
+                    module_key, owner, getattr(cls, "methods", None) or ())
                 for m in getattr(cls, "methods", None) or ():
                     mname = getattr(m, "name", "")
                     if not mname or mname == "<anonymous>":
                         continue
-                    mid = f"method:{module_key}:{owner}.{mname}"
+                    mid = method_ids.get(id(m)) or f"method:{module_key}:{owner}.{mname}"
                     if self._node_exists(mid):
                         e += add_edge(cid, mid, "CONTAINS")
 
@@ -1573,9 +1606,9 @@ class CodeKnowledgeGraph:
             return None
         parts = name.split(".")
         first, attr = parts[0], parts[-1]
-        # 本模块内的类方法（MyClass.method）优先
-        cand = f"method:{module_key}:{first}.{attr}"
-        if self._node_exists(cand):
+        # 本模块内的类方法（MyClass.method）优先；重载方法按变体解析。
+        cand = self._resolve_method_variant(f"method:{module_key}:{first}.{attr}")
+        if cand:
             return cand
         for mk, sym in import_scope.get(first, ()):
             # sym=None：first 是导入的模块；sym 非空：first 是导入的类/函数
@@ -1583,7 +1616,11 @@ class CodeKnowledgeGraph:
             if sym:
                 candidates.append(f"method:{mk}:{sym}.{attr}")
             for cand in candidates:
-                if self._node_exists(cand):
+                if cand.startswith("method:"):
+                    hit = self._resolve_method_variant(cand)
+                    if hit:
+                        return hit
+                elif self._node_exists(cand):
                     return cand
         return None
 
@@ -1627,6 +1664,23 @@ class CodeKnowledgeGraph:
         row = self._conn.execute(
             "SELECT 1 FROM nodes WHERE id=? LIMIT 1", (node_id,)).fetchone()
         return row is not None
+
+    def _resolve_method_variant(self, mid: str) -> Optional[str]:
+        """把 `method:<mod>:<类>.<方法>` 解析到已注册的重载节点。
+
+        重载方法的 id 带 `#@<起始行>` 后缀（见 _ast_method_ids），按名字构造
+        的 id 不再精确命中。这里按前缀找到同一声明的第一个变体（行号最小，
+        顺序确定）；找不到返回 None，调用方据此放弃建边而不是造悬空边。
+        """
+        if not mid:
+            return None
+        if self._node_exists(mid):
+            return mid
+        row = self._conn.execute(
+            "SELECT id FROM nodes WHERE id LIKE ? ESCAPE '\\' "
+            "ORDER BY start_line ASC, id ASC LIMIT 1",
+            (f"{self._escape_like(mid)}#@%",)).fetchone()
+        return row["id"] if row else None
 
     def _caller_method_id(self, node_id: str, method_name: str) -> str:
         """从调用者节点 id 构造同模块方法目标 id（method:<mod>:<类>.<方法>）。
@@ -1739,9 +1793,11 @@ class CodeKnowledgeGraph:
             if not cid:
                 continue
             owner = _class_owner_token(module_key, cid)
-            for m in getattr(cls, "methods", []):
+            methods = getattr(cls, "methods", []) or []
+            method_ids = _ast_method_ids(module_key, owner, methods)
+            for m in methods:
                 if m.start_line <= line <= m.end_line:
-                    return f"method:{module_key}:{owner}.{m.name}"
+                    return method_ids.get(id(m)) or f"method:{module_key}:{owner}.{m.name}"
         for f in getattr(ar, "functions", []):
             if f.start_line <= line <= f.end_line:
                 return f"func:{module_key}:{f.name}"
@@ -1797,7 +1853,7 @@ class CodeKnowledgeGraph:
         if not mod_key:
             return None
         mid = f"method:{mod_key}:{cls_name}.{method}"
-        return mid if self._node_exists(mid) else None
+        return self._resolve_method_variant(mid)
 
     def _ref_is_excluded(self, name: str) -> bool:
         """判断 GitNexus 引用名是否指向被排除目录下的符号。

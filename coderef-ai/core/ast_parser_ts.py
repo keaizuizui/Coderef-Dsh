@@ -257,9 +257,11 @@ def _class_from(node) -> AstCodeClass:
 
 
 def _class_methods(node) -> List[AstCodeFunction]:
-    """收集类体里的方法定义（含 constructor / static / async / getter）。
+    """收集类体里的方法定义（含 constructor / static / async / getter / setter）。
 
     只取 class_body 的直接子节点：嵌套类/对象字面量里的同名方法不冒领。
+    同一类里 getter/setter 成对出现、或方法名重复时，解析层照实收两条；
+    id 去歧义交给建图层（_ast_method_ids），不在这里丢声明。
     """
     out: List[AstCodeFunction] = []
     for child in node.children:

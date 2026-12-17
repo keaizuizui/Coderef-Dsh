@@ -45,6 +45,14 @@ class Widget:
         return 1
 """
 
+_OVERLOAD_TS = """\
+export class JSONSchemaGenerator {
+  get counter(): number { return 1 }
+  set counter(value: number) {}
+  other(): void {}
+}
+"""
+
 
 class TSSameNameEntityTest(unittest.TestCase):
     def setUp(self):
@@ -133,6 +141,40 @@ class TSSameNameEntityTest(unittest.TestCase):
         self.assertIn("class:src/base:Shape", ids)
         self.assertIn("class:pkg/mod:Widget", ids)
         self.assertFalse(any("#" in i for i in ids), f"唯一名不应带作用域后缀：{ids}")
+
+    def test_ts_same_name_methods_are_kept_apart(self):
+        """正例：同名方法（getter/setter 这类成对声明）各自成节点，不再互相覆盖。
+
+        zod 实测：解析层 288 条 method 声明，建图只落 286 个节点——
+        `JSONSchemaGenerator.counter` 的 getter/setter 共用
+        `method:<模块>:<类>.counter` 一个 id，被 INSERT OR REPLACE 覆盖。
+        """
+        self._write("src/overload.ts", _OVERLOAD_TS)
+        self._build()
+        methods = self._rows(
+            "SELECT id, name, start_line FROM nodes WHERE type='method' ORDER BY start_line")
+        # getter + setter + other() = 3 份声明，必须 3 个节点。
+        self.assertEqual(len(methods), 3, methods)
+        self.assertEqual(len({r[0] for r in methods}), len(methods), "方法 id 不能重复")
+        counter = [r for r in methods if r[1] == "JSONSchemaGenerator.counter"]
+        self.assertEqual(len(counter), 2, counter)
+        self.assertEqual([r[2] for r in counter], [2, 3])
+        self.assertTrue(all("#@%d" % line in r[0] for r, line in zip(counter, (2, 3))),
+                        "同名方法 id 应带起始行区分")
+        other = [r for r in methods if r[1] == "JSONSchemaGenerator.other"]
+        self.assertEqual([r[0] for r in other], ["method:src/overload:JSONSchemaGenerator.other"],
+                         "唯一名方法 id 不应带后缀")
+
+        contains = self._rows("SELECT source, target FROM edges WHERE type='CONTAINS'")
+        class_id = "class:src/overload:JSONSchemaGenerator"
+        for mid, _name, _line in methods:
+            self.assertIn((class_id, mid), contains, f"{mid} 缺少类→方法的 CONTAINS 边")
+        self.assertEqual(
+            self._rows("SELECT COUNT(*) FROM nodes WHERE name='<anonymous>'")[0][0], 0)
+        self.assertEqual(
+            self._rows("SELECT COUNT(*) FROM edges WHERE source NOT IN (SELECT id FROM nodes) "
+                       "OR target NOT IN (SELECT id FROM nodes)")[0][0], 0,
+            "重载去歧义不得产生悬空边")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.4.1** ｜ 判定层 CodeRef 6.4.1 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.4.2** ｜ 判定层 CodeRef 6.4.2 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.4.1。**
+> **当前版本 6.4.2。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -115,7 +115,7 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 | 主张 | 实测 | 怎么自己验 |
 |---|---|---|
 | **工具面已收敛** | **58 条内核声明 + 默认注册的 5 条宿主侧 = 模型可见 63 条**（5.X 的 59 − 仍移出 8 + 新增 4 + 回补只读入口 3；治理阶段门开启时 64 条） | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
-| **测试不是摆设** | **157 个测试文件**、**2657 项断言**（6.4.1 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
+| **测试不是摆设** | **157 个测试文件**、**2658 项断言**（6.4.2 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
@@ -708,10 +708,10 @@ fs.watch 监听文件变化
 | **运行时行为层** | 真内核 stdio 实调：合法/非法参数、降级路径、落盘契约 | `test/kernel-bridge.mjs`、`*-real.mjs` |
 | **端到端闭环层** | 真实项目上跑审计 + 图谱 + 报告，断言产物形状 | `test/resident.mjs`、`graph-keeper.mjs` |
 
-**全量基线**：`node test/run-all.mjs` → **157 个测试文件、2657 项断言**（末行给出实时统计，以当次输出为准）。
+**全量基线**：`node test/run-all.mjs` → **157 个测试文件、2658 项断言**（末行给出实时统计，以当次输出为准）。
 装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）、未设 `DSH_ROOT` 时，正常应为 **PASS 156 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`：缺真实 harness checkout）。本仓未内置 dsh 宿主，`DSH_ROOT` 指向普通仓库目录仍会如实 SKIP，不会伪装 PASS。
-6.4.1 发版实测（`coderef-ui` 依赖已装）：PASS 156 / FAIL 0 / SKIP 1，`audit-real.mjs` 的内核 `initialize` 44s 完成、PASS 5 项（内核 6.4.1），`ui-suite.mjs` PASS 126 项。
-判定层同轮实测 `pytest`：**848 passed / 21 skipped / 0 failed**（另有 75 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。
+6.4.2 发版实测（`coderef-ui` 依赖已装）：PASS 156 / FAIL 0 / SKIP 1，`audit-real.mjs` 的内核 `initialize` 44s 完成、PASS 5 项（内核 6.4.2），`ui-suite.mjs` PASS 126 项。
+判定层同轮实测 `pytest`：**850 passed / 21 skipped / 0 failed**（另有 75 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。
 超时不伪装 PASS：慢机上 `audit-real.mjs` 若超过 60s 仍记 FAIL，单次失败也不扩写成稳定结论。
 两个此前靠 SKIP 略过的文件现在都有明确归属：`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言；
 `pipeline.mjs` 需要宿主管线，只缺 `DSH_ROOT` 时该文件 SKIP，不算失败。
@@ -753,6 +753,14 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.4.2 更新（相对 6.4.1）
+
+- **TS 同名方法（重载 / getter-setter）各自成节点**：建图层在同一类出现同名方法时把起始行纳入 id（`method:<模块>:<类>.<方法>#@L行`），此前共用 `method:<模块>:<类>.<方法>` 一个 id、被 `INSERT OR REPLACE` 覆盖。zod 实测 288 份 method 声明 → 288 个节点（原 286，`JSONSchemaGenerator.counter` 的 getter/setter 只留一个）；匿名节点 0、悬空边 0、重复 id 0，flask 实体数不回退。`self` / `cls`、实例化对象与 `Class.method` 调用解析会回退到重载变体，CALLS 边不会因带行号后缀而悬空。
+- **审计摘要把已知误报单列**：`coderef_audit` 的默认 summary 原先把 `[AGENT-SEC-36]` 这类已核实误报算进 blocker / high。现在按内置种子 + 项目 `fp-store` 识别已知误报，单独输出条数与原始级别，并从逐条 severity 计数、规则 Top 与内核 tier 的高危汇总中扣除；`detail=findings` 明细一条不删，仍按 `known_false_positive` 标注。
+- **`missing_module` 三类非运行期缺失降级**：flask 剩余 8 条分类正确但仍判 high。现在 `TYPE_CHECKING` 下的 typeshed 桩、`docs/` 构建期依赖、测试函数内现场生成后再 import 的模块降为 low（明细里写明原因），其余真实缺失保持 high，不一刀切。
+
+---
 
 ## 6.4.1 更新（相对 6.4.0）
 
@@ -837,6 +845,7 @@ CodeRef 从「一份看得懂的项目简报」出发，一步步长出静态审
 | **6.3.0** | 业务动作候选层落地（调用链候选取自真实图谱、全部待确认）；检测器判据修正大幅降噪；画布入口收敛到侧栏、确认绑定草案指纹 |
 | **6.4.0** | 判定口径对齐真实仓：TS 符号与结构边进图、未定标不再报「未建模 / 0%」、常驻图谱解包 spill、SCA 认 workspace 协议与 monorepo 锁、成熟度按语言切证据、eval 去重 |
 | **6.4.1** | 复测收口：TS 同名声明按 kind/行号独立成节点、入口搜索确定性排序并剔除测试/示例符号、`packages/docs` 纳入文档覆盖、`missing_module` 认 pyproject 依赖组、eval 同行只报一条且已知误报不计高危 |
+| **6.4.2** | 判定事实收口：TS 方法重载按声明行独立成节点、审计摘要的已知误报单列并从高危汇总剔除、`missing_module` 的 typeshed / docs / 测试现场生成三类降级为 low |
 
 > **名字**：本项目现名 **CodeRef**。仓库初版曾以 **PersuadeAI** 名义开发；
 > 代码与历史提交中若出现 `PersuadeAI Team`，指本项目早期署名，不是另一个产品。

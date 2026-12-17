@@ -68,6 +68,39 @@ dependencies = ["prod_dep_pkg>=1.0"]
         self.assertIn("definitely_missing_pkg", missing)
         self.assertNotIn("prod_dep_pkg", missing)
 
+    def _severity_map(self):
+        detector = ResourceGapDetector()
+        detector.detect(self.root)
+        return {g.item: g.severity for g in detector._gaps
+                if g.category == "missing_module"}
+
+    def test_non_runtime_missing_modules_downgraded_to_low(self):
+        """flask 实测三类：TYPE_CHECKING 下的 typeshed、docs 依赖、测试现场生成模块。
+
+        分类本来是对的，级别不应继续算 high；其余真实缺失必须保持原级别。
+        """
+        self._write("src/app.py", """\
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from _typeshed.wsgi import WSGIEnvironment
+
+import actually_missing_runtime
+""")
+        self._write("docs/conf.py", "from docutils.nodes import reference\n")
+        self._write("tests/test_app.py", """\
+def test_dynamic_module(tmp_path):
+    (tmp_path / "made_up_app.py").write_text("x = 1")
+    from made_up_app import x
+    assert x == 1
+""")
+        severity = self._severity_map()
+        self.assertEqual(severity.get("_typeshed.wsgi"), "low", severity)
+        self.assertEqual(severity.get("docutils.nodes"), "low", severity)
+        self.assertEqual(severity.get("made_up_app"), "low", severity)
+        self.assertEqual(severity.get("actually_missing_runtime"), "high",
+                         "真实运行期缺失不能被一刀切降级")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -305,6 +305,9 @@ export function shapeAuditSummary(response, projectRoot = '', fp = { matcher: nu
   const findingsPath = located.path
   const findings = readFindings(findingsPath)
   const lines = []
+  // 已知误报要从内核 summary 的 tier 汇总里扣掉（critical/blocker 并入 high）。
+  const fpTier = { high: 0, medium: 0, low: 0 }
+  let fpTotal = 0
 
   const total = Number.isFinite(summary.findings) ? summary.findings
     : (findings === null ? '?' : findings.length)
@@ -313,26 +316,58 @@ export function shapeAuditSummary(response, projectRoot = '', fp = { matcher: nu
   )
 
   if (findings !== null) {
-    const bySeverity = countBy(findings, severityOf)
+    // 已知误报单独计数：明细一条不删（detail=findings 仍会返回并标注），
+    // 但默认摘要的级别/规则统计与高危汇总不再把它们算进去。
+    const extraRuleIds = new Set(
+      ruleLevelEntries(fp).map(entry => String(entry.rule_id).toUpperCase()))
+    const isKnownFp = finding => {
+      const rule = ruleOf(finding)
+      if (isKnownFalsePositiveRule(rule) || extraRuleIds.has(rule.toUpperCase())) return true
+      return matchSafe(fp.matcher, 'match', finding) !== null
+    }
+    const fpFindings = findings.filter(isKnownFp)
+    const actionable = findings.filter(finding => !isKnownFp(finding))
+    const fpByRule = countBy(fpFindings, ruleOf)
+    const fpBySeverity = countBy(fpFindings, severityOf)
+    fpTotal = fpFindings.length
+    fpTier.high = (fpBySeverity.blocker ?? 0) + (fpBySeverity.critical ?? 0)
+      + (fpBySeverity.high ?? 0)
+    fpTier.medium = fpBySeverity.medium ?? 0
+    fpTier.low = fpBySeverity.low ?? 0
+    const fpNote = fpFindings.length > 0 ? `，已剔除已知误报 ${fpFindings.length} 条` : ''
+    const bySeverity = countBy(actionable, severityOf)
     lines.push(
-      '按严重级别（findings.severity，逐条原始级别）：'
+      `按严重级别（findings.severity，逐条原始级别${fpNote}）：`
       + SEVERITY_ORDER.filter(level => bySeverity[level] > 0)
         .map(level => `${level} ${bySeverity[level]}`).join(' · '),
     )
-    const byRule = countBy(findings, ruleOf)
+    if (fpFindings.length > 0) {
+      const parts = Object.entries(fpByRule)
+        .sort((a, b) => b[1] - a[1])
+        .map(([rule, count]) => `${rule} ${count}`)
+      const levels = SEVERITY_ORDER.filter(level => fpBySeverity[level] > 0)
+        .map(level => `${level} ${fpBySeverity[level]}`)
+      lines.push('已知误报（单独计数，不计入上面的级别与高危汇总；明细保留并标注）：'
+        + `${parts.join(' · ')}${levels.length > 0 ? `（${levels.join(' · ')}）` : ''}`)
+    }
+    const byRule = countBy(actionable, ruleOf)
     const topRules = Object.entries(byRule).sort((a, b) => b[1] - a[1]).slice(0, 12)
     if (topRules.length > 0) {
       lines.push(`规则 Top ${topRules.length}：${topRules.map(([rule, count]) => `${rule} ${count}`).join(' · ')}`)
     }
   }
 
+  const tierHigh = Number.isFinite(summary.high) ? Math.max(0, summary.high - fpTier.high) : summary.high
+  const tierMedium = Number.isFinite(summary.medium) ? Math.max(0, summary.medium - fpTier.medium) : summary.medium
+  const tierLow = Number.isFinite(summary.low) ? Math.max(0, summary.low - fpTier.low) : summary.low
   const tier = [
-    Number.isFinite(summary.high) ? `high ${summary.high}` : '',
-    Number.isFinite(summary.medium) ? `medium ${summary.medium}` : '',
-    Number.isFinite(summary.low) ? `low ${summary.low}` : '',
+    Number.isFinite(tierHigh) ? `high ${tierHigh}` : '',
+    Number.isFinite(tierMedium) ? `medium ${tierMedium}` : '',
+    Number.isFinite(tierLow) ? `low ${tierLow}` : '',
   ].filter(Boolean)
+  const tierFpNote = fpTotal > 0 ? `，已扣除已知误报 ${fpTotal} 条` : ''
   if (tier.length > 0) {
-    lines.push(`按检测器 tier（审计 summary，聚合分级）：${tier.join(' · ')}`)
+    lines.push(`按检测器 tier（审计 summary，聚合分级${tierFpNote}）：${tier.join(' · ')}`)
   }
   if (findings !== null && tier.length > 0) {
     lines.push('口径：tier 是检测器聚合分级（critical/blocker 可能并入 high），severity 是逐条原始级别；汇报时请注明用哪一套。')

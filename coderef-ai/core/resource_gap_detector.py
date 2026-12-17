@@ -24,6 +24,7 @@
 
 import os
 import re
+import ast as _ast
 from datetime import datetime
 from typing import Dict, List, Set
 from dataclasses import dataclass
@@ -732,15 +733,92 @@ class ResourceGapDetector:
                     if self._is_third_party_installed(root_module):
                         continue
 
+                    # 分类正确但证据只支持「非运行期依赖」的三类降级为 low：
+                    # TYPE_CHECKING 下的 typeshed、docs 传递依赖、测试现场生成模块。
+                    severity, note = self._missing_module_severity(
+                        project_path, fpath, root_module)
                     self._gaps.append(ResourceGap(
                         category="missing_module",
                         item=imp,
                         detail=f"模块 `{imp}` 被 import，但在项目中找不到对应的文件，"
-                               f"也不在标准库、requirements.txt 或 pyproject.toml 中。",
+                               f"也不在标准库、requirements.txt 或 pyproject.toml 中。"
+                               + (f"（{note}）" if note else ""),
                         file_path=fpath,
-                        severity="high",
+                        severity=severity,
                         suggestion=f"检查模块 `{imp}` 是否缺失，或将其添加到 requirements.txt / pyproject.toml 中。",
                     ))
+
+    # 只在类型检查期存在的模块（typeshed 桩），运行时不参与 import
+    _TYPESHED_MODULES = ("_typeshed", "typeshed")
+    _TEST_FILE_RE = re.compile(r"^(test_.*|.*_test|conftest)\.py$")
+
+    def _missing_module_severity(self, project_path: str, filepath: str,
+                                 root_module: str):
+        """缺失模块的定级：只有真实运行期缺失才算 high。
+
+        实测 flask 的 8 条 missing_module 全是 high，但分类本身没错——
+        它们分别是 TYPE_CHECKING 下的 typeshed 桩、docs 构建期依赖、测试
+        函数里现场创建后再 import 的模块，都不会在运行期缺件。这里按证据降级
+        为 low，其余（真缺失）保持 high，不做一刀切。
+        """
+        rel = os.path.relpath(filepath, project_path).replace("\\", "/")
+        parts = rel.lower().split("/")
+        type_only, in_function = self._import_flags(filepath, root_module)
+        if type_only and root_module in self._TYPESHED_MODULES:
+            return "low", "TYPE_CHECKING 下的 typeshed 类型桩，运行时不会导入"
+        if parts and parts[0] in ("docs", "doc"):
+            return "low", "docs 构建期依赖，不是运行期依赖"
+        if in_function and (self._TEST_FILE_RE.match(parts[-1])
+                            or any(p in ("tests", "test") for p in parts[:-1])):
+            return "low", "测试现场生成的模块，静态扫描时尚未创建"
+        return "high", ""
+
+    @staticmethod
+    def _is_type_checking_guard(test) -> bool:
+        """`if TYPE_CHECKING:` / `if typing.TYPE_CHECKING:` / `if t.TYPE_CHECKING:`。"""
+        if isinstance(test, _ast.Name):
+            return test.id == "TYPE_CHECKING"
+        if isinstance(test, _ast.Attribute):
+            return test.attr == "TYPE_CHECKING"
+        return False
+
+    @classmethod
+    def _import_flags(cls, filepath: str, module_name: str):
+        """该 import 是否（位于 TYPE_CHECKING 保护下，位于函数体内）。
+
+        找不到对应 import 节点时返回 (False, False)：宁可保持原级别，也不
+        凭文件名把真实缺失降级。
+        """
+        try:
+            with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
+                content = f.read()
+            tree = _ast.parse(content)
+        except (OSError, IOError, SyntaxError):
+            return False, False
+        parents = {}
+        for parent in _ast.walk(tree):
+            for child in _ast.iter_child_nodes(parent):
+                parents[child] = parent
+        for node in _ast.walk(tree):
+            if isinstance(node, _ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, _ast.ImportFrom):
+                names = [node.module] if node.module else []
+            else:
+                continue
+            if not any(n.split(".")[0] == module_name for n in names):
+                continue
+            chain = []
+            cur = parents.get(node)
+            while cur is not None:
+                chain.append(cur)
+                cur = parents.get(cur)
+            type_only = any(isinstance(p, _ast.If) and cls._is_type_checking_guard(p.test)
+                            for p in chain)
+            in_function = any(isinstance(p, (_ast.FunctionDef, _ast.AsyncFunctionDef))
+                              for p in chain)
+            return type_only, in_function
+        return False, False
 
     def _is_conditional_import(self, filepath: str, module_name: str) -> bool:
         """检查 import 是否被 try-except 保护（条件导入 / 可选依赖）。

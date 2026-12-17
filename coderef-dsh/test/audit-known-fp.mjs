@@ -211,6 +211,39 @@ check('report + report_path 但没有误报命中：输出与 report 完全一�
   }
 })
 
+console.log('\n# 默认摘要：已知误报单列，不进高危汇总')
+
+check('summary 剔除已知误报的级别计数，明细仍保留并标注', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'known-fp-summary-'))
+  const findingsPath = join(dir, 'audit_findings_test.json')
+  try {
+    writeFileSync(findingsPath, JSON.stringify({
+      findings: [
+        { severity: 'high', rule: 'AGENT-SEC-36', title: '[AGENT-SEC-36] 命令注入（Node）', file_path: 'src/a.ts', line: 1 },
+        { severity: 'critical', rule: 'X-SEC-01', title: '[X-SEC-01] 真问题', file_path: 'src/b.ts', line: 2 },
+        { severity: 'high', rule: 'PITFALL-01', title: '[PITFALL-01] 真问题', file_path: 'src/c.ts', line: 3 },
+      ],
+    }), 'utf8')
+    const text = shape({
+      status: 'completed',
+      summary: { total_files: 10, total_lines: 100, findings: 3, high: 2, medium: 0, low: 0 },
+      findings_path: findingsPath,
+    })
+    // 逐条 severity 计数只数真问题：critical 1 · high 1（AGENT-SEC-36 被剔除）。
+    assert.match(text, /按严重级别（findings\.severity，逐条原始级别，已剔除已知误报 1 条）：critical 1 · high 1/)
+    // 单独计数，写明不计入高危汇总，并保留原始级别。
+    assert.match(text, /已知误报（单独计数[^\n]*：AGENT-SEC-36 1（high 1）/)
+    // 内核 tier 的 high 也扣掉这条已知误报（2 → 1）。
+    assert.match(text, /按检测器 tier（审计 summary，聚合分级，已扣除已知误报 1 条）：high 1/)
+
+    // 明细页仍返回这条并标注 known_false_positive（不删条目）。
+    const detail = shape({ status: 'completed', findings_path: findingsPath }, { detail: 'findings' })
+    assert.match(detail, /AGENT-SEC-36（known_false_positive）/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 console.log('\n# 人话报告口径不变')
 
 check('误报仍归入 ignore，不因为共享重构而回到「要你管」', () => {
