@@ -91,6 +91,29 @@ try {
     assert.equal(last.args.background, false)
   })
 
+  console.log('\n# spilled response')
+  await check('返回体被协议层 spill 时先读回摘要，不再满屏 “?”', async () => {
+    const spillPath = join(root, 'mcp_out', 'result_spill.json')
+    mkdirSync(join(root, 'mcp_out'), { recursive: true })
+    writeFileSync(spillPath, JSON.stringify({
+      status: 'completed',
+      tool: 'coderef_audit',
+      report: '# 报告正文\nFULL REPORT SHOULD NOT LEAK\n',
+      report_path: reportPath,
+      summary: { total_files: 376, total_lines: 143392, findings: 4, high: 67, medium: 209, low: 928 },
+    }), 'utf8')
+    const spillBackend = {
+      call: async () => ({ note: '结果较大，已落盘（避免 MCP 转义膨胀）。请用 Read 读取文件内容。', file_path: spillPath, chars: 65723 }),
+    }
+    const tool = createKernelTool(auditToolSpec({ backend: spillBackend, projectRoot: root })).definition
+    const value = await tool.execute({}, {})
+    assert.match(value.report, /审计完成：376 个文件 \/ 143392 行/)
+    assert.match(value.report, /按检测器 tier.*high 67 · medium 209 · low 928/)
+    assert.match(value.report, /内核返回体整体落盘/)
+    assert.match(value.report, new RegExp(`报告：${reportPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
+    assert.doesNotMatch(value.report, /FULL REPORT SHOULD NOT LEAK/)
+  })
+
   console.log('\n# no findings file')
   await check('没有明细文件时默认摘要仍可用，并明确说找不到', async () => {
     const bare = mkdtempSync(join(tmpdir(), 'coderef-audit-bare-'))

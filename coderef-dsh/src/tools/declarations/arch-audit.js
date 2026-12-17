@@ -14,6 +14,7 @@
  */
 import { isAbsolute, resolve } from 'node:path'
 import { createKernelTool } from '../factory.js'
+import { unwrapSpill } from './spill.js'
 
 /** 四类架构症状在返回体里的字段名。 */
 const SYMPTOM_FIELDS = ['cycles', 'god_modules', 'layer_violations', 'large_modules']
@@ -82,6 +83,10 @@ export function archAuditToolSpec({ backend, projectRoot, timeoutMs = 300_000 })
  * @returns {{ ok: boolean, reason?: string, summary?: string }}
  */
 export function assertArchAudit(result) {
+  // 大结果会被协议层 spill 成 {note,file_path,chars}：信封里没有 ok/status，
+  // 直接断言只会得到"内核未说明原因"。先读回真实载荷，再判断。
+  const payload = unwrapSpill(result)
+  if (payload !== null) result = payload
   if (!isObject(result)) {
     return { ok: false, reason: '内核返回的不是结构化对象，无法判断架构诊断是否真的跑过' }
   }
@@ -172,6 +177,9 @@ export function assertArchAudit(result) {
  * @returns {Array<{ type: string, text: string }>}
  */
 export function renderArchAudit(result) {
+  // 与 assert 同源：信封解包后再渲染，否则模型只看到"没有结果"。
+  const payload = unwrapSpill(result)
+  if (payload !== null) result = payload
   // render 是可被单独调用的：null 或缺失健康度的输入不该让渲染层抛异常。
   if (!isObject(result) || !isObject(result.summary) || typeof result.summary.health !== 'number') {
     return [{ type: 'text', text: '这次没有可展示的架构诊断结果。' }]

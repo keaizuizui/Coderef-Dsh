@@ -6,7 +6,7 @@
  * 内核真实 error 必须原样透出。
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -85,6 +85,31 @@ try {
         () => tool.execute({}, {}),
         /图谱数据库损坏：kg\.db is malformed/,
       )
+    })
+  }
+  {
+    // 真机复现：14KB 的诊断结果被协议层 spill 成 {note,file_path,chars}，
+    // 信封里没有 ok/summary，不读回来就只能报“内核没有给出原因”。
+    const spillPath = join(root, 'arch_audit_spill.json')
+    writeFileSync(spillPath, JSON.stringify({
+      project_path: root,
+      tool: 'coderef_arch_audit',
+      ok: true,
+      summary: { health: 0.0, health_label: '堪忧', cycles: 1, god_modules: 0, layer_violations: 0, large_modules: 0 },
+      graph_stats: { has_kg: true, nodes: 10, calls_edges: 7, modules_in_call_graph: 4, modules_total: 4 },
+      cycles: [['a', 'b']],
+      god_modules: [],
+      layer_violations: [],
+      large_modules: [],
+    }), 'utf8')
+    const envelope = { note: '结果较大，已落盘（避免 MCP 转义膨胀）。请用 Read 读取文件内容。', file_path: spillPath, chars: 14087 }
+    const spec = archAuditToolSpec({ backend: backend(envelope), projectRoot: root })
+    const tool = createKernelTool(spec).definition
+    await check('spill 信封解包后照常给结论，不再说“无法说明未执行原因”', async () => {
+      const value = await tool.execute({}, {})
+      assert.match(value.report, /架构健康度 0 \/ 10（堪忧）/)
+      assert.match(value.report, /依据：7 条调用边/)
+      assert.doesNotMatch(value.report, /无法说明未执行原因/)
     })
   }
 } finally {

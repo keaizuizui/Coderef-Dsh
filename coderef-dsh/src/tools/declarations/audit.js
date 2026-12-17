@@ -28,6 +28,7 @@ import {
 } from '../../report/known-false-positives.js'
 import { createKernelTool } from '../factory.js'
 import { kernelErrorReason } from '../registry.js'
+import { unwrapSpill } from './spill.js'
 
 /** 默认每页条数；上限保证单次返回不会重新变成一整包。 */
 const DEFAULT_PAGE_SIZE = 20
@@ -181,6 +182,11 @@ export function shape(response, args = {}, projectRoot = '') {
   if (typeof response === 'string') return response
   if (response === null || typeof response !== 'object') return '审计未返回结果。'
 
+  // 返回体整体被协议层 spill 时，summary/report/report_path 都在 file_path 里；
+  // 不读回来就只能对着一句“结果较大”报 ?，等于把可行动信息丢在磁盘上。
+  const payload = unwrapAuditSpill(response)
+  if (payload !== null) response = payload
+
   if (response.status === 'error' || (typeof response.error === 'string' && response.error.length > 0)) {
     return `审计失败：${response.error ?? '内核未说明原因'}`
   }
@@ -292,6 +298,11 @@ export function shapeAuditSummary(response, projectRoot = '') {
     + (reportPath.length > 0 ? reportPath : '（内核未返回报告路径）')
     + (spilled && Number.isFinite(response.chars) ? `（${response.chars} 字符）` : ''))
   if (spilled) lines.push('报告较大已落盘，请用 read 查看；不要凭记忆复述审计结论。')
+  if (typeof response.spill_file_path === 'string' && response.spill_file_path.length > 0) {
+    lines.push(`内核返回体整体落盘：${response.spill_file_path}`
+      + (Number.isFinite(response.spill_chars) ? `（${response.spill_chars} 字符）` : '')
+      + '；以上是读回后的摘要，未载入上下文。')
+  }
   lines.push(`明细：${findingsPath ?? '（未找到 findings JSON；请先跑一次不带 detail 的审计）'}`)
 
   if (findingsPath !== null) {
@@ -318,6 +329,27 @@ function reportTextOf(response) {
     return readFileSync(file, 'utf8')
   } catch {
     return ''
+  }
+}
+
+/**
+ * 协议层 spill 信封 → 真实返回体（只解一层，读不回来返回 null）。
+ *
+ * 只处理“整个返回体被落盘”这一种：本身已有 report/summary 的返回体不碰，
+ * 避免把审计报告里的 file_path 字段误当成信封。
+ *
+ * @param {any} response
+ * @returns {any | null}
+ */
+function unwrapAuditSpill(response) {
+  if (typeof response?.file_path !== 'string' || response.file_path.length === 0) return null
+  if (typeof response.report === 'string' || isObject(response.summary)) return null
+  const payload = unwrapSpill(response)
+  if (payload === null) return null
+  return {
+    ...payload,
+    spill_file_path: response.file_path,
+    ...(Number.isFinite(response.chars) ? { spill_chars: response.chars } : {}),
   }
 }
 
