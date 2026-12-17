@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.3.0** ｜ 判定层 CodeRef 6.3.0 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.4.0** ｜ 判定层 CodeRef 6.4.0 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.3.0。**
+> **当前版本 6.4.0。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -115,7 +115,7 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 | 主张 | 实测 | 怎么自己验 |
 |---|---|---|
 | **工具面已收敛** | **58 条内核声明 + 默认注册的 5 条宿主侧 = 模型可见 63 条**（5.X 的 59 − 仍移出 8 + 新增 4 + 回补只读入口 3；治理阶段门开启时 64 条） | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
-| **测试不是摆设** | **128 个测试文件**、**2177 项断言**（装好内核后的当前值，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
+| **测试不是摆设** | **157 个测试文件**、**2650 项断言**（6.4.0 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
@@ -485,7 +485,7 @@ export CODEREF_MODEL=deepseek-v4.1-flash
 |---|---|
 | 治理审计 (gov) | 架构违规、安全漏洞、反模式、质量铁律，CWE/OWASP 映射 |
 | Agent 安全审计 (agent) | 提示注入、上下文操纵、工具滥用、数据泄露、自主行为 |
-| 依赖扫描 (sca) | `requirements.txt` / `pyproject.toml` 的 CVE 漏洞 |
+| 依赖扫描 (sca) | `requirements.txt` / `pyproject.toml` / `package.json` 的 CVE 漏洞与依赖锁定（pnpm / yarn / bun 锁文件、workspace 协议跳过） |
 | 技术债务 (td) | 圈复杂度、认知复杂度、过长函数、魔法数字、注释代码 |
 | 完整性检查 (integ) | TODO/FIXME 残留、孤立测试文件、文档覆盖率 |
 | 盲区检测 (blind) | 文档盲区、缺失依赖、动态路径注入、空文件 |
@@ -493,7 +493,7 @@ export CODEREF_MODEL=deepseek-v4.1-flash
 | 垃圾文件 (junk) | 重复文件、应被 gitignore 的文件、孤立文件 |
 | 资源遗漏 (resgap) | 缺失本地模块、动态导入风险、未使用依赖 |
 | 代码精简 (simp) | 死代码、可标准库替代、过度工程 |
-| 项目成熟度 (matu) | 项目健康度综合评分 |
+| 项目成熟度 (matu) | 项目健康度综合评分（按主语言切换证据：Python 口径 / JS-TS 口径） |
 
 **三级自动降噪**（5.X 实测有效，6.X 沿用）：
 
@@ -534,6 +534,7 @@ fs.watch 监听文件变化
 | 展开调用链 | `call_graph` | `func_name="handle_request", depth=3` |
 
 **实体类型**：`module` / `function` / `class` / `method` / `config` / `constant`
+（`class` 节点带 `kind`：`class` / `interface` / `type_alias`；TS 类内方法是独立节点 `method:<模块>:<类>.<方法>`）
 **关系类型**：`CONTAINS` / `IMPORTS` / `INHERITS` / `CALLS` / `REFERENCES`
 
 **关系层口径**（精度优先、宁漏不假）：
@@ -544,6 +545,10 @@ fs.watch 监听文件变化
   **关键链路请用 `flow_verify` 核验**，别只信图谱。
 - **IMPORTS 只建项目内模块边**：第三方/标准库 import 不建边，所以「零 IMPORTS 边模块」比例高属设计取舍，
   不代表依赖图缺失。
+- **AST 结构边（JS/TS）**：模块→类/函数与类→方法建 `CONTAINS`；项目内基类/接口建 `INHERITS`（含
+  `implements`）；相对 import 与 re-export 建 `IMPORTS`（按导入方目录归一化并尝试 `index` 入口，裸包名按
+  原样/末段唯一兜底）。`node:fs`、第三方包、解析不到的相对路径、外部基类一律不建边，边端点必须真实存在；
+  与既有边按 `(source, target)` 去重，Python 的 import 边仍以结构分析为准、不重复建。
 
 > 5.X 在外部 50 万行级项目的实测：`check` 入边 7,788 → 12；跨模块且无 import 依据的 CALLS 66.1% → 17.1%；
 > 生产→测试调用 89 → 0。（数据来源：5.X 实测）
@@ -703,13 +708,13 @@ fs.watch 监听文件变化
 | **运行时行为层** | 真内核 stdio 实调：合法/非法参数、降级路径、落盘契约 | `test/kernel-bridge.mjs`、`*-real.mjs` |
 | **端到端闭环层** | 真实项目上跑审计 + 图谱 + 报告，断言产物形状 | `test/resident.mjs`、`graph-keeper.mjs` |
 
-**全量基线**：`node test/run-all.mjs` → **128 个测试文件、2177 项断言**（末行给出实时统计，以当次输出为准）。
-装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）时唯一 SKIP 是 `pipeline.mjs`（缺 `DSH_ROOT`）；
-装好内核、未设 `DSH_ROOT` 时为 **PASS 127 / SKIP 1 / 2177 项**（唯一 SKIP 是 `pipeline.mjs`：缺真实 harness checkout）。本仓未内置 dsh 宿主，`DSH_ROOT` 指向普通仓库目录仍会如实 SKIP，不会伪装 PASS。
+**全量基线**：`node test/run-all.mjs` → **157 个测试文件、2650 项断言**（末行给出实时统计，以当次输出为准）。
+装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）、未设 `DSH_ROOT` 时，正常应为 **PASS 156 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`：缺真实 harness checkout）。本仓未内置 dsh 宿主，`DSH_ROOT` 指向普通仓库目录仍会如实 SKIP，不会伪装 PASS。
+6.4.0 发版实测的一次慢机全量：PASS 155 / FAIL 1 / SKIP 1；唯一 FAIL 是 `audit-real.mjs` 的内核 `initialize` 超过 60s 超时，**单独复跑 PASS 5 项（内核 6.4.0）**——超时不当通过，一次超时也不说成稳定失败。
 两个此前靠 SKIP 略过的文件现在都有明确归属：`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言；
 `pipeline.mjs` 需要宿主管线，只缺 `DSH_ROOT` 时该文件 SKIP，不算失败。
-缺内核的裸环境是 **3 FAIL / 7 SKIP**（113 PASS、2006 项断言），三个 FAIL 是 `audit-real` / `declarations-arch` / `interpret-repro` 的如实失败；
-若还没装 `coderef-ui` 依赖（`cd coderef-ui && npm install`），`ui-suite.mjs` 会再 SKIP 一个，变成 3 FAIL / 8 SKIP。两者都不伪装 PASS。
+缺内核的裸环境会按缺件如实 FAIL / SKIP（`audit-real` / `declarations-arch` / `interpret-repro` 判 FAIL），
+未装 `coderef-ui` 依赖（`cd coderef-ui && npm install`）时 `ui-suite.mjs` 再 SKIP 一个。两者都不伪装 PASS。
 判定层自成一套测试：`python -m pytest -q`，LLM 全打桩，不联网。
 
 **UI 产物不能漂移**：`coderef-ui/lib/client.js` 是提交进仓库的发布产物，宿主直接加载。
@@ -746,6 +751,28 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.4.0 更新（相对 6.3.0）
+
+- **TS/JS 图谱补齐符号与结构边**：tree-sitter 给 TS 类名的节点是 `type_identifier`，旧解析只认 `identifier`，类名退化成 `<anonymous>` 后被建图跳过；方法又因被塞进 `functions` 且 `is_method=True` 被整体跳过——TS 仓的类实体实测为 0（zod）。现在类 / 抽象类 / 接口 / 类型别名统一进图（`class` 节点带 `kind=class|interface|type_alias`），类内方法按 `method:<模块>:<类>.<方法>` 独立建节点；匿名类表达式不得以 `<anonymous>` 混入。同时补上 JS/TS 的三条结构边：模块→类/函数与类→方法的 `CONTAINS`、项目内基类/接口（含 `implements`）的 `INHERITS`、相对 import 与 re-export 的 `IMPORTS`。`node:fs` / 第三方包 / 解析不到的相对路径 / 外部基类一律不建边，边端点必须真实存在；Python 的 import 边仍以结构分析为准、不重复建，避免 Python 仓指标回退。
+- **未定标不再报「未建模 / 0%」**：没设 `target_arch` 时，旧口径把「没有目标架构可对照」渲染成代码质量问题——zod 实测报「311 个代码模块未建模 / 对齐度 0%」。现在 `alignment.calibrated=false`、`module_assigned` / `role_coverage` 为 `null`（不可比），不做游离/未建模判定，`coverage_guidance` 改为提示先定标；`arch_canvas` 首屏改说「尚未设置目标架构，对齐度不可比」，不再渲染未建模区。已定标时照旧按真实归属计算、照常报未覆盖模块（不一刀切静默）；缺 `calibrated` 字段的旧数据/外部构造结果按已定标处理，旧报告不被清零。
+- **常驻图谱刷新解包 spill 信封**：内核 `_ok` 对超过 10KB 的结果落盘，只回 `{note, file_path, chars}`。常驻摘要直接读 `res.kg`，一次成功的刷新会被报成「节点 0 / 边 0」（实测返回体 33KB）。现在先识别 `file_path` 信封并读回 JSON 载荷再出结论；读不回来时明确说「已落盘但读不回，计数未知」，不伪造 0/0。
+- **SCA：工作区协议与 monorepo 锁**：`workspace:*` / `file:` / `link:` / `portal:` / `catalog:` / `patch:` 是工作区/本地目录协议，不是远端依赖，不再拿去查 OSV、也不参与「依赖未锁定」判定；锁文件名单补齐 `pnpm-lock.yaml` / `yarn.lock` / `bun.lockb` / `npm-shrinkwrap.json`。锁覆盖范围改为「自身目录 + 祖先目录」，上界取依赖清单的公共根：仓根 lock 能覆盖 `packages/<x>` 成员，兄弟子项目互不掩盖。zod 实测「依赖未锁定」66 条 → 0；**没有 lock 文件时 `^18.3.1` 仍照报**（降噪不得变成漏报）。
+- **成熟度按语言切证据**：旧检测器固定用 Python 口径（只读 `requirements.txt`、只扫 `.py`、只认 pytest/mypy/ruff），扫 TS 仓把 vitest、`*.test.ts`、pino、`process.env`、`package.json` + pnpm lock 全判成缺失（zod 5 条 medium 误报）。现在按根清单判定主语言：JS 仓读 `dependencies` / `devDependencies` / `peerDependencies`、扫 JS/TS 扩展名，按 vitest/jest/mocha、`*.test.*` / `*.spec.*` / `__tests__`、c8/nyc、pino/winston/console、`process.env`/dotenv、pnpm/yarn/bun lock、tsconfig、prettier/biome/eslint、husky/lint-staged 出证据；Python 分支口径原样保留（没有 pytest 仍判缺失，不做假通过）。
+- **同一处 eval 去重**：`IRON-SEC-03`（命令注入）曾把 eval/exec 也算命令执行 sink，`eval("print(" + user + ")")` 同一行同时命中 IRON-SEC-03 与 IRON-SEC-06。现在 IRON-SEC-03 只保留真正的命令执行 sink（`os.system` / `subprocess.call` / `subprocess.Popen`），eval/exec 统一由 IRON-SEC-06 报一次；`os.system("ls " + user)` 这类真实命令拼接仍报 IRON-SEC-03。
+- **monorepo 成员包纳入定标**：自动定标展开 `target_modules` 时按通用目录名跳过 `docs`，把 workspace 里的真实成员包 `packages/docs` 整包漏掉（zod 的 docs 包有 45 个 TS 源文件）。现在父目录是 `packages` / `apps` / `libs` / `modules` / `services` / `workspaces` 且自身带 `package.json` / `pyproject.toml` 的目录按成员包处理并继续递归；无包清单的普通文档目录仍跳过，避免 target 膨胀。
+
+> **口径变更：未定标时 `unassigned` 计数从「N」变成「0」。** 这是语义变化，不是漏报——旧值 311 的意思是「没有目标架构，全部模块无从归属」，新值 0 配合 `alignment.calibrated=false` 的意思是「不可比、不判定」。**任何依赖 `summary.unassigned_total` / `unassigned_unmodeled` 或 `alignment.module_assigned` / `role_coverage` 下结论的流程，都必须先看 `calibrated`**：
+>
+> - `arch_canvas` 首屏与画布节点着色：未定标时不再把全部模块涂成「未归属」灰，也不再出「对齐度 0%」（本版已改）；
+> - `coderef_arch_gap` 工具卡：未定标时不再输出「游离/未建模模块 N 个」那一行，对齐度数字显示 `?` 而不是 0；
+> - 人话报告 / 决策者首屏：未定标时改说「尚未设置目标架构，对齐度不可比」（本版已改）；
+> - 评分卡 `alignment` 维度：`target_arch.json` 不存在时本就判 `unknown`；若文件存在但 `tech_roles` 为空，评分卡仍会把 `module_assigned=null` 当 0 计——这是本版已知残留，看到「架构对齐 0 分」且目标架构为空时先按不可比读；
+> - 治理/自定义脚本：拿 `unassigned_total` 当 KPI 或阈值判断时，`calibrated=false` 下的 0 不能读成「模块已全部归属」，先定标再比较。
+>
+> 已定标时口径完全不变：`unassigned_total` 仍是真实未覆盖模块数。
+
+---
 
 ## 6.3.0 更新（相对 6.2.0）
 
@@ -794,6 +821,7 @@ CodeRef 从「一份看得懂的项目简报」出发，一步步长出静态审
 | **6.1.0** | 把「谁签字」和「用哪份产物」变成机制：画布标注的人闸、审计产物的时效校验、软链与解释器绕过加固 |
 | **6.2.0** | 误报登记成为项目内唯一真源：指纹定位、到期降级、只能人登记、回归门预算；堵住 dir-only 吞报告 |
 | **6.3.0** | 业务动作候选层落地（调用链候选取自真实图谱、全部待确认）；检测器判据修正大幅降噪；画布入口收敛到侧栏、确认绑定草案指纹 |
+| **6.4.0** | 判定口径对齐真实仓：TS 符号与结构边进图、未定标不再报「未建模 / 0%」、常驻图谱解包 spill、SCA 认 workspace 协议与 monorepo 锁、成熟度按语言切证据、eval 去重 |
 
 > **名字**：本项目现名 **CodeRef**。仓库初版曾以 **PersuadeAI** 名义开发；
 > 代码与历史提交中若出现 `PersuadeAI Team`，指本项目早期署名，不是另一个产品。
