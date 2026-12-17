@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.4.0** ｜ 判定层 CodeRef 6.4.0 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.4.1** ｜ 判定层 CodeRef 6.4.1 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.4.0。**
+> **当前版本 6.4.1。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -115,7 +115,7 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 | 主张 | 实测 | 怎么自己验 |
 |---|---|---|
 | **工具面已收敛** | **58 条内核声明 + 默认注册的 5 条宿主侧 = 模型可见 63 条**（5.X 的 59 − 仍移出 8 + 新增 4 + 回补只读入口 3；治理阶段门开启时 64 条） | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
-| **测试不是摆设** | **157 个测试文件**、**2650 项断言**（6.4.0 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
+| **测试不是摆设** | **157 个测试文件**、**2657 项断言**（6.4.1 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
@@ -708,9 +708,11 @@ fs.watch 监听文件变化
 | **运行时行为层** | 真内核 stdio 实调：合法/非法参数、降级路径、落盘契约 | `test/kernel-bridge.mjs`、`*-real.mjs` |
 | **端到端闭环层** | 真实项目上跑审计 + 图谱 + 报告，断言产物形状 | `test/resident.mjs`、`graph-keeper.mjs` |
 
-**全量基线**：`node test/run-all.mjs` → **157 个测试文件、2650 项断言**（末行给出实时统计，以当次输出为准）。
+**全量基线**：`node test/run-all.mjs` → **157 个测试文件、2657 项断言**（末行给出实时统计，以当次输出为准）。
 装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）、未设 `DSH_ROOT` 时，正常应为 **PASS 156 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`：缺真实 harness checkout）。本仓未内置 dsh 宿主，`DSH_ROOT` 指向普通仓库目录仍会如实 SKIP，不会伪装 PASS。
-6.4.0 发版实测的一次慢机全量：PASS 155 / FAIL 1 / SKIP 1；唯一 FAIL 是 `audit-real.mjs` 的内核 `initialize` 超过 60s 超时，**单独复跑 PASS 5 项（内核 6.4.0）**——超时不当通过，一次超时也不说成稳定失败。
+6.4.1 发版实测（`coderef-ui` 依赖已装）：PASS 156 / FAIL 0 / SKIP 1，`audit-real.mjs` 的内核 `initialize` 44s 完成、PASS 5 项（内核 6.4.1），`ui-suite.mjs` PASS 126 项。
+判定层同轮实测 `pytest`：**848 passed / 21 skipped / 0 failed**（另有 75 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。
+超时不伪装 PASS：慢机上 `audit-real.mjs` 若超过 60s 仍记 FAIL，单次失败也不扩写成稳定结论。
 两个此前靠 SKIP 略过的文件现在都有明确归属：`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言；
 `pipeline.mjs` 需要宿主管线，只缺 `DSH_ROOT` 时该文件 SKIP，不算失败。
 缺内核的裸环境会按缺件如实 FAIL / SKIP（`audit-real` / `declarations-arch` / `interpret-repro` 判 FAIL），
@@ -751,6 +753,18 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.4.1 更新（相对 6.4.0）
+
+- **TS 同名声明不再合并**：同一模块里同名的 `interface` / `type` / `class`（含 namespace 内外）原先共用 `class:<模块>:<名>` 一个 id，被 `INSERT OR REPLACE` 覆盖。现在建图按 `(名, kind, 起始行)` 生成唯一 id（同名声明的 id 带 `#interface@L行` / `#type_alias@L行`），唯一名仍保持原 id；同名类的同名方法也跟随 owner token 各自建节点。zod 517 文件实测：1778 份类型声明 → 1778 个 class 节点（原 1636），匿名节点 0、悬空边 0。
+- **入口搜索确定性排序，先剔除测试/示例符号**：`search` 原先只有 `LIMIT`、没有 `ORDER BY`，`tests/` 下的同名 `main` 会占满名额。现在排序固定为精确名 > 前缀 > 点号后缀，再按函数/方法优先与文件/行号/名/id 兜底；测试、示例、bench 等路径在截断之前过滤（`contest` 这类只是名字含关键字的正常路径不误杀）。flask 实测：8 个入口 hint 的搜索结果中测试行 17 → 0，`cli.main` / `Flask.run` 稳定召回。
+- **`packages/docs` 纳入文档覆盖**：完整性检查原先只看根 `docs/`，zod 这类把真实文档放在 `packages/docs` 的 monorepo 会被报「项目没有 docs/ 目录」（high）。现在同时识别根 `docs/` 与工作区文档目录，文档文件收 `.md` / `.mdx`，跳过依赖与构建缓存，代码目录按目录边界匹配（`docs2` 不误伤）；确实没有任何文档目录时仍如实报缺。zod 实测该条 high → 0。
+- **`missing_module` 覆盖 pyproject 依赖组**：依赖解析不再只看 `requirements.txt`，同时读 `pyproject.toml` 的 PEP 621 主依赖、`optional-dependencies`、`dependency-groups`，以及 poetry / pdm / uv 段；分发名与 import 名（`python-dotenv` → `dotenv`）一并登记，没有 `requirements.txt` 时也不再提前返回，仅靠 pyproject 的项目也能判定。flask 实测：`missing_module` 16 → 8（剩余为 `TYPE_CHECKING` 的 typeshed、docs 传递依赖与测试动态生成模块），未声明的 import 仍照报。
+- **eval 同行只报一条，已知误报不计高危**：跨检测器等价规则去重，`AGENT-SEC-37` 与 `IRON-SEC-06` 同文件同行只保留 `IRON-SEC-06`，去重放在邻行合并之前，不同问题/不同行不合并；报告的高/中/低危计数跳过已知误报（内置种子 + 项目 `fp-store`），已核实的误报不再计入高危，未知 blocker 仍照计。zod 实测 eval 相关 2 条 → 1 条。
+
+> **口径提示：条目数 ≠ 缺失项数。** 审计报告里的「条目」是降噪聚合后的 finding 条数——邻行合并，加上「同 tool / category / 规则 / 严重度超过 8 条 → 合并为 1 条统计」；「缺失项」则是 `count` / `locations` 展开后的真实违规数。修掉 8 个缺失项后，组内条数从 >8 降到 ≤8，原本被折叠成 1 条的统计条目会重新拆成多条列出，于是会出现 flask 这种**「缺失项 -8、条目数反而 +2」**的组合。跨版本比较请用 `summary.findings_weighted`（按 `count` 加权）或分页明细里的 `count` / `locations`，不要把条目数当成真实问题数。
+
+---
 
 ## 6.4.0 更新（相对 6.3.0）
 
@@ -822,6 +836,7 @@ CodeRef 从「一份看得懂的项目简报」出发，一步步长出静态审
 | **6.2.0** | 误报登记成为项目内唯一真源：指纹定位、到期降级、只能人登记、回归门预算；堵住 dir-only 吞报告 |
 | **6.3.0** | 业务动作候选层落地（调用链候选取自真实图谱、全部待确认）；检测器判据修正大幅降噪；画布入口收敛到侧栏、确认绑定草案指纹 |
 | **6.4.0** | 判定口径对齐真实仓：TS 符号与结构边进图、未定标不再报「未建模 / 0%」、常驻图谱解包 spill、SCA 认 workspace 协议与 monorepo 锁、成熟度按语言切证据、eval 去重 |
+| **6.4.1** | 复测收口：TS 同名声明按 kind/行号独立成节点、入口搜索确定性排序并剔除测试/示例符号、`packages/docs` 纳入文档覆盖、`missing_module` 认 pyproject 依赖组、eval 同行只报一条且已知误报不计高危 |
 
 > **名字**：本项目现名 **CodeRef**。仓库初版曾以 **PersuadeAI** 名义开发；
 > 代码与历史提交中若出现 `PersuadeAI Team`，指本项目早期署名，不是另一个产品。
