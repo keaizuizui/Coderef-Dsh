@@ -66,7 +66,7 @@ await check('1. 从工具文本里取路径 / 计数 / 回放 / 口径，取不�
 })
 
 await check('2. 正常结果：摘要带计数，并给「打开画布」按钮', () => {
-  const element = CanvasCard({ content: [{ type: 'text', text: TEXT }], isError: false, t: key => key, openPath: async () => ({ ok: true }) })
+  const element = CanvasCard({ content: [{ type: 'text', text: TEXT }], isError: false, t: key => key, openFile: async () => ({ ok: true }) })
   assert.equal(element.props['data-state'], 'ok')
   const summary = textOf(element)
   assert.match(summary, /板 3 块 · 卡 9 张/)
@@ -75,11 +75,11 @@ await check('2. 正常结果：摘要带计数，并给「打开画布」按钮'
   assert.match(textOf(buttons[0]), /打开画布/)
 })
 
-await check('3. 点「打开画布」→ openPath 被调用一次且参数是画布路径', async () => {
+await check('3. 点「打开画布」→ openFile 被调用一次且参数是画布路径', async () => {
   const calls = []
   const element = CanvasCard({
     content: [{ type: 'text', text: TEXT }], isError: false, t: key => key,
-    openPath: async (path) => { calls.push(path); return { ok: true } },
+    openFile: async (path) => { calls.push(path); return { ok: true } },
   })
   const button = findAll(element, node => node?.type === 'button')[0]
   await button.props.onClick({ currentTarget: { textContent: '' } })
@@ -89,7 +89,7 @@ await check('3. 点「打开画布」→ openPath 被调用一次且参数是画
 await check('4. 打开失败：错误写回按钮文字，不静默', async () => {
   const element = CanvasCard({
     content: [{ type: 'text', text: TEXT }], isError: false, t: key => key,
-    openPath: async () => ({ ok: false, error: '当前宿主不支持打开文件' }),
+    openFile: async () => ({ ok: false, error: '当前宿主不支持打开文件' }),
   })
   const button = findAll(element, node => node?.type === 'button')[0]
   const target = { textContent: '' }
@@ -115,11 +115,11 @@ await check('6. 失败 / 空结果各有状态，不混成 ok', () => {
   assert.equal(empty.props['data-state'], 'unknown')
 })
 
-await check('7. 侧栏入口注册了画布卡与 openPath 注入（源码级）', () => {
+await check('7. 侧栏入口注册了画布卡与 openFile 注入（源码级）', () => {
   const source = readFileSync(join(PKG, 'src', 'client', 'index.js'), 'utf8')
   assert.match(source, /coderef_canvas_board/)
   assert.match(source, /CanvasCard/)
-  assert.match(source, /openPath: openWorkspacePath/)
+  assert.match(source, /openFile: openFileFor/)
   assert.match(source, /wireName === 'coderef_canvas_board'/)
 })
 

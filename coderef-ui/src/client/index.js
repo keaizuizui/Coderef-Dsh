@@ -16,7 +16,7 @@ import { fetchMarks } from './testenv-bridge.js'
 /** @typedef {import('../harness-api.js').PlugContext} PlugContext */
 
 /** dsh.client.inject：平台按服务名注入，与上游包名无关。 */
-export const inject = ['slots', 'sidebarRightTabs', 'sidebarRight', 'sessions', 'remote', 'remote.session']
+export const inject = ['slots', 'sidebarRightTabs', 'sidebarRight', 'sessions', 'remote']
 
 /** wire 名 → 卡片组件 + effect key。三个名字都是真调用名，占用即替换 generic row。 */
 const TOOL_CARDS = [
@@ -91,6 +91,24 @@ const ASSISTANT_CSS = `
 .coderef-assistant__stamp{font-size:11px;opacity:.5;margin-top:6px}
 .coderef-assistant__tab-title{font-size:13px}
 .coderef-assistant__guide{display:block;width:100%;text-align:left;padding:12px;border:1px solid rgba(128,128,128,.3);border-radius:8px;background:transparent;color:inherit;cursor:pointer;font:inherit}
+.coderef-canvas-list{display:flex;flex-direction:column;gap:6px}
+.coderef-canvas-list__head{display:flex;align-items:center;gap:6px}
+.coderef-canvas-list__title{font-weight:600;font-size:12px;opacity:.62;letter-spacing:.02em}
+.coderef-canvas-list__count{font-size:11px;opacity:.5}
+.coderef-canvas-list__refresh{margin-left:auto;font-size:11px;padding:1px 8px;border:1px solid rgba(128,128,128,.4);border-radius:999px;background:transparent;color:inherit;cursor:pointer}
+.coderef-canvas-list__refresh:hover{border-color:rgba(128,128,128,.65)}
+.coderef-canvas-list__row{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;width:100%;text-align:left;padding:5px 8px;border:1px solid rgba(128,128,128,.24);border-radius:8px;background:transparent;color:inherit;cursor:pointer;font:inherit}
+.coderef-canvas-list__row:hover{border-color:rgba(128,128,128,.55)}
+.coderef-canvas-list__name{font-size:12px;font-weight:600;word-break:break-all}
+.coderef-canvas-list__mode{font-size:10.5px;padding:0 6px;border-radius:999px;border:1px solid currentColor;opacity:.7;white-space:nowrap}
+.coderef-canvas-list__row[data-mode="declared"] .coderef-canvas-list__mode{color:#15803d}
+.coderef-canvas-list__row[data-mode="heuristic"] .coderef-canvas-list__mode{color:#b45309}
+.coderef-canvas-list__row[data-parse-ok="false"] .coderef-canvas-list__name{opacity:.75}
+.coderef-canvas-list__meta{flex-basis:100%;font-size:11px;opacity:.55;line-height:1.45}
+.coderef-canvas-list__hint{font-size:11.5px;opacity:.6;line-height:1.5}
+.coderef-canvas-list__hint.is-error{opacity:.8;border-left:2px solid #c0392b;padding-left:8px}
+.coderef-canvas-list__hint.is-warn{opacity:.75}
+.coderef-canvas-list__note{font-size:10.5px;opacity:.5;line-height:1.45}
 .coderef-assistant__guide:hover{border-color:rgba(128,128,128,.55)}
 .coderef-assistant__guide-title{font-weight:600;font-size:13px;margin-bottom:4px}
 .coderef-assistant__guide-desc{font-size:12px;opacity:.65}
@@ -158,13 +176,29 @@ export function apply(ctx) {
         text: `观察没能启动：${message}`, at: Date.now(),
       })
     }
+    // `remote.session` 是 API 网关按命名空间提供的服务；有些 assembly（本仓实测的
+    // web profile）没有选它。inject 里声明它会永久等一个不存在的服务、整个插件
+    // 都不激活，所以这里用 unchecked 读取：拿不到就如实说观察器不可用，侧栏照常。
+    const remoteSession = () => {
+      try {
+        if (typeof ctx.get === 'function') {
+          const found = ctx.get('remote.session')
+          if (found !== undefined && found !== null) return found
+        }
+      } catch { /* 未选该 namespace */ }
+      try { return ctx.remote?.session } catch { return undefined }
+    }
     try {
       observe(
       {
         async follow(request, signal) {
+          const namespace = remoteSession()
+          if (namespace === undefined || typeof namespace.follow !== 'function') {
+            throw new Error('宿主没有提供 remote.session（观察器不可用，侧栏其它内容不受影响）')
+          }
           return ctx.remote.$stream({
             name: 'coderef observer',
-            open: inner => ctx.remote.session.follow(request, inner),
+            open: inner => namespace.follow(request, inner),
             ended: () => new Error('coderef observer: session stream ended'),
             carrierFailed: () => {},
           })
@@ -229,17 +263,28 @@ export function apply(ctx) {
     return hooks
   }
 
-  // 用系统默认程序打开一个工作区内的文件（人话报告页 / 业务画布页）。
-  // 走 session/openWorkspacePath：路径由 Host 解析，Client 不直接碰文件系统。
-  const openWorkspacePath = async (path) => {
+  // 打开工作区文件：复用宿主已验证的通路。
+  //
+  // dsh 0.2.3 起 `session/openWorkspacePath` 已被移除（原生文件操作搬到
+  // desktopFiles），0.3 里对侧栏真正可用的是 `sidebarRight.openResource`——
+  // 聊天里的 `openFile` 就是它：把文件地址交给右侧栏的资源标签打开
+  // （Web 下渲染在侧栏/iframe 里）。这里不碰文件系统，只构造同一个地址。
+  const encodeSegment = segment => encodeURIComponent(segment).replace(/%3A/gi, ':')
+  const fileAddress = (sessionId, path) => {
+    const normalized = String(path ?? '').replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
+    const encoded = normalized.split('/').map(encodeSegment).join('/')
+    return `dsh-resource://file/session/${encodeSegment(sessionId)}/${encoded}`
+  }
+  const openFileFor = (sessionId) => async (path) => {
     try {
-      const remote = ctx.remote?.session
-      if (remote === undefined || typeof remote.openWorkspacePath !== 'function') {
+      if (typeof path !== 'string' || path.trim().length === 0) {
+        return { ok: false, error: '没有可打开的文件路径' }
+      }
+      if (typeof ctx.sidebarRight?.openResource !== 'function') {
         return { ok: false, error: '当前宿主不支持打开文件' }
       }
-      const result = await remote.openWorkspacePath({ path })
-      const failed = result !== null && typeof result === 'object' && result.ok === false
-      return failed ? { ok: false, error: String(result.error ?? '打开失败') } : { ok: true }
+      ctx.sidebarRight.openResource(fileAddress(sessionId, path.trim()))
+      return { ok: true }
     } catch (error) {
       return { ok: false, error: String(error?.message ?? error) }
     }
@@ -257,7 +302,7 @@ export function apply(ctx) {
       if (session === undefined) return Promise.resolve({ ok: false, error: '这个会话没连上，先刷新试试' })
       return sendPrompt(session, text)
     },
-    openPath: openWorkspacePath,
+    openFile: openFileFor(sessionId),
     hooks: {
       assistant: hooksFor(sessionId),
     },
@@ -267,7 +312,7 @@ export function apply(ctx) {
     id: SIDEBAR.TAB_KIND,
     kind: SIDEBAR.TAB_KIND,
     multiple: false,
-    priority: 'normal',
+    priority: 'extension',
     title: () => '项目助理',
     guide: [{
       id: 'open-assistant',
@@ -298,9 +343,10 @@ export function apply(ctx) {
         key: wireName,
         locale: 'coderefUi',
         // 卡片要把结果写进按会话分桶的快照，侧栏助理才能读到。
-        // 画布卡片还要「打开画布」：openPath 由入口注入，卡片不碰文件系统。
+        // 画布卡片还要「打开画布」：openFile 由入口注入（与宿主聊天 openFile 同一接缝），
+        // 卡片不碰文件系统。宿主自己也会给 toolview 提供 openFile，优先用宿主的。
         inject: (sessionId) => (wireName === 'coderef_canvas_board'
-          ? { sessionId, openPath: openWorkspacePath }
+          ? { sessionId, openFile: openFileFor(sessionId) }
           : { sessionId }),
       }, Card),
       effectKey,

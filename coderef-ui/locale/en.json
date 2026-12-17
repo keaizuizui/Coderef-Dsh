@@ -61,6 +61,21 @@
     "canvas.noText": "No canvas result was returned; no conclusion yet.",
     "canvas.open": "Open canvas",
     "canvas.openFailed": "Open failed: ",
-    "canvas.expand": "Show data boundaries"
+    "canvas.expand": "Show data boundaries",
+    "canvasList.title": "Canvases",
+    "canvasList.refresh": "Refresh",
+    "canvasList.count": "{count} file(s)",
+    "canvasList.loading": "Reading the canvas list…",
+    "canvasList.empty": "No canvas yet",
+    "canvasList.emptyHint": "Ask me to \"draw a business canvas\" and I will generate it under .coderef/canvas/ and list it here.",
+    "canvasList.unreadable": "Cannot read the canvas list: {reason}",
+    "canvasList.unreadableNote": "This is \"cannot read\", not \"no canvas\".",
+    "canvasList.missing": "This host has no canvas-list endpoint (that does not mean there is no canvas).",
+    "canvasList.parseFailed": "Counts unreadable",
+    "canvasList.modeDeclared": "Human-declared",
+    "canvasList.modeHeuristic": "Heuristic",
+    "canvasList.modeUnknown": "Unknown basis",
+    "canvasList.openFailed": "Open failed: ",
+    "canvasList.counts": "boards {boards} · cards {cards} · arrows {arrows}"
   }
 }

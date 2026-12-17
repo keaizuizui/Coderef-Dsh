@@ -16,11 +16,13 @@ import {
 import { setStateHidden } from './store.js'
 import { SIDEBAR, useEffect, useRef, useState } from '../harness-api.js'
 import { buildEnvLine, buildEnvNote } from './testenv-bridge.js'
+import { CanvasList } from './canvas-list.js'
 
 
 /** 内置文案：dsh 只加载 conversation namespace，自定义 locale 不加载时 t() 会返回 key。 */
 const COPIES = {
   'assistant.title': '项目助理',
+  'canvasList.title': '画布',
   'assistant.guideDesc': '这个项目的情况、我注意到的事、以及数字从哪来。',
   'assistant.states': '项目状态',
   'assistant.overview': '这个项目现在怎么样',
@@ -248,7 +250,7 @@ export function AssistantBody(props) {
         // 关掉/打开只改「看不看」：states 原样留在快照里，再打开立刻是当前值。
         onToggleHidden: key => setStateHidden(props.sessionId, key, !hiddenStates.includes(key)),
         onOpenPage: async (path) => {
-          const result = await props.openPath?.(path)
+          const result = await props.openFile?.(path)
           if (result !== undefined && result.ok === false) {
             setNotice(`打开失败：${result.error ?? '未知原因'}`)
           }
@@ -383,6 +385,15 @@ export function AssistantBody(props) {
 
   return h('div', { className: 'coderef-assistant' },
     stateSection,
+    // 画布列表放在四态之后：四态四行不被挤掉，画布是「这个项目生成过什么」的常驻入口，
+    // 不依赖对话里那张可能被折叠的工具卡。
+    section(t('canvasList.title'), CanvasList({
+      sessionId: props.sessionId,
+      openFile: props.openFile,
+      t: props.t,
+      // 快照变了就重读一次：工具调用结束会写 store，列表因此不需要手动刷新也能更新。
+      refreshToken: snapshot?.at ?? 0,
+    })),
     section(t('assistant.overview'), ...overview),
     section(t('assistant.observations'), ...observations),
     section(t('assistant.provenance'), ...provenance),

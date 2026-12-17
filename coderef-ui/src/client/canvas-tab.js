@@ -4,7 +4,7 @@
  * 侧栏/对话里不做内嵌画布（12b §一.7：不做侧栏内嵌），这里只做三件事：
  *   1. 把人话摘要翻成一行结论（板/卡/箭头/冲突/回放）；
  *   2. 明示口径：人写的 target_arch 还是启发式；
- *   3. 给一个「打开画布」按钮，走 openPath（由入口注入，Client 不直接碰文件系统）。
+ *   3. 给一个「打开画布」按钮，走 openFile（宿主/入口注入，Client 不直接碰文件系统）。
  *
  * 纪律：
  *   - 打不开就把错误写回卡片，不静默；
@@ -64,7 +64,7 @@ export function parseCanvasReport(text) {
 
 /**
  * 结果卡。
- * @param {any} props tool.call.toolview 的 owner props（content / isError / error / inspect / t / openPath）
+ * @param {any} props tool.call.toolview 的 owner props（content / isError / error / inspect / t / openFile）
  */
 export function CanvasCard(props) {
   const t = makeT(props?.t)
@@ -101,12 +101,10 @@ export function CanvasCard(props) {
       h('pre', { className: 'coderef-card__raw' }, text || (isError ? String(error ?? '') : t('canvas.noText')))),
   ]
 
-  // dsh 0.3 的 toolview owner 直接提供 openFile（宿主文件打开器，Web 下会开 blob 页）；
-  // 旧版/独立注入路径仍保留 openPath（走 remote.openWorkspacePath）。优先用宿主给的，
-  // 因为它才是当前宿主真正实现的那条接缝。
-  const open = typeof props?.openFile === 'function'
-    ? props.openFile
-    : (typeof props?.openPath === 'function' ? props.openPath : null)
+  // dsh 0.3 的 toolview owner 直接提供 openFile（宿主文件打开器）；独立注入时入口
+  // 也会给同名回调（同一个 sidebarRight.openResource 接缝）。0.3 已没有
+  // remote.openWorkspacePath，所以不再保留那条回退。
+  const open = typeof props?.openFile === 'function' ? props.openFile : null
 
   if (parsed !== null && parsed.path.length > 0 && open !== null) {
     children.push(h('button', {

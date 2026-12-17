@@ -61,6 +61,21 @@
     "canvas.noText": "这次没有拿到画布结果，先不下结论。",
     "canvas.open": "打开画布",
     "canvas.openFailed": "打开失败：",
-    "canvas.expand": "点开看数据边界"
+    "canvas.expand": "点开看数据边界",
+    "canvasList.title": "画布",
+    "canvasList.refresh": "刷新",
+    "canvasList.count": "{count} 份",
+    "canvasList.loading": "正在读画布列表…",
+    "canvasList.empty": "还没有画布",
+    "canvasList.emptyHint": "对我说「画一张业务画布」，我会生成到 .coderef/canvas/ 并列在这里。",
+    "canvasList.unreadable": "读不到画布列表：{reason}",
+    "canvasList.unreadableNote": "这是「读不到」，不是「没有画布」。",
+    "canvasList.missing": "当前宿主没有画布列表接口（不是没有画布）。",
+    "canvasList.parseFailed": "计数读不出来",
+    "canvasList.modeDeclared": "人写口径",
+    "canvasList.modeHeuristic": "启发式",
+    "canvasList.modeUnknown": "口径未知",
+    "canvasList.openFailed": "打开失败：",
+    "canvasList.counts": "板 {boards} · 卡 {cards} · 方向 {arrows}"
   }
 }
