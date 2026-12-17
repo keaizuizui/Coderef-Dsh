@@ -15,6 +15,7 @@ SQLite 存储：节点（函数/类/模块/配置/常量/路由）+ 边（CALLS/
 
 import os, json, hashlib, sqlite3, csv, time, re
 import threading
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime
 from dataclasses import dataclass, field
@@ -348,9 +349,13 @@ def _kg_function_node(rel: str, module_key: str, func) -> KGNode:
                "return_type": getattr(func, "return_type", "") or ""})
 
 
-def _kg_class_node(rel: str, module_key: str, cls) -> KGNode:
-    """构造类节点（class:<相对路径>:<类名>）"""
-    cid = f"class:{module_key}:{cls.name}"
+def _kg_class_node(rel: str, module_key: str, cls, cid: str = "") -> KGNode:
+    """构造类节点（class:<相对路径>:<类名>）
+
+    cid 由调用方按同名声明去歧义后传入（见 _ast_class_ids）；不传时沿用
+    默认 id，保持结构分析（Python）路径的既有口径不变。
+    """
+    cid = cid or f"class:{module_key}:{cls.name}"
     return KGNode(
         id=cid, type="class", name=cls.name,
         file_path=rel,
@@ -361,9 +366,15 @@ def _kg_class_node(rel: str, module_key: str, cls) -> KGNode:
                "doc": (getattr(cls, "docstring", "") or "")[:200]})
 
 
-def _kg_method_node(rel: str, module_key: str, cls, m) -> KGNode:
-    """构造方法节点（method:<相对路径>:<类名>.<方法名>）"""
-    mid = f"method:{module_key}:{cls.name}.{m.name}"
+def _kg_method_node(rel: str, module_key: str, cls, m,
+                    owner: str = "") -> KGNode:
+    """构造方法节点（method:<相对路径>:<类名>.<方法名>）
+
+    owner 是类节点 id 里冒号后的类 token（同名声明可能带 #kind@行号 后缀）；
+    不传时用类名，保持未去歧义时的既有 id。
+    """
+    token = owner or cls.name
+    mid = f"method:{module_key}:{token}.{m.name}"
     return KGNode(
         id=mid, type="method", name=f"{cls.name}.{m.name}",
         file_path=rel,
@@ -372,6 +383,43 @@ def _kg_method_node(rel: str, module_key: str, cls, m) -> KGNode:
         props={"params": getattr(m, "parameters", []),
                "return_type": getattr(m, "return_type", "") or "",
                "doc": (getattr(m, "docstring", "") or "")[:200]})
+
+
+def _ast_class_ids(module_key: str, classes) -> Dict[int, str]:
+    """为一批 AST 类型声明分配唯一节点 id（按对象身份返回映射）。
+
+    默认 id 仍是 `class:<模块key>:<名>`；同一模块内出现同名声明时（namespace
+    内外的同名类型、TS 声明合并、同文件 class 与 interface 同名等）追加
+    `#<kind>@<起始行>` 区分种类与作用域，避免 INSERT OR REPLACE 把多份声明
+    合并成一个节点（zod 实测 1778 份声明只落 1636 个节点，142 份被吞）。
+    极端情况下 kind/行号仍相同，再补 `~序号`，保证 id 一定唯一且顺序确定。
+    """
+    valid = [c for c in (classes or ())
+             if getattr(c, "name", "") and c.name != "<anonymous>"]
+    name_counts = Counter(c.name for c in valid)
+    ids: Dict[int, str] = {}
+    used: set = set()
+    for cls in valid:
+        name = cls.name
+        if name_counts[name] > 1:
+            kind = getattr(cls, "kind", "class") or "class"
+            line = int(getattr(cls, "start_line", 0) or 0)
+            base = f"class:{module_key}:{name}#{kind}@{line}"
+        else:
+            base = f"class:{module_key}:{name}"
+        cid, seq = base, 2
+        while cid in used:
+            cid = f"{base}~{seq}"
+            seq += 1
+        used.add(cid)
+        ids[id(cls)] = cid
+    return ids
+
+
+def _class_owner_token(module_key: str, class_id: str) -> str:
+    """类节点 id → 方法 id 里的类 token（去掉 `class:<模块>:` 前缀）。"""
+    prefix = f"class:{module_key}:"
+    return class_id[len(prefix):] if class_id.startswith(prefix) else class_id
 
 
 def _resolve_import_target(imp: str, mod_ids: set) -> str:
@@ -946,6 +994,10 @@ class CodeKnowledgeGraph:
             module_key = _module_key(self.project_path, file_path)
             rel = file_path
             import_scope = self._build_import_scope(ar, module_key)
+            # 同名声明去歧义后的类 id：调用归属与变量宿主推导都要用同一份映射，
+            # 否则命名空间里的同名类型会互相覆盖或定位到错误方法节点。
+            class_ids = _ast_class_ids(
+                module_key, getattr(ar, "classes", None) or ())
 
             # 变量宿主类推导：从 import（模块级 + 方法体内局部）+ 实例化赋值
             # 建立「(变量名, 作用域) → (宿主类, 模块)」映射，供 obj.method() 调用解析目标类
@@ -956,7 +1008,8 @@ class CodeKnowledgeGraph:
                 # 尝试找到调用所在的函数（nodes 表行号优先，AST 结构兜底）
                 caller_id = self._find_containing_node(rel, call.line)
                 if not caller_id:
-                    caller_id = self._ast_containing_method_id(ar, module_key, call.line)
+                    caller_id = self._ast_containing_method_id(
+                        ar, module_key, call.line, class_ids)
                 elif caller_id.startswith("class:"):
                     # 命中类节点说明调用位于类体内，但方法节点行号缺失/不准
                     # （如结构分析未收录该方法）时，类节点会把调用者粗化到类，
@@ -964,7 +1017,7 @@ class CodeKnowledgeGraph:
                     # 定位到具体方法节点（且该节点确实已注册）才替换；否则保留
                     # 类节点，不退化成更粗的 module。
                     _ast_caller = self._ast_containing_method_id(
-                        ar, module_key, call.line)
+                        ar, module_key, call.line, class_ids)
                     if _ast_caller and self._node_exists(_ast_caller):
                         caller_id = _ast_caller
                 if not caller_id:
@@ -1043,22 +1096,27 @@ class CodeKnowledgeGraph:
             if self._is_excluded(file_path):
                 continue
             module_key = _module_key(self.project_path, file_path)
-            for cls in getattr(ar, "classes", None) or ():
+            classes = list(getattr(ar, "classes", None) or ())
+            class_ids = _ast_class_ids(module_key, classes)
+            for cls in classes:
                 name = getattr(cls, "name", "")
                 if not name or name == "<anonymous>":
                     continue
-                cid = f"class:{module_key}:{name}"
+                cid = class_ids.get(id(cls)) or f"class:{module_key}:{name}"
                 if not self._node_exists(cid):
-                    self._upsert_node(_kg_class_node(file_path, module_key, cls))
+                    self._upsert_node(_kg_class_node(
+                        file_path, module_key, cls, cid=cid))
                     n += 1
+                owner = _class_owner_token(module_key, cid)
                 for m in getattr(cls, "methods", None) or ():
                     mname = getattr(m, "name", "")
                     if not mname or mname == "<anonymous>":
                         continue
-                    mid = f"method:{module_key}:{name}.{mname}"
+                    mid = f"method:{module_key}:{owner}.{mname}"
                     if self._node_exists(mid):
                         continue
-                    self._upsert_node(_kg_method_node(file_path, module_key, cls, m))
+                    self._upsert_node(_kg_method_node(
+                        file_path, module_key, cls, m, owner=owner))
                     n += 1
             for func in getattr(ar, "functions", None) or ():
                 if getattr(func, "is_method", False):
@@ -1117,7 +1175,8 @@ class CodeKnowledgeGraph:
             return 1
 
         # 类名 → 类节点 id：跨文件基类必须先收齐再建 INHERITS，否则被继承方
-        # 在后面的文件里时会漏边。
+        # 在后面的文件里时会漏边。同一模块有同名声明时 id 带 #kind@行号，
+        # 基类名无法唯一指向某一份声明，这里只登记能从类名无歧义命中的节点。
         ast_class_ids: Dict[str, str] = {}
         for file_path, ar in ast_results.items():
             if only_files is not None and self._norm_path(file_path) not in only_files:
@@ -1125,11 +1184,13 @@ class CodeKnowledgeGraph:
             if self._is_excluded(file_path):
                 continue
             module_key = _module_key(self.project_path, file_path)
-            for cls in getattr(ar, "classes", None) or ():
+            classes = list(getattr(ar, "classes", None) or ())
+            class_ids = _ast_class_ids(module_key, classes)
+            for cls in classes:
                 name = getattr(cls, "name", "")
                 if not name or name == "<anonymous>":
                     continue
-                cid = f"class:{module_key}:{name}"
+                cid = class_ids.get(id(cls)) or f"class:{module_key}:{name}"
                 if self._node_exists(cid):
                     ast_class_ids.setdefault(name, cid)
 
@@ -1141,12 +1202,14 @@ class CodeKnowledgeGraph:
             module_key = _module_key(self.project_path, file_path)
             module_id = f"mod:{module_key}"
             has_module = self._node_exists(module_id)
+            classes = list(getattr(ar, "classes", None) or ())
+            class_ids = _ast_class_ids(module_key, classes)
 
-            for cls in getattr(ar, "classes", None) or ():
+            for cls in classes:
                 name = getattr(cls, "name", "")
                 if not name or name == "<anonymous>":
                     continue
-                cid = f"class:{module_key}:{name}"
+                cid = class_ids.get(id(cls)) or f"class:{module_key}:{name}"
                 if not self._node_exists(cid):
                     continue
                 if has_module:
@@ -1157,11 +1220,12 @@ class CodeKnowledgeGraph:
                     base_id = ast_class_ids.get(str(base).split(".")[-1])
                     if base_id:
                         e += add_edge(cid, base_id, "INHERITS")
+                owner = _class_owner_token(module_key, cid)
                 for m in getattr(cls, "methods", None) or ():
                     mname = getattr(m, "name", "")
                     if not mname or mname == "<anonymous>":
                         continue
-                    mid = f"method:{module_key}:{name}.{mname}"
+                    mid = f"method:{module_key}:{owner}.{mname}"
                     if self._node_exists(mid):
                         e += add_edge(cid, mid, "CONTAINS")
 
@@ -1599,10 +1663,13 @@ class CodeKnowledgeGraph:
                     class_to_module.setdefault(nm, imp.module)
         var_host: Dict[Tuple[str, str], Tuple[str, str]] = {}
         mod_scope = f"mod:{module_key}"
+        class_ids = _ast_class_ids(
+            module_key, getattr(ar, "classes", None) or ())
         for a in getattr(ar, "assignments", []):
             self._record_var_host(var_host, class_to_module, a, mod_scope)
         for a in getattr(ar, "local_assignments", []):
-            scope = self._ast_containing_method_id(ar, module_key, a.line) or mod_scope
+            scope = self._ast_containing_method_id(
+                ar, module_key, a.line, class_ids) or mod_scope
             self._record_var_host(var_host, class_to_module, a, scope)
         return var_host
 
@@ -1630,16 +1697,25 @@ class CodeKnowledgeGraph:
             var_host[(a.target, scope)] = (cls_name, mod)
 
     def _ast_containing_method_id(self, ar, module_key: str,
-                                  line: int) -> Optional[str]:
+                                  line: int, class_ids=None) -> Optional[str]:
         """从 AstFileResult 的函数/类行号定位调用所在方法节点 id。
 
         nodes 表行号缺失/不准时（如测试夹具手动建节点未覆盖调用行）兜底：
         AstFileResult 的 classes/functions 行号来自真实 AST，区间准确。
+        class_ids 为 _ast_class_ids 的结果；同名声明需要带作用域后缀才能
+        命中已注册的方法节点。
         """
-        for cls in getattr(ar, "classes", []):
+        classes = list(getattr(ar, "classes", None) or ())
+        if class_ids is None:
+            class_ids = _ast_class_ids(module_key, classes)
+        for cls in classes:
+            cid = class_ids.get(id(cls))
+            if not cid:
+                continue
+            owner = _class_owner_token(module_key, cid)
             for m in getattr(cls, "methods", []):
                 if m.start_line <= line <= m.end_line:
-                    return f"method:{module_key}:{cls.name}.{m.name}"
+                    return f"method:{module_key}:{owner}.{m.name}"
         for f in getattr(ar, "functions", []):
             if f.start_line <= line <= f.end_line:
                 return f"func:{module_key}:{f.name}"
