@@ -8,8 +8,8 @@
  *   - 路径守卫复用 `arch-canvas.js` 的 `isCanvasPath`，不另写一套。
  */
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { isCanvasPath, resolveCanvasOutput } from '../tools/declarations/arch-canvas.js'
 
@@ -62,6 +62,19 @@ export function writeCanvas({
   const jsonPath = join(canvasDir, BOARD_DATA_FILE)
 
   mkdirSync(canvasDir, { recursive: true })
+  const escape = canvasDirEscapeReason(canvasDir)
+  if (escape !== null) {
+    return {
+      ok: false,
+      reason: escape,
+      fingerprint: '',
+      htmlPath,
+      jsonPath: '',
+      htmlBytes: 0,
+      jsonBytes: 0,
+      written: false,
+    }
+  }
   const wroteHtml = writeIfChanged(htmlPath, html, { exists, writeFile })
   const wroteJson = writeIfChanged(jsonPath, jsonText, { exists, writeFile })
   const written = wroteHtml || wroteJson
@@ -75,6 +88,35 @@ export function writeCanvas({
     jsonBytes: Buffer.byteLength(jsonText, 'utf8'),
     written,
   }
+}
+
+/**
+ * 目标目录的真实路径是否还在项目根内。
+ *
+ * 词法前缀比较挡不住软链：`.coderef/canvas` 可以是一个指向项目外的目录软链，
+ * `resolve()` 仍会得到「项目内」的样子。这里在 mkdir 之后、写任何文件之前
+ * 做 realpath，按真实落点判断。
+ *
+ * @param {string} canvasDir `<项目根>/.coderef/canvas` 的绝对路径
+ * @returns {string | null} 越界原因；在项目内返回 null
+ */
+function canvasDirEscapeReason(canvasDir) {
+  const projectRoot = resolve(canvasDir, '..', '..')
+  let realRoot
+  let realCanvas
+  try {
+    realRoot = realpathSync(projectRoot)
+    realCanvas = realpathSync(canvasDir)
+  } catch (error) {
+    return `画布目录无法解析真实路径：${canvasDir}（${String(error?.message ?? error)}）。`
+      + '请确认 `.coderef/canvas` 是项目内的真实目录，而不是断链或指向不可读位置的软链。'
+  }
+  const rel = relative(realRoot, realCanvas)
+  if (rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))) return null
+  return `画布目录的真实路径跑出了项目根：${realCanvas}（项目根 ${realRoot}）。`
+    + '`.coderef` 或 `.coderef/canvas` 很可能被软链到了项目外（例如集中缓存）。'
+    + '请删掉该软链，让画布写回项目内的 `.coderef/canvas/`；'
+    + '如确实需要集中缓存，请在项目内生成后再由你自己同步——工具不会替你写到项目外。'
 }
 
 /** 内容相同就不写；不同则 `.tmp` → rename（不暴露半截文件）。 */

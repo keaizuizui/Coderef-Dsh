@@ -2,7 +2,7 @@
  * R6：落盘与指纹（同输入同字节 / 原子写 / 路径守卫 / 不重复写）。
  */
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -82,6 +82,38 @@ check('6. 写出来的 HTML 带指纹注释，能对回 boards.json 的内容', 
   const json = readFileSync(join(canvasDir, 'boards.json'), 'utf8')
   const fingerprint = fingerprintOf(json)
   assert.match(html, new RegExp(`coderef-canvas:${fingerprint}`))
+})
+
+check('7. .coderef/canvas 软链到项目外 → 写盘前拒绝，项目外不落任何文件', () => {
+  const realRoot = mkdtempSync(join(tmpdir(), 'coderef-canvas-link-root-'))
+  const outside = mkdtempSync(join(tmpdir(), 'coderef-canvas-link-out-'))
+  try {
+    mkdirSync(join(realRoot, '.coderef'), { recursive: true })
+    const linkedCanvas = join(realRoot, '.coderef', 'canvas')
+    let linked = false
+    try {
+      symlinkSync(outside, linkedCanvas, process.platform === 'win32' ? 'junction' : 'dir')
+      linked = true
+    } catch (error) {
+      console.log(`    （符号链接不可创建，跳过该子项：${String(error?.message ?? error)}）`)
+    }
+    if (linked) {
+      const result = writeCanvas({
+        canvasDir: linkedCanvas,
+        output: 'boards.html',
+        model,
+        render: renderBoardPage,
+      })
+      assert.equal(result.ok, false)
+      assert.match(result.reason, /项目根|软链/)
+      assert.match(result.reason, /\.coderef\/canvas/)
+      assert.equal(existsSync(join(outside, 'boards.html')), false, '项目外不得落盘')
+      assert.equal(existsSync(join(outside, 'boards.json')), false, '项目外不得落盘')
+    }
+  } finally {
+    rmSync(realRoot, { recursive: true, force: true })
+    rmSync(outside, { recursive: true, force: true })
+  }
 })
 
 console.log(`\n${passed} checks passed`)
