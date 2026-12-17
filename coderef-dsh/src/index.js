@@ -1845,7 +1845,7 @@ export async function apply(ctx, config = {}) {
           // 现在统一由 auditTally 算，侧栏直接把它的结果贴出来。
           const rawState = reportProbe.status()
           const reportState = rawState.available === true
-            ? { ...rawState, tally: auditTally(reportProbe.allFindings()) }
+            ? { ...rawState, tally: auditTally(reportProbe.allFindings(), reportProbe.fpMatcher()) }
             : rawState
           // 创新传播：**从人话报告里挖**，不再独立扫一遍代码。
           //

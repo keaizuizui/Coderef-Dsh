@@ -1,21 +1,19 @@
 /**
- * 已知误报规则的种子表（不是运行时真源）。
+ * 已知误报规则的种子表（**只是种子**，运行时以 fp-store 为准）。
  *
- * **只是种子**：这里登记的是本项目实测过、写死在发布物里的两条结论；运行时
- * 真正的误报判定以 `observation/rule-ledger.js` 的人判记录（`.coderef/dsh/
- * rule-verdicts.jsonl`，只由人跑 `scripts/rule-verdict.mjs` 写入）为准。
- * 两套登记台暂时各自存在、互相引用，不合并——白名单方案定下来之前，
- * 把「发布物里的种子」和「运行时的人判」揉成一份会制造第二个事实来源。
+ * 运行时真源是项目自己的 `.coderef/dsh/false-positives.json`（`report/fp-store.js`），
+ * 由人跑 `scripts/fp-entry.mjs` 写入；这里登记的两条是随发布物走的实测结论，
+ * 作为「还没登记时」的兜底种子，与 `observation/rule-ledger.js` 的人判记录互相引用。
  *
- * 三处都要用同一份清单：
+ * 三处都要用同一份判定：
  *   - 人话报告：把误报从「要你管」里拿掉（`report/tech-plain.js`）；
  *   - 常驻巡检：不把误报算进「要紧」（`resident/scan-probe.js`）；
  *   - 模型侧审计：**保留**原始条目，但给命中项打 `known_false_positive`
  *     标记（`tools/declarations/audit.js`）。
  *
- * 清单只按规则 ID 登记，不按文件/行：一条规则被判定为误报，是因为它的
+ * 种子只按规则 ID 登记，不按文件/行：一条规则被判定为误报，是因为它的
  * 判据在本项目里不成立（例如参数数组式调用拼不进 shell），不是
- * 因为某个位置特殊。按位置登记会让同一误报换个文件又冒出来。
+ * 因为某个位置特殊。按位置登记时请走 fp-store 的 `occurrence` 条目。
  */
 
 /** 规则 ID → 人话解释（本项目的实测结论，不随输入改变）。 */
@@ -55,29 +53,57 @@ export function isKnownFalsePositiveRule(ruleId) {
 }
 
 /**
+ * 把「项目登记者」的规则级条目并进标注集合。
+ * 只收 `rule` / `file` 这类能按规则 ID 定位的条目；`occurrence` 必须按指纹匹配，
+ * 不能凭正文里的 `[RULE-ID]` 就整条规则标注——那会把同规则的真问题一起标掉。
+ *
+ * @param {{ extraRules?: Array<{ rule_id?: unknown, label?: unknown, reason?: unknown }> }} [options]
+ * @returns {Map<string, { label: string, reason: string }>}
+ */
+function extraRuleMap(options = {}) {
+  const map = new Map()
+  const list = Array.isArray(options?.extraRules) ? options.extraRules : []
+  for (const raw of list) {
+    const ruleId = String(raw?.rule_id ?? '').trim().toUpperCase()
+    if (ruleId.length === 0 || isKnownFalsePositiveRule(ruleId) || map.has(ruleId)) continue
+    map.set(ruleId, {
+      label: typeof raw?.label === 'string' && raw.label.trim() ? raw.label.trim() : ruleId,
+      reason: typeof raw?.reason === 'string' && raw.reason.trim() ? raw.reason.trim() : '已登记为误报。',
+    })
+  }
+  return map
+}
+
+/**
  * 扫出报告里命中的已知误报规则，按规则聚合计数（同一行重复只算一次）。
  * @param {unknown} report
+ * @param {{ extraRules?: Array<{ rule_id?: unknown, label?: unknown, reason?: unknown }> }} [options]
  * @returns {Array<{ rule_id: string, label: string, count: number, reason: string }>}
  */
-export function scanKnownFalsePositives(report) {
+export function scanKnownFalsePositives(report, options = {}) {
   const source = typeof report === 'string' ? report : ''
   if (source.length === 0) return []
+  const extra = extraRuleMap(options)
   const counts = new Map()
   for (const line of source.split('\n')) {
     const seenOnLine = new Set()
     for (const match of line.matchAll(/\[([A-Za-z0-9][A-Za-z0-9-]*)\]/g)) {
       const ruleId = String(match[1]).toUpperCase()
-      if (!isKnownFalsePositiveRule(ruleId) || seenOnLine.has(ruleId)) continue
+      const known = isKnownFalsePositiveRule(ruleId) || extra.has(ruleId)
+      if (!known || seenOnLine.has(ruleId)) continue
       seenOnLine.add(ruleId)
       counts.set(ruleId, (counts.get(ruleId) ?? 0) + 1)
     }
   }
-  return [...counts.entries()].map(([ruleId, count]) => ({
-    rule_id: ruleId,
-    label: FP_LABELS[ruleId] || ruleId,
-    count,
-    reason: KNOWN_FALSE_POSITIVES[ruleId],
-  }))
+  return [...counts.entries()].map(([ruleId, count]) => {
+    const registered = extra.get(ruleId)
+    return {
+      rule_id: ruleId,
+      label: registered?.label || FP_LABELS[ruleId] || ruleId,
+      count,
+      reason: registered?.reason || KNOWN_FALSE_POSITIVES[ruleId],
+    }
+  })
 }
 
 /**
@@ -106,14 +132,15 @@ export function renderKnownFalsePositiveBlock(marks) {
  *   - 只认标题/行首方括号里的规则 ID，不做模糊匹配。
  *
  * @param {unknown} report
- * @param {{ summary?: boolean }} [options] summary=false 时只标注、不附小节
+ * @param {{ summary?: boolean, extraRules?: Array<{ rule_id?: unknown, label?: unknown, reason?: unknown }> }} [options]
+ *        summary=false 时只标注、不附小节；extraRules 来自项目 fp-store 的规则级条目
  * @returns {{ text: string, marks: Array<{ rule_id: string, label: string, count: number, reason: string }> }}
  */
 export function annotateKnownFalsePositives(report, options = {}) {
   const source = typeof report === 'string' ? report : ''
   if (source.length === 0) return { text: source, marks: [] }
 
-  const marks = scanKnownFalsePositives(source)
+  const marks = scanKnownFalsePositives(source, options)
   if (marks.length === 0) return { text: source, marks: [] }
 
   const known = new Set(marks.map(m => m.rule_id))

@@ -96,19 +96,30 @@ function markdownToHtml(markdown) {
  * @param {Record<string, unknown>} [input.chains] 各流程 status（probe/retrofit/asset/governance/resident）
  * @param {Record<string, unknown>} [input.meta] `{ project, scannedFiles, scanTs }`
  * @param {boolean} [input.askHuman] confirm 策略：false（auto）时报告不写「需要你拍板」
+ * @param {any} [input.fpMatcher] 项目误报登记表（fp-store 的 matcher）；不传则只用种子
+ * @param {string} [input.fpStoreError] 误报登记读取失败的原因；非空时报告头明说没有过滤
  * @returns {{ markdown: string, html: string, noise: {total:number, ignoreCount:number, realHigh:number} }}
  */
-export function assemblePlainReports({ health = {}, findings = [], dimensions = [], chains = {}, meta = {}, askHuman = true } = {}) {
+export function assemblePlainReports({
+  health = {},
+  findings = [],
+  dimensions = [],
+  chains = {},
+  meta = {},
+  askHuman = true,
+  fpMatcher = null,
+  fpStoreError = '',
+} = {}) {
   const safeMeta = meta && typeof meta === 'object' ? meta : {}
 
   // 降噪结论只算一次，喂给架构报告——这是三份报告不矛盾的关键。
-  const { stats, mustDecide } = classifyFindings(Array.isArray(findings) ? findings : [])
+  const { stats, mustDecide } = classifyFindings(Array.isArray(findings) ? findings : [], fpMatcher)
   const realHigh = mustDecide.filter(f => {
     const sev = String(f?.severity ?? '').toLowerCase()
     return sev === 'critical' || sev === 'blocker' || sev === 'high'
   }).length
 
-  const tech = renderTechReport(findings, safeMeta, askHuman)
+  const tech = renderTechReport(findings, { ...safeMeta, fpStoreError }, askHuman, fpMatcher)
   const arch = renderArchReport(health, dimensions, {
     ...safeMeta,
     noise: { verifiedHigh: realHigh, filtered: stats.ignoreCount, askHuman },

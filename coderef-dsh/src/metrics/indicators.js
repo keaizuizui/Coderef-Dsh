@@ -16,6 +16,7 @@ import { join } from 'node:path'
 
 import { createDenialLog } from '../observation/denial-log.js'
 import { createRuleLedger } from '../observation/rule-ledger.js'
+import { expiredEntries, loadFpStore, summarizeEntries } from '../report/fp-store.js'
 import { createMetricsCollector } from './collector.js'
 
 /** 本名指标名（中文，用户可见）。 */
@@ -331,9 +332,10 @@ export function renderReport(raw, action) {
 /**
  * 单条判据的账与生命周期结论（只读）。
  *
- * 数据源两处：`dsh-guard.jsonl`（拦下的命中）与 `.coderef/dsh/rule-events.jsonl`
- * （提醒 / 判不了）。误报判定只来自人跑的 `scripts/rule-verdict.mjs`——模型没有
- * 任何写入口，账本只出「该降 / 该撤 / 该留 / 再观察」。
+ * 数据源三处：`dsh-guard.jsonl`（拦下的命中）、`.coderef/dsh/rule-events.jsonl`
+ * （提醒 / 判不了）、`.coderef/dsh/false-positives.json`（误报登记的规模与过期）。
+ * 误报判定只来自人跑的 `scripts/fp-entry.mjs` / `scripts/rule-verdict.mjs`——
+ * 模型没有任何写入口，账本只出「该降 / 该撤 / 该留 / 再观察」。
  *
  * @param {{ root: string | (() => string) }} options
  * @returns {string}
@@ -345,7 +347,45 @@ export function renderRuleLedgerReport({ root }) {
     dir: join(String(resolved), '.coderef', 'dsh'),
     readDenials: () => denialLog.read(),
   })
-  return ledger.report()
+  return `${ledger.report()}\n\n${renderFpStoreSection(String(resolved))}`
+}
+
+/**
+ * 误报登记的规模与过期提醒。读不出来必须明说，不能报「0 条误报」。
+ * @param {string} root
+ * @returns {string}
+ */
+function renderFpStoreSection(root) {
+  let store
+  try {
+    store = loadFpStore({ root })
+  } catch (error) {
+    return `【误报登记】读不回来：${String(error?.message ?? error)}\n`
+      + '本次不给出误报规模；已有登记暂时不可见，按「未登记」处理。'
+  }
+  if (!store.exists) {
+    return '【误报登记】还没有 false-positives.json：一条都没登记过（不是「没有误报」）。\n'
+      + '登记由人执行：node scripts/fp-entry.mjs add --rule <ID> --file <相对路径> --reason "为什么是误报"'
+  }
+  const summary = summarizeEntries(store.entries)
+  const lines = [
+    `【误报登记】共 ${summary.total} 条：生效 ${summary.byState.active} / 过期 ${summary.byState.expired} / 停用 ${summary.byState.disabled}`
+      + `（位置 ${summary.byKind.occurrence} / 规则 ${summary.byKind.rule} / 文件 ${summary.byKind.file}）`,
+  ]
+  const expired = expiredEntries(store.entries)
+  if (expired.length > 0) {
+    lines.push(`已过期 ${expired.length} 条，等你复核（过期条目只标注、不过滤）：`)
+    for (const entry of expired.slice(0, 20)) {
+      lines.push(`- ${entry.id ?? '?'}｜${entry.rule_id ?? '—'}｜到期 ${entry.expires_at ?? '?'}｜${short(entry.reason, 80)}`)
+    }
+    if (expired.length > 20) lines.push(`…另有 ${expired.length - 20} 条未列出`)
+  }
+  return lines.join('\n')
+}
+
+function short(value, limit) {
+  const text = typeof value === 'string' ? value.trim() : ''
+  return text.length > limit ? `${text.slice(0, limit)}…` : text
 }
 
 /**

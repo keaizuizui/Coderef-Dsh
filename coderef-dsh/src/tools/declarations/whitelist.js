@@ -148,17 +148,39 @@ export function shapeWhitelist(result) {
     const lines = [`误报白名单：${result.count ?? result.entries.length} 条已登记条目。`]
     if (result.entries.length === 0) {
       lines.push('当前没有登记任何误报条目——这条不能读成"没有误报"，只表示还没人登记过。')
+      lines.push('运行时误报登记以项目内 `.coderef/dsh/false-positives.json` 为准（人跑 scripts/fp-entry.mjs 登记）。')
     } else {
+      const dirOnly = []
+      const empty = []
       for (const entry of result.entries) {
+        const hasDir = Boolean(entry?.dir)
+        const hasMatch = Boolean(entry?.file) || Boolean(entry?.rule) || Boolean(entry?.category)
+        if (hasDir && !hasMatch) dirOnly.push(entry)
+        if (!hasDir && !hasMatch) empty.push(entry)
         const parts = []
         if (entry?.file) parts.push(`文件 ${entry.file}`)
         if (entry?.rule) parts.push(`规则 ${entry.rule}`)
         if (entry?.category) parts.push(`分类 ${entry.category}`)
         if (entry?.dir) parts.push(`目录 ${entry.dir}`)
-        lines.push(`- ${parts.join('，') || JSON.stringify(entry)}`)
+        const note = hasDir && !hasMatch ? '（仅目录排除，不是误报登记）' : ''
+        lines.push(`- ${parts.join('，') || JSON.stringify(entry)}${note}`)
+      }
+      // dir-only 条目最容易被误读成「这条误报被压掉了」：它只排除目录范围，
+      // 三个匹配条件全空时不得再命中任何发现（否则整份报告会被吞掉）。
+      if (dirOnly.length > 0) {
+        lines.push(
+          `注意：其中 ${dirOnly.length} 条只有 dir。它们只做目录级排除（不进图谱符号分析），`
+          + '不登记误报；这些目录里的发现仍会照常报出来。',
+        )
+      }
+      if (empty.length > 0) {
+        lines.push(
+          `注意：其中 ${empty.length} 条 file/rule/category/dir 全空，不匹配任何发现，`
+          + '已按「无效条目」处理（不会再吞掉整份报告）。',
+        )
       }
     }
-    lines.push('修改白名单需人工执行（本工具只读）。')
+    lines.push('修改白名单需人工执行（本工具只读）；误报登记请用 scripts/fp-entry.mjs。')
     return lines.join('\n')
   }
 

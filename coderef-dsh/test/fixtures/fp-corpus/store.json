@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "fpfixture-occurrence-rm",
+      "kind": "occurrence",
+      "rule_id": "AGENT-SEC-36",
+      "fingerprint": "467891328c7a8390",
+      "file": "cases/known-fp/cmd-array-rm.js",
+      "line_hint": 6,
+      "snippet": "execFileSync('rm', ['-rf', path])",
+      "reason": "参数数组式调用不经过 shell，外部输入拼不进命令，属实测误报",
+      "source": "migration",
+      "evidence": "test/fixtures/fp-corpus/cases/known-fp/cmd-array-rm.js:6",
+      "created_by": "fixture",
+      "created_at": "2026-12-17T00:00:00.000Z",
+      "expires_at": "2099-01-01T00:00:00.000Z",
+      "status": "active"
+    },
+    {
+      "id": "fpfixture-occurrence-tar",
+      "kind": "occurrence",
+      "rule_id": "AGENT-SEC-36",
+      "fingerprint": "7c9e0d51033a8f67",
+      "file": "cases/known-fp/cmd-array-tar.js",
+      "line_hint": 6,
+      "snippet": "execFileSync('tar', ['-czf', out, dir])",
+      "reason": "tar 参数为常量数组、不经过 shell，外部输入拼不进命令，属实测误报",
+      "source": "migration",
+      "evidence": "test/fixtures/fp-corpus/cases/known-fp/cmd-array-tar.js:6",
+      "created_by": "fixture",
+      "created_at": "2026-12-17T00:00:00.000Z",
+      "expires_at": "2099-01-01T00:00:00.000Z",
+      "status": "active"
+    },
+    {
+      "id": "fpfixture-file-session-key",
+      "kind": "file",
+      "rule_id": "IRON-SEC-01",
+      "fingerprint": "",
+      "file": "cases/known-fp/session-key.js",
+      "line_hint": 0,
+      "snippet": "",
+      "reason": "该文件里 turnKey 是会话轮次标识，不是密钥，整文件此规则属实测误报",
+      "source": "migration",
+      "evidence": "test/fixtures/fp-corpus/cases/known-fp/session-key.js:4",
+      "created_by": "fixture",
+      "created_at": "2026-12-17T00:00:00.000Z",
+      "expires_at": "2099-01-01T00:00:00.000Z",
+      "status": "active"
+    }
+  ]
+}

@@ -453,9 +453,10 @@ class OWASPCompliance:
              shared_filter.py:305 是它的包装。category 是自由字符串
              （cache_manager.py:68 的 AnalysisWhitelistEntry），而 OWASP 与审计
              对同一风险的叫法不同，所以调用方传入 OWASP 码、底层风险类别等别名。
-          2. wl_<hash>.json —— 审计侧误报白名单，pr_whitelist.py:434 读取，
-             pr_whitelist.py:22 按 file/rule/category 子串 AND 匹配；
-             与 coderef_audit 用同一套语义，避免只在审计侧被放过。
+          2. wl_<hash>.json —— 6.2.0 起**只保留目录范围排除**（dir）；
+             file/rule/category 不再作为误报登记（旧条目需迁移到项目
+             `.coderef/dsh/false-positives.json`）。保留这一次调用是为了让
+             dir 排除在 OWASP 侧同样生效，避免只在审计侧被放过。
         """
         from core.shared_filter import SharedFilter
         from core.pr_whitelist import whitelist_list, _match_whitelist

@@ -26,6 +26,7 @@ import {
   renderKnownFalsePositiveBlock,
   scanKnownFalsePositives,
 } from '../../report/known-false-positives.js'
+import { createFpMatcher } from '../../report/fp-store.js'
 import { createKernelTool } from '../factory.js'
 import { kernelErrorReason } from '../registry.js'
 import { SEVERITY_ORDER, severityRank } from '../../report/severity.js'
@@ -176,11 +177,16 @@ export function assertAuditResult(result) {
  * The kernel answers with a report, or spills a large payload to a file and
  * returns its path. Both are useful; neither should be silently truncated.
  * @param {any} response
+ * @param {any} [args]
+ * @param {string} [projectRoot]
  * @returns {string}
  */
 export function shape(response, args = {}, projectRoot = '') {
   if (typeof response === 'string') return response
   if (response === null || typeof response !== 'object') return '审计未返回结果。'
+
+  // 误报登记（项目内唯一真源）：读失败要在输出里明说，不能悄悄按「没有误报」处理。
+  const fp = fpContext(projectRoot)
 
   // 返回体整体被协议层 spill 时，summary/report/report_path 都在 file_path 里；
   // 不读回来就只能对着一句“结果较大”报 ?，等于把可行动信息丢在磁盘上。
@@ -191,30 +197,70 @@ export function shape(response, args = {}, projectRoot = '') {
     return `审计失败：${response.error ?? '内核未说明原因'}`
   }
 
-  if (args?.detail === 'findings') return shapeFindingsPage(response, args, projectRoot)
+  if (args?.detail === 'findings') return shapeFindingsPage(response, args, projectRoot, fp)
 
   // 没有 summary、也没有可读的明细文件时退回「报告正文」：这是已知误报原地
   // 标注的唯一呈现位置，默认改摘要不能让这条链路消失。
   if (!isObject(response.summary) && findingsFileFor(response, projectRoot) === null) {
-    return shapeReportBody(response)
+    return shapeReportBody(response, fp)
   }
-  return shapeAuditSummary(response, projectRoot)
+  return shapeAuditSummary(response, projectRoot, fp)
+}
+
+/**
+ * 读项目误报登记；没有项目根（单元测试/裸调用）时不读盘，也不报错。
+ *
+ * @param {string} projectRoot
+ * @returns {{ matcher: any | null, error: string }}
+ */
+function fpContext(projectRoot) {
+  const root = typeof projectRoot === 'string' ? projectRoot : ''
+  if (root.length === 0) return { matcher: null, error: '' }
+  try {
+    return { matcher: createFpMatcher({ root }), error: '' }
+  } catch (error) {
+    return { matcher: null, error: String(error?.message ?? error) }
+  }
+}
+
+const FP_ERROR_PREFIX = '误报登记读不回来'
+
+/** 项目登记里能按规则 ID 标注的条目（rule / file 粒度）。 */
+function ruleLevelEntries(fp) {
+  const active = Array.isArray(fp?.matcher?.active) ? fp.matcher.active : []
+  return active
+    .filter(entry => typeof entry?.rule_id === 'string' && entry.rule_id.length > 0 && entry.kind !== 'occurrence')
+    .map(entry => ({ rule_id: entry.rule_id, reason: entry.reason }))
+}
+
+/** 登记读取失败的显式说明；正常时返回空串（不给正常报告加噪音）。 */
+function fpErrorNote(fp) {
+  return fp?.error ? `\n\n${FP_ERROR_PREFIX}（${fp.error}）：本次没有应用任何误报过滤，已登记条目暂时不可见。` : ''
+}
+
+/** 已知误报规则清单：种子 + 项目登记（规则级），去重后给模型一个可读清单。 */
+function knownRuleIds(fp) {
+  const ids = new Set(Object.keys(KNOWN_FALSE_POSITIVES))
+  for (const entry of ruleLevelEntries(fp)) ids.add(entry.rule_id)
+  return [...ids]
 }
 
 /**
  * 报告正文分支：保留原始条目并就地标注已知误报，落盘时只给路径与规则清单。
  * @param {any} response
+ * @param {{ matcher: any | null, error: string }} [fp]
  * @returns {string}
  */
-export function shapeReportBody(response) {
+export function shapeReportBody(response, fp = { matcher: null, error: '' }) {
+  const extraRules = ruleLevelEntries(fp)
   if (typeof response.report !== 'string' || response.report.length === 0) {
     return [
       `结果较大（${response.chars ?? '?'} 字符），内核已落盘：`,
       typeof response.file_path === 'string' && response.file_path.length > 0
         ? response.file_path : '（内核未返回路径）',
       '请用 read 工具读取该文件；不要凭记忆复述审计结论。',
-      `已知误报规则（读到对应条目时按 known_false_positive 处理）：${Object.keys(KNOWN_FALSE_POSITIVES).join('、')}`,
-    ].join('\n')
+      `已知误报规则（读到对应条目时按 known_false_positive 处理）：${knownRuleIds(fp).join('、')}`,
+    ].join('\n') + fpErrorNote(fp)
   }
 
   const head = response.status === 'completed' ? '' : `[${response.status ?? '?'}] `
@@ -223,7 +269,7 @@ export function shapeReportBody(response) {
     : (typeof response.file_path === 'string' && response.file_path.length > 0 ? response.file_path : '')
   // 原始条目一条不删；命中的已知误报规则就地标注。
   // 有落盘报告时先不附小节，等读完完整报告再合并成一份，避免重复两段清单。
-  const annotation = annotateKnownFalsePositives(response.report, { summary: spilled.length === 0 })
+  const annotation = annotateKnownFalsePositives(response.report, { summary: spilled.length === 0, extraRules })
   let text = `${head}${annotation.text}`
   if (spilled.length > 0) {
     let full = ''
@@ -232,13 +278,13 @@ export function shapeReportBody(response) {
     } catch {
       full = ''
     }
-    const marks = full.length > 0 ? scanKnownFalsePositives(full) : annotation.marks
+    const marks = full.length > 0 ? scanKnownFalsePositives(full, { extraRules }) : annotation.marks
     if (marks.length > 0) {
       text += `\n\n完整报告已落盘：${spilled}（请用 read 工具查看；命中项按 known_false_positive 处理）`
       text += `\n\n${renderKnownFalsePositiveBlock(marks)}`
     }
   }
-  return text
+  return `${text}${fpErrorNote(fp)}`
 }
 
 /**
@@ -250,9 +296,10 @@ export function shapeReportBody(response) {
  *
  * @param {any} response
  * @param {string} projectRoot
+ * @param {{ matcher: any | null, error: string }} [fp]
  * @returns {string}
  */
-export function shapeAuditSummary(response, projectRoot = '') {
+export function shapeAuditSummary(response, projectRoot = '', fp = { matcher: null, error: '' }) {
   const summary = isObject(response.summary) ? response.summary : {}
   const located = locateFindings(response, projectRoot)
   const findingsPath = located.path
@@ -317,8 +364,9 @@ export function shapeAuditSummary(response, projectRoot = '') {
   lines.push('报告正文与 findings 明细未载入上下文；需要时按上面的方式分页取。')
 
   // 已知误报口径：摘要不内联报告，但模型仍要知道哪些规则在本项目里是误报。
-  const marks = scanKnownFalsePositives(reportTextOf(response))
+  const marks = scanKnownFalsePositives(reportTextOf(response), { extraRules: ruleLevelEntries(fp) })
   if (marks.length > 0) lines.push('', renderKnownFalsePositiveBlock(marks))
+  if (fp.error) lines.push('', `${FP_ERROR_PREFIX}（${fp.error}）：本次没有应用任何误报过滤，已登记条目暂时不可见。`)
   return lines.join('\n')
 }
 
@@ -362,9 +410,10 @@ function unwrapAuditSpill(response) {
  * @param {any} response
  * @param {any} args
  * @param {string} projectRoot
+ * @param {{ matcher: any | null, error: string }} [fp]
  * @returns {string}
  */
-export function shapeFindingsPage(response, args = {}, projectRoot = '') {
+export function shapeFindingsPage(response, args = {}, projectRoot = '', fp = { matcher: null, error: '' }) {
   const located = locateFindings(response, projectRoot)
   const findingsPath = located.path
   if (findingsPath === null) {
@@ -375,13 +424,13 @@ export function shapeFindingsPage(response, args = {}, projectRoot = '') {
         `结果较大（${response.chars ?? '?'} 字符），内核已落盘：`,
         spill,
         '请用 read 工具读取该文件；不要凭记忆复述审计结论。',
-        `已知误报规则（读到对应条目时按 known_false_positive 处理）：${Object.keys(KNOWN_FALSE_POSITIVES).join('、')}`,
-      ].join('\n')
+        `已知误报规则（读到对应条目时按 known_false_positive 处理）：${knownRuleIds(fp).join('、')}`,
+      ].join('\n') + fpErrorNote(fp)
     }
     return [
       `本次审计没有定位到明细文件：${located.reason}`,
       '请先运行一次不带 detail 的 coderef_audit，再按返回里的分页方法读取明细；不要凭印象补明细。',
-    ].join('\n')
+    ].join('\n') + fpErrorNote(fp)
   }
   const all = readFindings(findingsPath)
   if (all === null) {
@@ -418,14 +467,21 @@ export function shapeFindingsPage(response, args = {}, projectRoot = '') {
     lines.push(`注意：请求第 ${requested} 页，共 ${pages} 页——已按第 ${page} 页返回。`)
   }
   let marked = 0
+  let expired = 0
   slice.forEach((finding, index) => {
     const rank = (page - 1) * pageSize + index + 1
     const file = typeof finding.file_path === 'string' ? finding.file_path
       : (typeof finding.file === 'string' ? finding.file : '')
     const line = Number.isFinite(Number(finding.line)) ? Number(finding.line) : 0
-    const known = isKnownFalsePositiveRule(ruleOf(finding))
+    const entry = matchSafe(fp.matcher, 'match', finding)
+    const expiredEntry = entry === null ? matchSafe(fp.matcher, 'expiredMatch', finding) : null
+    const known = isKnownFalsePositiveRule(ruleOf(finding)) || entry !== null
     if (known) marked += 1
-    lines.push(`${rank}. [${severityOf(finding)}] ${ruleOf(finding)}${known ? '（known_false_positive）' : ''}｜${String(finding.title ?? '').slice(0, 160)}`)
+    if (expiredEntry !== null) expired += 1
+    const mark = known
+      ? '（known_false_positive）'
+      : expiredEntry !== null ? '（误报登记已过期，等你复核）' : ''
+    lines.push(`${rank}. [${severityOf(finding)}] ${ruleOf(finding)}${mark}｜${String(finding.title ?? '').slice(0, 160)}`)
     if (file.length > 0) lines.push(`   ${file}${line > 0 ? `:${line}` : ''}`)
     if (typeof finding.detail === 'string' && finding.detail.length > 0) {
       lines.push(`   ${finding.detail.slice(0, 240)}`)
@@ -437,6 +493,10 @@ export function shapeFindingsPage(response, args = {}, projectRoot = '') {
   if (marked > 0) {
     lines.push('', `本页有 ${marked} 条命中已知误报规则（known_false_positive）：按误报处理，不是必须修复项。`)
   }
+  if (expired > 0) {
+    lines.push('', `本页有 ${expired} 条命中**已过期**的误报登记：只标注、不过滤，等你复核。`)
+  }
+  if (fp.error) lines.push('', `${FP_ERROR_PREFIX}（${fp.error}）：本次没有应用任何误报过滤，已登记条目暂时不可见。`)
   if (page < pages) {
     const next = { detail: 'findings', page: page + 1, page_size: pageSize }
     if (severity.length > 0) next.severity = severity
@@ -444,6 +504,16 @@ export function shapeFindingsPage(response, args = {}, projectRoot = '') {
     lines.push('', `下一页：coderef_audit ${JSON.stringify(next)}`)
   }
   return lines.join('\n')
+}
+
+/** matcher 方法的安全调用：读源码失败只该方法返回 null，真抛错时按未命中处理。 */
+function matchSafe(matcher, method, finding) {
+  if (matcher === null || typeof matcher?.[method] !== 'function') return null
+  try {
+    return matcher[method](finding) ?? null
+  } catch {
+    return null
+  }
 }
 
 /**

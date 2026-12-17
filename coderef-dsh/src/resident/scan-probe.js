@@ -4,14 +4,16 @@
  * 设计要点：
  *   - 默认 5 分钟一次；窗口内的 refresh 复用上一轮，不碰内核（force 除外）。
  *   - 同一 `file:line:rule` 只报第一次，Set 记住已经注入过的条目。
- *   - 已知误报（`KNOWN_FALSE_POSITIVES`，与人话报告同一张表）不计入「要紧」，
- *     也不进注入列表：同一条 AGENT-SEC-36 不能一边被报告判为误报、一边被巡检报成高危。
+ *   - 已知误报（项目 `fp-store`，与报告/模型侧同一份判定；发布物种子作兜底）
+ *     不计入「要紧」，也不进注入列表：同一条误报不能一边被报告判为误报、
+ *     一边被巡检报成高危。登记读不出来时明说「本轮按未登记处理」，不静默当空。
  *   - 每一条注入都带驱动数据量（"本次检查 N 个文件 / M 条发现"）。
  *     0 条发现的真实结论也要写清楚样本量，不能只说"无问题"。
  *   - 走 gates.js 的空值闸门：`status` 不对、计数对不上、文件数为 0 都不放行。
  *   - 失败不抛给调用方；失败时 summary() 返回空串，宁可这一轮不注入。
  */
 import { isKnownFalsePositiveRule, ruleIdOfTitle } from '../report/known-false-positives.js'
+import { createFpMatcher } from '../report/fp-store.js'
 import { assertResidentAllowed } from './allowlist.js'
 import { createEmptyGate } from './gates.js'
 
@@ -80,6 +82,9 @@ export function createScanProbe({ backend, projectRoot, log, options = {} } = {}
   let polls = 0
   let lastLine = ''
   let lastError = ''
+  /** 本轮误报登记：读不出来时置 null，并把原因写进 fpStoreError。 */
+  let fpMatcher = null
+  let fpStoreError = ''
   /** @type {Set<string>} 已注入过的 file:line:rule */
   const seen = new Set()
 
@@ -173,9 +178,18 @@ export function createScanProbe({ backend, projectRoot, log, options = {} } = {}
       const findings = settled.findings
       const files = toCount(settled.summary.total_files)
       const total = findings.length
+      // 误报登记按项目读：读失败明说，并按「未登记」继续，不吞掉高危。
+      try {
+        fpMatcher = createFpMatcher({ root: root() })
+        fpStoreError = ''
+      } catch (error) {
+        fpMatcher = null
+        fpStoreError = String(error?.message ?? error)
+        log?.warn?.(`coderef-dsh: 误报登记不可用（巡检按未登记处理）：${fpStoreError}`)
+      }
       // 已知误报只计数、不要求人处理；「要紧」必须扣掉它们。
-      const knownFalse = findings.filter(isKnownFalsePositive)
-      const high = findings.filter(finding => isHigh(finding) && !isKnownFalsePositive(finding))
+      const knownFalse = findings.filter(finding => isKnownFalsePositive(finding, fpMatcher))
+      const high = findings.filter(finding => isHigh(finding) && !isKnownFalsePositive(finding, fpMatcher))
       const fresh = []
       for (const finding of high) {
         const key = findingKey(finding)
@@ -191,6 +205,7 @@ export function createScanProbe({ backend, projectRoot, log, options = {} } = {}
         ignored: knownFalse.length,
         fresh,
         maxFindings,
+        fpStoreError,
         dimension: typeof settled.dimension === 'string' && settled.dimension.length > 0
           ? settled.dimension
           : tool,
@@ -224,15 +239,17 @@ export function createScanProbe({ backend, projectRoot, log, options = {} } = {}
 
 /**
  * 注入文本。样本量始终在第一行，0 条发现也照写。
- * @param {{ files: number, total: number, high: number, ignored: number, fresh: any[], maxFindings: number, dimension: string }} facts
+ * @param {{ files: number, total: number, high: number, ignored: number, fresh: any[], maxFindings: number, dimension: string, fpStoreError?: string }} facts
  */
-function render({ files, total, high, ignored = 0, fresh, maxFindings, dimension }) {
+function render({ files, total, high, ignored = 0, fresh, maxFindings, dimension, fpStoreError = '' }) {
   // 原来写「本次检查 118 个文件 / 3 条发现（agent 维度，高危 3 条）」——
   // 「agent 维度」和「3 条 / 3 条」这种重复计数，用户读完不知道要不要动手。
   // 改成：先说后果（会不会被人利用），再点名是哪几处。
   const dimPlain = DIMENSION_PLAIN[dimension] ?? ''
   const scope = dimPlain ? `（只看${dimPlain}）` : ''
-  const base = `[巡检] 看了 ${files} 个文件${scope}`
+  // 误报登记读不回来时，这条结论必须自己带着偏差说明，不能看起来像「没登记过误报」。
+  const storeNote = fpStoreError.length > 0 ? '［误报登记不可读，本轮按未登记处理］' : ''
+  const base = `[巡检] 看了 ${files} 个文件${scope}${storeNote}`
   if (total === 0) return `${base}：没发现问题`
   const actionable = Math.max(0, total - ignored)
   // 全是已知误报时要说清楚「查过了、没问题」，不能让人以为漏查了。
@@ -285,9 +302,16 @@ function ruleIdOf(finding) {
   return ruleIdOfTitle(titleOf(finding))
 }
 
-/** 该条是否已登记为误报——与报告/模型侧共用同一份规则清单。 */
-function isKnownFalsePositive(finding) {
-  return isKnownFalsePositiveRule(ruleIdOf(finding))
+/** 该条是否已登记为误报——与报告/模型侧共用同一份判定（fp-store + 种子）。 */
+function isKnownFalsePositive(finding, matcher = null) {
+  if (isKnownFalsePositiveRule(ruleIdOf(finding))) return true
+  if (matcher === null || typeof matcher.match !== 'function') return false
+  try {
+    return matcher.match(finding) !== null
+  } catch {
+    // matcher 内部读源码失败只会返回 null；真抛错时宁可不抑制。
+    return false
+  }
 }
 
 /** @param {any} finding */

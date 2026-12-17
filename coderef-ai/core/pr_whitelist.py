@@ -20,18 +20,23 @@ from core.path_key import project_key
 
 
 def _match_whitelist(f: Finding, wl: list) -> bool:
-    """f 是否匹配白名单条目（AND 逻辑）"""
-    fl = f.file_path.lower()
-    tl = f.title.lower()
-    cl = f.category.lower()
+    """f 是否落在白名单的**目录排除范围**内。
+
+    6.2.0 起 ``wl_<hash>.json`` 只保留 ``dir`` 范围排除语义，**不再作为误报登记**：
+    误报判定的唯一真源是项目内 ``.coderef/dsh/false-positives.json``（见
+    ``coderef-dsh/src/report/fp-store.js``，由人跑 ``scripts/fp-entry.mjs`` 写入）。
+
+    旧实现把 file/rule/category 三个子串条件按 AND 匹配；三个条件全空时
+    （典型：只带 ``dir`` 的目录排除条目）直接 ``return True``，于是一条目录条目
+    会把**整份报告**吞掉。现在：
+      - 只有 ``dir`` 生效，且必须真的命中该路径的目录段；
+      - file/rule/category 属于历史字段，不再参与误报判定（旧条目需重新登记到
+        fp-store 才会继续被放过）。
+    """
     for entry in wl:
-        if entry.get("file") and entry["file"] not in fl:
-            continue
-        if entry.get("rule") and entry["rule"] not in tl:
-            continue
-        if entry.get("category") and entry["category"] not in cl:
-            continue
-        return True
+        d = str(entry.get("dir") or "").strip()
+        if d and path_hits_excluded_dir(f.file_path or "", [d]):
+            return True
     return False
 
 def _xval(r: PipeResult):

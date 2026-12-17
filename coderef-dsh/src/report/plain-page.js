@@ -29,6 +29,7 @@ import * as nodeFs from 'node:fs'
 import { join } from 'node:path'
 
 import { assemblePlainReports } from './assemble.js'
+import { createFpMatcher } from './fp-store.js'
 
 /** 报告页相对于项目根的位置（侧栏要指它，所以路径是契约）。 */
 export const PLAIN_REPORT_REL = join('.coderef', 'report', 'plain')
@@ -187,12 +188,23 @@ export function createPlainReportWriter({ projectRoot, probe, chains, archData, 
       ? arch.dimensions
       : scorecardDimensions(io, base, status)
     let assembled
+    // 误报登记：读不出来就带着原因进报告头，绝不悄悄按「没有误报」处理。
+    let fpMatcher = null
+    let fpStoreError = ''
+    try {
+      fpMatcher = createFpMatcher({ root: base, fs: io })
+    } catch (error) {
+      fpStoreError = String(error?.message ?? error)
+      log?.warn?.(`coderef-dsh: 误报登记不可用，报告未应用误报过滤：${fpStoreError}`)
+    }
     try {
       assembled = assemblePlainReports({
         findings,
         // confirm 策略：auto 下报告不写「需要你拍板」，改说「我按判定处理」。
         // 这一句必须传进去，否则报告页会一边说「不用你管」一边说「等你拍板」。
         askHuman: arch.askHuman !== false,
+        fpMatcher,
+        fpStoreError,
         // 只在真有内容时传：空对象会让「五个方面」渲染成五行「证据不足」，
         // 那比不传更像结论，反而误导。
         ...(arch.health && Object.keys(arch.health).length > 0 ? { health: arch.health } : {}),

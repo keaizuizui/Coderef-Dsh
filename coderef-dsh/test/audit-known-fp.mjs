@@ -1,13 +1,14 @@
 /**
- * 已知误报的三处口径必须同源：人话报告、常驻巡检、模型侧 audit 返回。
+ * 已知误报的四个出口必须同源：人话报告、常驻巡检、模型侧 audit、项目 fp-store。
  *
  * 重点不是「能标注」，而是：
  *   - 原始条目一条不删，只加 `known_false_positive` 标记；
  *   - 没有命中时报告一个字节都不改（否则正常审计的 text === report 契约会破）；
- *   - 规则 ID 清单只在 `report/known-false-positives.js` 维护一份。
+ *   - 种子表只是兜底，运行时以项目 `.coderef/dsh/false-positives.json` 为准；
+ *   - 登记读不出来要明说，不能悄悄按「没有误报」处理。
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -18,6 +19,7 @@ import {
   isKnownFalsePositiveRule,
   ruleIdOfTitle,
 } from '../src/report/known-false-positives.js'
+import { fingerprintOf } from '../src/report/fp-store.js'
 import { KNOWN_FALSE_POSITIVES as TECH_TABLE, classifyFindings } from '../src/report/tech-plain.js'
 import { shape } from '../src/tools/declarations/audit.js'
 
@@ -30,9 +32,10 @@ const check = (label, fn) => {
 
 console.log('\n# 共享清单')
 
-check('规则清单冻结，且 tech-plain 用的是同一份对象', () => {
+check('种子表冻结，且 tech-plain 用的是同一份对象', () => {
   assert.ok(Object.isFrozen(KNOWN_FALSE_POSITIVES))
-  assert.deepEqual(Object.keys(KNOWN_FALSE_POSITIVES), ['AGENT-SEC-36', 'IRON-SEC-01'])
+  // 不再断言「恰好两条硬编码常量」：运行时真源是项目 fp-store，种子只作兜底。
+  assert.ok(Object.keys(KNOWN_FALSE_POSITIVES).length > 0, '种子表不该为空')
   assert.equal(TECH_TABLE, KNOWN_FALSE_POSITIVES)
   assert.equal(FP_LABELS['AGENT-SEC-36'], '命令注入')
 })
@@ -42,6 +45,78 @@ check('规则 ID 只从行首方括号里取，不做模糊匹配', () => {
   assert.equal(ruleIdOfTitle('说明里提到 [IRON-SEC-01]'), '')
   assert.equal(ruleIdOfTitle('[MAT-CI-01] CI'), 'MAT-CI-01')
   assert.equal(isKnownFalsePositiveRule('iron-sec-01'), false)
+})
+
+console.log('\n# 项目 fp-store（运行时真源）')
+
+/** 造一个临时项目根，写入指定的 fp-store 条目。 */
+function withStore(entries, fn) {
+  const dir = mkdtempSync(join(tmpdir(), 'fp-store-audit-'))
+  const storeDir = join(dir, '.coderef', 'dsh')
+  mkdirSync(storeDir, { recursive: true })
+  const store = {
+    version: 1,
+    entries: entries.map((entry, index) => ({
+      id: `fp-test-${index}`,
+      kind: 'rule',
+      rule_id: '',
+      fingerprint: '',
+      file: '',
+      line_hint: 0,
+      reason: '这是一条用于测试的误报登记，理由足够长',
+      source: 'human',
+      evidence: '',
+      created_by: 'test',
+      created_at: '2026-12-17T00:00:00.000Z',
+      expires_at: '2099-01-01T00:00:00.000Z',
+      status: 'active',
+      ...entry,
+    })),
+  }
+  writeFileSync(join(storeDir, 'false-positives.json'), JSON.stringify(store), 'utf8')
+  try {
+    return fn(dir)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+check('规则级条目：项目登记也能就地标注（不再只认种子）', () => {
+  withStore([{ kind: 'rule', rule_id: 'STORE-SEC-77', reason: '本项目实测该判据不成立，属于误报' }], (root) => {
+    const text = shape({ status: 'completed', report: '|x|security|high|a.js:1|[STORE-SEC-77] 真风险？|' }, {}, root)
+    assert.match(text, /\[STORE-SEC-77\]（known_false_positive）/)
+    assert.match(text, /本项目实测该判据不成立/)
+    assert.match(text, /真风险？/) // 原文一个字都没删
+  })
+})
+
+check('occurrence 条目不能凭正文里的规则 ID 整条标注（宁可不抑制）', () => {
+  withStore([{
+    kind: 'occurrence',
+    rule_id: 'STORE-SEC-77',
+    fingerprint: fingerprintOf({ ruleId: 'STORE-SEC-77', relPath: 'a.js', snippet: 'eval(x)' }),
+    file: 'a.js',
+    line_hint: 1,
+    reason: '只有这一处是指纹相同的误报，同规则别处不算',
+  }], (root) => {
+    const text = shape({ status: 'completed', report: '|x|security|high|a.js:1|[STORE-SEC-77] 真风险？|' }, {}, root)
+    assert.equal(text, '|x|security|high|a.js:1|[STORE-SEC-77] 真风险？|')
+  })
+})
+
+check('登记文件损坏：明说读不回来，且原文照旧', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fp-store-broken-'))
+  const storeDir = join(dir, '.coderef', 'dsh')
+  mkdirSync(storeDir, { recursive: true })
+  writeFileSync(join(storeDir, 'false-positives.json'), '{ 这不是 JSON', 'utf8')
+  try {
+    const text = shape({ status: 'completed', report: '|x|security|high|a.js:1|[STORE-SEC-77] 真风险？|' }, {}, dir)
+    assert.match(text, /误报登记读不回来/)
+    assert.match(text, /没有应用任何误报过滤/)
+    assert.match(text, /真风险？/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 console.log('\n# 报告标注')

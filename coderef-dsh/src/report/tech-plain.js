@@ -16,6 +16,10 @@
  * - 空输入不崩溃，给明确文案。
  *
  * 只 import 共享的误报清单与纯函数，不读写文件，无副作用。
+ *
+ * 误报判定：默认用发布物里的种子表（`known-false-positives.js`）；调用方通过
+ * `fpMatcher` 传入项目自己的 `fp-store` 时，以它为准（种子作为兜底）。
+ * 这里只调 matcher 的方法，不直接读盘——报告渲染仍是纯函数。
  */
 
 /** 已知误报规则清单来自共享真源，避免报告/巡检/模型侧各维护一份。 */
@@ -177,10 +181,52 @@ function isKnownSuggestion(finding) {
   return /没有\s*docs\s*\/?\s*目录|docs\s*\/\s*目录/.test(text) && finding.tool === 'integ'
 }
 
+/**
+ * 误报匹配器的形状（由 `fp-store.js` 的 createFpMatcher 提供）。
+ * 只约束用到的方法，tech-plain 不 import fp-store，避免把读盘塞进渲染器。
+ *
+ * @typedef {{
+ *   match: (finding: any) => any | null,
+ *   expiredMatch: (finding: any) => any | null,
+ *   expired?: any[],
+ * }} FpMatcher
+ */
+
+/** @param {unknown} matcher @returns {FpMatcher | null} */
+function asMatcher(matcher) {
+  return matcher !== null && typeof matcher === 'object' && typeof matcher.match === 'function'
+    ? /** @type {FpMatcher} */ (matcher)
+    : null
+}
+
+/** 该条是否被生效的误报条目覆盖（项目登记优先，种子兜底）。 */
+function matchedFpEntry(finding, matcher) {
+  const fp = asMatcher(matcher)
+  if (fp === null) return null
+  try {
+    return fp.match(finding) ?? null
+  } catch {
+    // 匹配器内部读源码失败只会返回 null；真抛错时宁可不抑制。
+    return null
+  }
+}
+
+/** 该条是否命中一条**已过期**的登记（只标注、不过滤）。 */
+function matchedExpiredEntry(finding, matcher) {
+  const fp = asMatcher(matcher)
+  if (fp === null || typeof fp.expiredMatch !== 'function') return null
+  try {
+    return fp.expiredMatch(finding) ?? null
+  } catch {
+    return null
+  }
+}
+
 /** 该条是否应被扔进「不用你管」。 */
-function isIgnorable(finding) {
+function isIgnorable(finding, matcher = null) {
   const ruleId = ruleIdOfTitle(finding.title)
   if (isKnownFalsePositiveRule(ruleId)) return true
+  if (matchedFpEntry(finding, matcher) !== null) return true
   if (isKnownSuggestion(finding)) return true
   if (SEVERITY_IGNORE.has(asText(finding.severity))) return true
   if (KIND_IGNORE.has(asText(finding.kind))) return true
@@ -191,20 +237,24 @@ function isIgnorable(finding) {
  * 把 findings 分成「要不要你管」三类。
  *
  * @param {Array<Record<string, unknown>>} findings
- * @returns {{ mustDecide: object[], discuss: object[], ignore: object[], stats: { total: number, ignoreCount: number, mustDecideCount: number, discussCount: number, filteredRatio: number } }}
+ * @param {FpMatcher | null} [matcher] 项目误报登记表；不传则只用发布物种子
+ * @returns {{ mustDecide: object[], discuss: object[], ignore: object[], expired: object[], stats: { total: number, ignoreCount: number, mustDecideCount: number, discussCount: number, filteredRatio: number, expiredCount: number } }}
  */
-export function classifyFindings(findings) {
+export function classifyFindings(findings, matcher = null) {
   const list = Array.isArray(findings) ? findings.filter((item) => item && typeof item === 'object') : []
 
   const mustDecide = []
   const discuss = []
   const ignore = []
+  const expired = []
 
   for (const finding of list) {
-    if (isIgnorable(finding)) {
+    if (isIgnorable(finding, matcher)) {
       ignore.push(finding)
       continue
     }
+    // 过期登记不参与过滤：条目照常列出，只加「等你复核」的标注。
+    if (matchedExpiredEntry(finding, matcher) !== null) expired.push(finding)
     const severity = asText(finding.severity)
     if (SEVERITY_DECIDE.has(severity)) {
       mustDecide.push(finding)
@@ -221,9 +271,10 @@ export function classifyFindings(findings) {
     mustDecideCount: mustDecide.length,
     discussCount: discuss.length,
     filteredRatio: total === 0 ? 0 : Math.round((ignore.length / total) * 100) / 100,
+    expiredCount: expired.length,
   }
 
-  return { mustDecide, discuss, ignore, stats }
+  return { mustDecide, discuss, ignore, expired, stats }
 }
 
 /**
@@ -243,12 +294,13 @@ export function classifyFindings(findings) {
  * @param {object[]} mustDecide
  * @param {object[]} discuss
  * @param {object[]} ignore
+ * @param {FpMatcher | null} [matcher]
  */
-function tallyOf(mustDecide, discuss, ignore) {
+function tallyOf(mustDecide, discuss, ignore, matcher = null) {
   let falsePositive = 0
   for (const finding of ignore) {
     const ruleId = ruleIdOfTitle(finding.title)
-    if (isKnownFalsePositiveRule(ruleId)) {
+    if (isKnownFalsePositiveRule(ruleId) || matchedFpEntry(finding, matcher) !== null) {
       falsePositive += 1
     }
   }
@@ -268,11 +320,12 @@ function tallyOf(mustDecide, discuss, ignore) {
 /**
  * 对外暴露的统一计数口：侧栏、报告、明细都从这里取数。
  * @param {Array<Record<string, unknown>>} findings
+ * @param {FpMatcher | null} [matcher]
  * @returns {{ total: number, ignore: number, attention: number, mustDecide: number, discuss: number, falsePositive: number, suggestion: number }}
  */
-export function auditTally(findings) {
-  const { mustDecide, discuss, ignore } = classifyFindings(findings)
-  return tallyOf(mustDecide, discuss, ignore)
+export function auditTally(findings, matcher = null) {
+  const { mustDecide, discuss, ignore } = classifyFindings(findings, matcher)
+  return tallyOf(mustDecide, discuss, ignore, matcher)
 }
 
 /** @param {unknown} value @returns {boolean} 非负整数 */
@@ -349,7 +402,7 @@ function whyOf(finding, playbook) {
 }
 
 /** 渲染一条问题的「三问」正文。 */
-function renderFindingBlock(finding, index) {
+function renderFindingBlock(finding, index, matcher = null) {
   const playbook = playbookOf(finding)
   const title = humanTitleOf(finding)
   const lines = []
@@ -358,6 +411,14 @@ function renderFindingBlock(finding, index) {
   lines.push(`**这是什么意思？** ${playbook.metaphor}`)
   lines.push('')
   lines.push(`**为什么重要？** ${whyOf(finding, playbook)}`)
+  const expiredEntry = matchedExpiredEntry(finding, matcher)
+  if (expiredEntry !== null) {
+    lines.push('')
+    lines.push(
+      `**为什么还列出来？** 这处曾被登记为误报（\`${expiredEntry.id ?? '?'}\`），`
+      + '但登记已过期，等你复核；本次仍按问题列出，没有按误报过滤。',
+    )
+  }
   lines.push('')
   lines.push('**你需要做什么？**')
   const options = Array.isArray(playbook.options) && playbook.options.length
@@ -371,32 +432,33 @@ function renderFindingBlock(finding, index) {
 }
 
 /** 渲染「先说不用你管的」段。 */
-function renderIgnoreSection(ignore) {
+function renderIgnoreSection(ignore, matcher = null) {
   const lines = ['## 先说不用你管的', '']
   if (ignore.length === 0) {
     lines.push('- 这次没有被判定为误报或建议的条目。')
     return lines.join('\n')
   }
 
-  // 误报按规则分组；其余建议项合并成一条。
+  // 误报按「条目 + 规则」分组；其余建议项合并成一条。
   const fpGroups = new Map()
   const suggestionLabels = []
   for (const finding of ignore) {
     const ruleId = ruleIdOfTitle(finding.title)
-    if (isKnownFalsePositiveRule(ruleId)) {
-      const label = FP_LABELS[ruleId] || labelOf(finding.title) || ruleId
-      if (!fpGroups.has(label)) {
-        fpGroups.set(label, { count: 0, reason: KNOWN_FALSE_POSITIVES[ruleId] })
-      }
-      fpGroups.get(label).count += 1
+    const entry = matchedFpEntry(finding, matcher)
+    if (isKnownFalsePositiveRule(ruleId) || entry !== null) {
+      const label = FP_LABELS[ruleId] || labelOf(finding.title) || entry?.rule_id || ruleId
+      const reason = asText(entry?.reason) || KNOWN_FALSE_POSITIVES[ruleId] || '已登记为误报。'
+      const key = entry !== null ? String(entry.id ?? label) : `seed:${ruleId}`
+      if (!fpGroups.has(key)) fpGroups.set(key, { count: 0, reason, label })
+      fpGroups.get(key).count += 1
     } else {
       const label = labelOf(finding.title) || '建议项'
       suggestionLabels.push(label)
     }
   }
 
-  for (const [label, group] of fpGroups) {
-    lines.push(`- 「${label}」${group.count} 条：${group.reason}`)
+  for (const group of fpGroups.values()) {
+    lines.push(`- 「${group.label}」${group.count} 条：${group.reason}`)
   }
 
   if (suggestionLabels.length > 0) {
@@ -411,7 +473,7 @@ function renderIgnoreSection(ignore) {
 }
 
 /** 渲染需要用户行动的两段。 */
-function renderActionSections(mustDecide, discuss, askHuman = true) {
+function renderActionSections(mustDecide, discuss, askHuman = true, matcher = null) {
   const blocks = []
   let index = 0
 
@@ -428,7 +490,7 @@ function renderActionSections(mustDecide, discuss, askHuman = true) {
   } else {
     for (const finding of mustDecide) {
       index += 1
-      blocks.push(renderFindingBlock(finding, index))
+      blocks.push(renderFindingBlock(finding, index, matcher))
       blocks.push('')
     }
   }
@@ -441,7 +503,7 @@ function renderActionSections(mustDecide, discuss, askHuman = true) {
   } else {
     for (const finding of discuss) {
       index += 1
-      blocks.push(renderFindingBlock(finding, index))
+      blocks.push(renderFindingBlock(finding, index, matcher))
       blocks.push('')
     }
   }
@@ -470,14 +532,16 @@ function renderOneThing(mustDecide, discuss) {
  * 把 findings 渲染成给非技术同学看的 Markdown 报告。
  *
  * @param {Array<Record<string, unknown>>} findings
- * @param {{ scannedFiles?: number, totalFiles?: number, scanTime?: string }} [meta]
+ * @param {{ scannedFiles?: number, totalFiles?: number, scanTime?: string, fpStoreError?: string }} [meta]
+ * @param {boolean} [askHuman]
+ * @param {FpMatcher | null} [matcher] 项目误报登记表（不传则只用发布物种子）
  * @returns {string} Markdown 字符串
  */
-export function renderTechReport(findings, meta = {}, askHuman = true) {
-  const { mustDecide, discuss, ignore } = classifyFindings(findings)
+export function renderTechReport(findings, meta = {}, askHuman = true, matcher = null) {
+  const { mustDecide, discuss, ignore } = classifyFindings(findings, matcher)
   // 标题段的每个数字都从同一份计数取：不用管 + 要关注 = 发现总数，
   // 并且把「不用管」拆成误报 / 建议，读者自己相加也能对上。
-  const tally = tallyOf(mustDecide, discuss, ignore)
+  const tally = tallyOf(mustDecide, discuss, ignore, matcher)
   const metaObj = meta && typeof meta === 'object' ? meta : {}
 
   const scanned = Number.isFinite(metaObj.scannedFiles)
@@ -495,11 +559,19 @@ export function renderTechReport(findings, meta = {}, askHuman = true) {
     ? `> 真正需要你关注的是 ${tally.attention} 条。`
     // auto：不向人要决定。说「我按判定处理」，并说明依据留在哪。
     : `> 其中 ${tally.attention} 条我按判定处理（依据逐条写在下面）。`)
+  // 读不回来就明说，不让它看起来像「本项目没有误报登记」。
+  if (asText(metaObj.fpStoreError).length > 0) {
+    head.push(`> 误报登记读不回来（${asText(metaObj.fpStoreError)}），本次没有应用任何误报过滤。`)
+  }
+  const expiredTotal = asMatcher(matcher)?.expired?.length ?? 0
+  if (expiredTotal > 0) {
+    head.push(`> ${expiredTotal} 条误报登记已过期，等你复核（过期条目只标注、不过滤）。`)
+  }
 
   const parts = [
     head.join('\n'),
-    renderIgnoreSection(ignore),
-    renderActionSections(mustDecide, discuss, askHuman),
+    renderIgnoreSection(ignore, matcher),
+    renderActionSections(mustDecide, discuss, askHuman, matcher),
     renderOneThing(mustDecide, discuss),
   ]
 

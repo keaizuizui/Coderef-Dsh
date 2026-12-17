@@ -21,6 +21,8 @@
  * 插件这层不重复一遍，模型就会拿单维度结果去回答全项目的问题。
  */
 import { createKernelTool } from '../factory.js'
+import { createFpMatcher } from '../../report/fp-store.js'
+import { isKnownFalsePositiveRule, ruleIdOfTitle } from '../../report/known-false-positives.js'
 
 /** 内核支持的 11 个维度。与内核 `tools_manifest._SINGLE_TOOL_LABELS` 同源。 */
 export const SCAN_DIMENSIONS = [
@@ -105,7 +107,8 @@ export function scanToolSpec({ backend, projectRoot, timeoutMs = 300_000 }) {
       }
     },
     assert: assertScan,
-    render: renderScan,
+    // 误报登记在项目根下：与 audit/report 同一个出口口径，命中项就地标注。
+    render: (result) => renderScan(result, typeof projectRoot === 'function' ? projectRoot() : projectRoot),
   }
 }
 
@@ -170,14 +173,38 @@ export function assertScan(result) {
 
 /**
  * 渲染：findings 明细 + 规模 + 单维度的边界声明。
+ *
+ * 已知误报（项目 fp-store + 发布物种子）只标注、不删除——单维度结果是模型侧
+ * 证据，删条目等于篡改证据；标出来才既保留原文又给出结论。
+ *
  * @param {any} result
+ * @param {string} [projectRoot] 项目根；为空时不读盘，只用种子
  * @returns {Array<{ type: string, text: string }>}
  */
-export function renderScan(result) {
+export function renderScan(result, projectRoot = '') {
   const summary = isObject(result?.summary) ? result.summary : {}
   const findings = Array.isArray(result?.findings) ? result.findings : []
   const dimension = typeof result?.dimension === 'string' ? result.dimension : '?'
   const lines = []
+
+  let matcher = null
+  let fpError = ''
+  if (typeof projectRoot === 'string' && projectRoot.length > 0) {
+    try {
+      matcher = createFpMatcher({ root: projectRoot })
+    } catch (error) {
+      fpError = String(error?.message ?? error)
+    }
+  }
+  const matched = new Set()
+  let knownCount = 0
+  for (const finding of findings) {
+    const entry = matchSafe(matcher, 'match', finding)
+    if (entry !== null || isKnownFalsePositiveRule(ruleIdOfTitle(String(finding?.title ?? '')))) {
+      knownCount += 1
+      if (entry !== null) matched.add(finding)
+    }
+  }
 
   lines.push(
     `单维度审计 ${dimension}（${DIMENSION_LABELS[dimension] ?? dimension}）：`
@@ -185,6 +212,12 @@ export function renderScan(result) {
     + `（high ${summary.high ?? 0} / medium ${summary.medium ?? 0} / low ${summary.low ?? 0}），`
     + `扫了 ${summary.total_files ?? '?'} 个文件 / ${summary.total_lines ?? '?'} 行`,
   )
+  if (knownCount > 0) {
+    lines.push(`其中 ${knownCount} 条命中已知误报（known_false_positive）：按误报处理，不是必须修复项。`)
+  }
+  if (fpError.length > 0) {
+    lines.push(`误报登记读不回来（${fpError}）：本次没有应用任何误报过滤，已登记条目暂时不可见。`)
+  }
 
   if (findings.length === 0) {
     lines.push('')
@@ -193,7 +226,9 @@ export function renderScan(result) {
     lines.push('')
     for (const finding of findings.slice(0, 50)) {
       const where = finding?.file ? `${finding.file}${finding?.line ? `:${finding.line}` : ''}` : ''
-      lines.push(`- [${finding?.tier ?? finding?.severity ?? '?'}] ${finding?.title ?? '未命名发现'}${where ? ` · ${where}` : ''}`)
+      const known = matched.has(finding)
+        || isKnownFalsePositiveRule(ruleIdOfTitle(String(finding?.title ?? '')))
+      lines.push(`- [${finding?.tier ?? finding?.severity ?? '?'}] ${finding?.title ?? '未命名发现'}${known ? '（known_false_positive）' : ''}${where ? ` · ${where}` : ''}`)
       if (finding?.suggestion) lines.push(`  建议：${finding.suggestion}`)
     }
     if (findings.length > 50) lines.push(`…另有 ${findings.length - 50} 条发现未列出`)
@@ -202,6 +237,16 @@ export function renderScan(result) {
   lines.push('')
   lines.push('注：这是单一维度的结论，不能当全量审计结论；sca（依赖CVE）维度存在已知误报边界，命中项需人工复核。')
   return [{ type: 'text', text: lines.join('\n') }]
+}
+
+/** matcher 安全调用：真抛错按未命中处理（不抑制）。 */
+function matchSafe(matcher, method, finding) {
+  if (matcher === null || typeof matcher?.[method] !== 'function') return null
+  try {
+    return matcher[method](finding) ?? null
+  } catch {
+    return null
+  }
 }
 
 /**

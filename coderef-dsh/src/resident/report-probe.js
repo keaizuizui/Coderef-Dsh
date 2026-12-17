@@ -16,6 +16,7 @@
 import * as nodeFs from 'node:fs'
 import { join } from 'node:path'
 import { classifyFindings, plainTitle } from '../report/tech-plain.js'
+import { createFpMatcher } from '../report/fp-store.js'
 import { describePlainReport } from '../report/plain-page.js'
 
 /** 24 小时，单位毫秒。 */
@@ -42,6 +43,12 @@ export function createReportProbe({ projectRoot, fs, log } = {}) {
    * （1578 条里只有 3 条进 top）——所以另开一个取数口，不动 status 形状。
    */
   let lastFindings = []
+  /**
+   * 本轮生效的误报登记匹配器。读不出来时为 null，并把原因留在 fpStoreError，
+   * 侧栏摘要里明说「误报登记不可读」，不按「没有误报」处理。
+   */
+  let lastMatcher = null
+  let fpStoreError = ''
 
   function root() {
     try {
@@ -132,6 +139,16 @@ export function createReportProbe({ projectRoot, fs, log } = {}) {
     }
     // 全量留给挖掘用；降级路径不动它，免得拿上一次的旧数据冒充这一次。
     lastFindings = findings
+    // 误报登记与审计产物相互独立：登记读不出来不影响「审计跑过没有」，
+    // 但必须让读者知道这一轮没有应用误报过滤。
+    try {
+      lastMatcher = createFpMatcher({ root: root(), fs: io })
+      fpStoreError = ''
+    } catch (error) {
+      lastMatcher = null
+      fpStoreError = String(error?.message ?? error)
+      log?.warn?.(`coderef-dsh: 误报登记不可用（报告未应用过滤）：${fpStoreError}`)
+    }
     // 闸门二：审计文件数必须为正数（与内核空壳判定一致）。
     const filesNumber = Number(data.total_files)
     const totalFiles = Number.isFinite(filesNumber) && filesNumber > 0
@@ -156,7 +173,7 @@ export function createReportProbe({ projectRoot, fs, log } = {}) {
     }
     // 下钻清单必须与「技术汇报」同一口径：先降噪，再取真实高危。
     // 不降噪的话，展开看到的三条全是已核实误报，用户会照着去修。
-    const { mustDecide } = classifyFindings(findings)
+    const { mustDecide } = classifyFindings(findings, lastMatcher)
     for (const finding of mustDecide) {
       if (top.length >= 3) break
       const level = String(finding?.severity ?? '').toLowerCase()
@@ -207,6 +224,8 @@ export function createReportProbe({ projectRoot, fs, log } = {}) {
   function refresh() {
     // 先清空：降级时绝不能让上一轮的全量数据留下来冒充这一轮。
     lastFindings = []
+    lastMatcher = null
+    fpStoreError = ''
     try {
       cache = read()
     } catch (error) {
@@ -228,6 +247,20 @@ export function createReportProbe({ projectRoot, fs, log } = {}) {
    */
   function allFindings() {
     return lastFindings.slice()
+  }
+
+  /**
+   * 本轮生效的误报登记匹配器（没有/读失败时为 null）。
+   * 侧栏与四态用它算同一套计数，避免「报告降噪了、侧栏没降噪」。
+   * @returns {any | null}
+   */
+  function fpMatcher() {
+    return lastMatcher
+  }
+
+  /** 误报登记读取失败的原因；空串表示正常。 */
+  function fpError() {
+    return fpStoreError
   }
 
   function summary() {
@@ -252,12 +285,13 @@ export function createReportProbe({ projectRoot, fs, log } = {}) {
     const pageNote = c.pageState === 'missing'
       ? '，报告页还没生成'
       : c.pageState === 'stale' ? '，报告页可能已过期' : ''
+    const fpNote = fpStoreError.length > 0 ? '，误报登记不可读（未应用误报过滤）' : ''
     if (c.timeText) {
-      return `${line}（数据 ${c.timeText}${c.fresh === false ? '，可能过期' : ''}）${pageNote}`
+      return `${line}（数据 ${c.timeText}${c.fresh === false ? '，可能过期' : ''}）${pageNote}${fpNote}`
     }
     // 有 scan_ts 但解析不出时间：不能声称新鲜。
-    if (c.scanTs) return `${line}（数据可能过期）${pageNote}`
-    return `${line}${pageNote}`
+    if (c.scanTs) return `${line}（数据可能过期）${pageNote}${fpNote}`
+    return `${line}${pageNote}${fpNote}`
   }
 
   function status() {
@@ -269,7 +303,7 @@ export function createReportProbe({ projectRoot, fs, log } = {}) {
     return pick(c)
   }
 
-  return { refresh, summary, status, allFindings }
+  return { refresh, summary, status, allFindings, fpMatcher, fpError }
 }
 
 /** status() 的对外形状：只含约定字段，不泄漏内部 timeText。 */

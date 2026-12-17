@@ -31,6 +31,7 @@ import { statSync } from 'node:fs'
 import { isAbsolute, join, resolve } from 'node:path'
 
 import { createKernelTool } from '../factory.js'
+import { createFpMatcher } from '../../report/fp-store.js'
 import { unwrapSpill } from './spill.js'
 
 /** 人话报告（用户入口）相对项目根的位置；与 `src/report/plain-page.js` 的契约一致。 */
@@ -274,6 +275,16 @@ export function shapeReport(result, options = {}) {
     lines.push(plain.length > 0
       ? `人话报告（用户入口）：${plain}`
       : '人话报告尚未生成（常驻层会在下一轮备好）；五 Tab 页是技术深挖页，不是唯一入口。')
+    // 误报口径：报告页与侧栏共用一个登记表。这里只报规模与过期数，
+    // 不下「已降噪」的结论——具体哪些条目被标注，页面与审计明细里写到。
+    try {
+      const matcher = createFpMatcher({ root: options.projectRoot })
+      const expired = matcher.expired.length
+      lines.push(`误报登记：生效 ${matcher.active.length} 条 / 过期 ${expired} 条`
+        + (expired > 0 ? '（过期条目只标注、不过滤，等你复核）' : ''))
+    } catch (error) {
+      lines.push(`误报登记读不回来（${String(error?.message ?? error)}）：报告页未应用误报过滤，已登记条目暂时不可见。`)
+    }
   }
 
   const files = Array.isArray(result.files) ? result.files : []

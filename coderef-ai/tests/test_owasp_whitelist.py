@@ -2,8 +2,9 @@
 """OWASP 合规检查的误报白名单只读接线回归测试（交接文档 3.1）。
 
 验证「同一误报不在审计与 OWASP 之间重复报」：
-- analysis_whitelist.json：用内核真实的 save_analysis_whitelist 写入条目；
-- wl_<hash>.json：用内核真实的 pr_whitelist.whitelist_add 写入条目。
+- analysis_whitelist.json：用内核真实的 save_analysis_whitelist 写入条目（仍然生效）；
+- wl_<hash>.json：6.2.0 起只保留 dir 范围排除语义，file/rule/category 不再作为
+  误报登记（迁移口径：需要放过的条目重新登记到项目 fp-store）。
 
 测试只负责准备人工登记的白名单数据，不改动生产代码的写入能力。
 """
@@ -64,14 +65,15 @@ class OwaspWhitelistTest(unittest.TestCase):
         self.assertEqual(findings, [],
                          f"已登记误报仍出现在 OWASP findings: {findings}")
 
-    def test_audit_whitelist_suppresses_same_false_positive(self):
-        """审计侧误报白名单登记的同一条，OWASP 也不能再报。"""
+    def test_audit_whitelist_is_no_longer_a_false_positive_registry(self):
+        """6.2.0 迁移口径：wl 的 file/rule/category 不再放过任何发现。"""
         pr_whitelist.whitelist_add(
             self.project,
             [{"file": "bad.js", "rule": "命令注入", "category": "security"}])
         findings = _findings(self.project, "bad.js")
-        self.assertEqual(findings, [],
-                         f"审计侧已登记误报仍出现在 OWASP findings: {findings}")
+        self.assertTrue(
+            any("命令注入" in f["title"] for _, f in findings),
+            "旧 wl 条目仍被当成误报登记：迁移后应改登记到 .coderef/dsh/false-positives.json")
 
     def test_whitelist_does_not_suppress_unregistered_file(self):
         """白名单按文件生效，不能把未登记的同类风险一起压掉。"""

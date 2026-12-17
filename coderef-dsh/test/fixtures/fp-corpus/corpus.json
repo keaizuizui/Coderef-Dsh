@@ -1,0 +1,93 @@
+{
+  "version": 1,
+  "note": "误报回归语料：known-fp=已知误报（必须被登记命中）；real=真问题（绝不能被抑制）；boundary=同规则不同片段（指纹必须失配，宁可不抑制）",
+  "cases": [
+    {
+      "id": "fp-cmd-array-rm",
+      "expectation": "known-fp",
+      "rule_id": "AGENT-SEC-36",
+      "dimension": "agent",
+      "file": "cases/known-fp/cmd-array-rm.js",
+      "line_hint": 6,
+      "snippet": "execFileSync('rm', ['-rf', path])"
+    },
+    {
+      "id": "fp-cmd-array-tar",
+      "expectation": "known-fp",
+      "rule_id": "AGENT-SEC-36",
+      "dimension": "agent",
+      "file": "cases/known-fp/cmd-array-tar.js",
+      "line_hint": 6
+    },
+    {
+      "id": "fp-session-key",
+      "expectation": "known-fp",
+      "rule_id": "IRON-SEC-01",
+      "dimension": "sca",
+      "file": "cases/known-fp/session-key.js",
+      "line_hint": 4,
+      "snippet": "const turnKey = `${session}-turn`"
+    },
+    {
+      "id": "real-shell-injection",
+      "expectation": "real",
+      "rule_id": "AGENT-SEC-36",
+      "dimension": "agent",
+      "file": "cases/real-issues/shell-injection.js",
+      "line_hint": 5,
+      "snippet": "return execSync(`rm -rf ${name}`)"
+    },
+    {
+      "id": "real-hardcoded-password",
+      "expectation": "real",
+      "rule_id": "IRON-SEC-02",
+      "dimension": "sca",
+      "file": "cases/real-issues/hardcoded-password.js",
+      "line_hint": 3,
+      "snippet": "const DB_PASSWORD = 'admin123-production'"
+    },
+    {
+      "id": "real-eval-input",
+      "expectation": "real",
+      "rule_id": "XSS-EVAL-01",
+      "dimension": "agent",
+      "file": "cases/real-issues/eval-input.js",
+      "line_hint": 3,
+      "snippet": "return eval(code)"
+    },
+    {
+      "id": "real-py-shell",
+      "expectation": "real",
+      "rule_id": "PY-CMD-01",
+      "dimension": "agent",
+      "file": "cases/real-issues/py-shell.py",
+      "line_hint": 6,
+      "snippet": "return subprocess.run(cmd, shell=True, check=False)"
+    },
+    {
+      "id": "real-vuln-dep",
+      "expectation": "real",
+      "rule_id": "DEP-CVE-01",
+      "dimension": "sca",
+      "file": "cases/real-issues/vuln-dep.json",
+      "line_hint": 5,
+      "snippet": "\"lodash\": \"4.17.15\""
+    },
+    {
+      "id": "boundary-array-changed",
+      "expectation": "boundary",
+      "rule_id": "AGENT-SEC-36",
+      "dimension": "agent",
+      "file": "cases/known-fp/cmd-array-rm.js",
+      "line_hint": 11
+    },
+    {
+      "id": "boundary-session-key-hash",
+      "expectation": "boundary",
+      "rule_id": "IRON-SEC-01",
+      "dimension": "sca",
+      "file": "cases/boundary/session-key-hash.js",
+      "line_hint": 6
+    }
+  ]
+}
