@@ -222,8 +222,11 @@ export function renderCanvasBoard(result) {
     return [{ type: 'text', text: '画布未返回结果。' }]
   }
   const notes = Array.isArray(result.notes) ? result.notes : []
+  const unchanged = result.written === false
   const lines = [
-    `业务画布已生成：${result.result_path ?? '（内核未回产物路径）'}`,
+    unchanged
+      ? `业务画布内容未变化，本次未重写（沿用已有产物）：${result.result_path ?? '（内核未回产物路径）'}`
+      : `业务画布已生成：${result.result_path ?? '（内核未回产物路径）'}`,
     `业务口径：${result.mode === 'declared'
       ? '人写的 .coderef/target_arch.json（板 = 角色，卡 = 业务动作）'
       : '启发式（没有 target_arch：板来自 business_semantics 的 actor，不是业务方确认）'}`,

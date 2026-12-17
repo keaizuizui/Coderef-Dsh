@@ -167,4 +167,21 @@ await check('10. render 遇到空结果不崩，也不输出 undefined / [object
   assert.equal(renderCanvasBoard(null)[0].text, '画布未返回结果。')
 })
 
+await check('11. 内容没变（written=false）时文案说「本次未重写」，不冒充重新生成', () => {
+  const text = renderCanvasBoard({
+    result_path: '/p/.coderef/canvas/boards.html',
+    mode: 'declared',
+    boards: 1,
+    cards: 2,
+    arrows: 1,
+    conflicts: 0,
+    fingerprint: 'abcd1234',
+    written: false,
+    notes: ['示例'],
+    replay: { ran: false },
+  })[0].text
+  assert.match(text, /未重写/)
+  assert.doesNotMatch(text, /已生成/)
+})
+
 console.log(`\n${passed} checks passed`)
