@@ -199,6 +199,10 @@ class ProjectMaturityChecker:
 
     def __init__(self):
         self._scan_deadline = None  # 内容扫描总预算（首次扫描时设定）
+        # 项目主语言：决定"测试框架 / 日志 / 格式化 / 依赖清单"等检查的证据口径。
+        # 只用 Python 口径扫 JS 仓，会把 vitest / pino / package.json 全部判成缺失，
+        # 产出成片 medium 误报。
+        self._language = "python"
 
     # ─── 辅助方法 ───
 
@@ -207,14 +211,29 @@ class ProjectMaturityChecker:
         target = os.path.join(project_path, pattern)
         return os.path.exists(target)
 
-    def _glob_exists(self, project_path: str, pattern: str) -> bool:
+    def _glob_exists(self, project_path: str, pattern: str, recursive: bool = False) -> bool:
         """检查是否存在 glob 匹配的文件"""
         import glob
-        matches = glob.glob(os.path.join(project_path, pattern))
+        matches = glob.glob(os.path.join(project_path, pattern), recursive=recursive)
         return len(matches) > 0
 
+    def _is_js(self) -> bool:
+        """当前项目主语言是否为 JS/TS 生态。"""
+        return self._language == "js"
+
+    def _detect_language(self, project_path: str) -> str:
+        """按根目录清单判断主语言：有 package.json 且无 Python 清单 → js。"""
+        has_js = os.path.isfile(os.path.join(project_path, "package.json"))
+        has_py = any(os.path.isfile(os.path.join(project_path, f)) for f in (
+            "requirements.txt", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile"))
+        return "js" if has_js and not has_py else "python"
+
+    def _source_exts(self) -> tuple:
+        """内容扫描的源码扩展名：跟随项目主语言，避免拿 .py 口径扫 JS。"""
+        return (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs") if self._is_js() else (".py",)
+
     def _get_deps(self, project_path: str) -> List[str]:
-        """获取项目依赖列表（从 requirements.txt / pyproject.toml）"""
+        """获取项目依赖列表（Python 清单 + package.json dependencies/devDependencies）"""
         deps = []
         req_path = os.path.join(project_path, "requirements.txt")
         if os.path.exists(req_path):
@@ -225,6 +244,19 @@ class ProjectMaturityChecker:
                         if line and not line.startswith("-"):
                             deps.append(line.lower())
             except (OSError, IOError):
+                pass
+        # JS/TS：package.json 的 dependencies / devDependencies 才是真实依赖清单
+        pkg = os.path.join(project_path, "package.json")
+        if os.path.isfile(pkg):
+            try:
+                import json
+                with open(pkg, "r", encoding="utf-8", errors="ignore") as f:
+                    data = json.load(f)
+                for section in ("dependencies", "devDependencies", "peerDependencies"):
+                    obj = data.get(section) or {}
+                    if isinstance(obj, dict):
+                        deps.extend(str(k).lower() for k in obj)
+            except (OSError, IOError, ValueError):
                 pass
         return deps
 
@@ -254,10 +286,16 @@ class ProjectMaturityChecker:
     # 任意层级跳过会让日志/健康检查/异常处理检查出现假缺失（外部复审 minor）。
     _ROOT_ONLY_SKIP_DIRS = {"lib", "data", "cache", "output", "dist", "build"}
 
-    def _scan_content(self, project_path: str, pattern: str, file_ext: str = ".py") -> bool:
-        """扫描项目文件内容，检查是否包含某模式（带目录排除与总预算超时）。"""
+    def _scan_content(self, project_path: str, pattern: str, file_ext=None) -> bool:
+        """扫描项目文件内容，检查是否包含某模式（带目录排除与总预算超时）。
+
+        file_ext 缺省跟随项目主语言（.py 或 .js/.ts 家族），避免拿 Python 口径
+        去 JS 仓里找 logging.* 之类的证据。
+        """
         import time as _time
         from core.pr_whitelist import whitelist_exclude_dirs, path_hits_excluded_dir
+        exts = self._source_exts() if file_ext is None else (
+            file_ext if isinstance(file_ext, tuple) else (file_ext,))
         rgx = re.compile(pattern, re.IGNORECASE)
         excl_dirs = whitelist_exclude_dirs(project_path)
         root_abs = os.path.abspath(project_path)
@@ -280,7 +318,7 @@ class ProjectMaturityChecker:
 
             dirs[:] = [d for d in dirs if _keep(d)]
             for f in files:
-                if not f.endswith(file_ext):
+                if not f.endswith(exts):
                     continue
                 if _time.monotonic() > self._scan_deadline:
                     logger.warning("[matu] 内容扫描超出总预算，返回未命中（避免阻塞审计管线）")
@@ -332,6 +370,7 @@ class ProjectMaturityChecker:
         """执行项目成熟度审计"""
         project_path = os.path.abspath(project_path)
         self._scan_deadline = None  # 每次审计重置内容扫描总预算
+        self._language = self._detect_language(project_path)
         project_name = os.path.basename(project_path)
         framework = self._detect_framework(project_path)
         project_type = self._detect_project_type(project_path, framework)
@@ -401,51 +440,86 @@ class ProjectMaturityChecker:
     def _check_testing(self, project_path: str, deps: List[str], framework: str) -> List[MaturityCheck]:
         checks = []
 
-        # 测试框架
-        has_pytest = self._has_dep(deps, "pytest")
-        has_unittest = self._scan_content(project_path, r"import\s+unittest|from\s+unittest")
-        has_test_dir = self._file_exists(project_path, "tests") or self._file_exists(project_path, "test")
-        has_test_files = self._glob_exists(project_path, "**/test_*.py") or self._glob_exists(project_path, "**/*_test.py")
+        # 测试框架：按项目主语言取证据口径
+        if self._is_js():
+            js_fw = next((d for d in ("vitest", "jest", "mocha", "ava", "tap",
+                                      "@playwright/test", "jasmine")
+                          if self._has_dep(deps, d)), "")
+            has_test_framework = bool(js_fw)
+            fw_label = js_fw
+            fw_suggestion = ("在 package.json 的 devDependencies 中加入 vitest，"
+                             "并创建 *.test.ts 用例")
+        else:
+            has_pytest = self._has_dep(deps, "pytest")
+            has_unittest = self._scan_content(project_path, r"import\s+unittest|from\s+unittest")
+            has_test_framework = has_pytest or has_unittest
+            fw_label = "pytest" if has_pytest else "unittest"
+            fw_suggestion = "在 requirements.txt 中添加 pytest，然后创建 tests/ 目录，写几个简单的测试用例"
 
-        if has_pytest or has_unittest:
+        has_test_dir = any(self._file_exists(project_path, d)
+                           for d in ("tests", "test", "__tests__"))
+        if self._is_js():
+            has_test_files = any(self._glob_exists(project_path, p, recursive=True) for p in (
+                "**/*.test.ts", "**/*.test.tsx", "**/*.test.js", "**/*.test.jsx",
+                "**/*.spec.ts", "**/*.spec.tsx", "**/*.spec.js", "**/*.spec.jsx",
+            ))
+        else:
+            has_test_files = (self._glob_exists(project_path, "**/test_*.py")
+                              or self._glob_exists(project_path, "**/*_test.py"))
+
+        if has_test_framework:
             checks.append(MaturityCheck(
                 check_id="MAT-TEST-01", category="testing", name="测试框架",
-                status="pass", detail=f"检测到测试框架：{'pytest' if has_pytest else 'unittest'}",
-                suggestion="", evidence="pytest" if has_pytest else "unittest",
+                status="pass", detail=f"检测到测试框架：{fw_label}",
+                suggestion="", evidence=fw_label,
             ))
         else:
             checks.append(MaturityCheck(
                 check_id="MAT-TEST-01", category="testing", name="测试框架",
-                status="fail", detail="未检测到任何测试框架（pytest 或 unittest）",
-                suggestion="在 requirements.txt 中添加 pytest，然后创建 tests/ 目录，写几个简单的测试用例",
+                status="fail", detail="未检测到任何测试框架（pytest / unittest）"
+                if not self._is_js() else "未检测到任何测试框架（vitest / jest 等）",
+                suggestion=fw_suggestion,
             ))
 
         if has_test_dir or has_test_files:
             checks.append(MaturityCheck(
                 check_id="MAT-TEST-02", category="testing", name="测试文件",
                 status="pass", detail="检测到测试文件或目录",
-                suggestion="", evidence="tests/" if has_test_dir else "test_*.py",
+                suggestion="", evidence="tests/" if has_test_dir else "test 文件",
             ))
         else:
             checks.append(MaturityCheck(
                 check_id="MAT-TEST-02", category="testing", name="测试文件",
                 status="fail", detail="未检测到测试目录或测试文件",
-                suggestion="创建 tests/ 目录，为每个核心模块写一个 test_<模块名>.py 文件",
+                suggestion=("创建 tests/ 目录，为每个核心模块写一个 test_<模块名>.py 文件"
+                            if not self._is_js() else
+                            "创建 tests/ 或 __tests__ 目录，写 *.test.ts 用例"),
             ))
 
         # 测试覆盖率
-        has_cov = self._has_dep(deps, "pytest-cov") or self._has_dep(deps, "coverage")
+        if self._is_js():
+            # vitest / jest 自带 --coverage，c8 / nyc / istanbul 是独立覆盖率工具
+            has_cov = any(self._has_dep(deps, d) for d in (
+                "c8", "nyc", "istanbul", "vitest", "jest"))
+            cov_evidence = "c8/nyc/vitest/jest"
+            cov_detail_missing = "未检测到测试覆盖率工具（c8 / nyc / vitest --coverage）"
+            cov_suggestion = "加入 c8 或使用 vitest --coverage 输出覆盖率报告"
+        else:
+            has_cov = self._has_dep(deps, "pytest-cov") or self._has_dep(deps, "coverage")
+            cov_evidence = "pytest-cov/coverage"
+            cov_detail_missing = "未检测到测试覆盖率工具（pytest-cov 或 coverage）"
+            cov_suggestion = "添加 pytest-cov 到 requirements.txt，运行 pytest --cov 查看测试覆盖率"
         if has_cov:
             checks.append(MaturityCheck(
                 check_id="MAT-TEST-03", category="testing", name="测试覆盖率",
                 status="pass", detail="检测到测试覆盖率工具",
-                suggestion="", evidence="pytest-cov/coverage",
+                suggestion="", evidence=cov_evidence,
             ))
         else:
             checks.append(MaturityCheck(
                 check_id="MAT-TEST-03", category="testing", name="测试覆盖率",
-                status="warn", detail="未检测到测试覆盖率工具（pytest-cov 或 coverage）",
-                suggestion="添加 pytest-cov 到 requirements.txt，运行 pytest --cov 查看测试覆盖率",
+                status="warn", detail=cov_detail_missing,
+                suggestion=cov_suggestion,
             ))
 
         return checks
@@ -509,13 +583,22 @@ class ProjectMaturityChecker:
         checks = []
 
         # 日志系统
-        has_loguru = self._has_dep(deps, "loguru")
-        has_structlog = self._has_dep(deps, "structlog")
-        has_logging_config = self._scan_content(project_path, r"logging\.(?:basicConfig|getLogger|config)")
+        if self._is_js():
+            has_loguru = self._has_dep(deps, "pino")
+            has_structlog = self._has_dep(deps, "winston")
+            has_logging_config = self._scan_content(
+                project_path, r"console\.(?:log|info|warn|error|debug)|from\s+['\"]pino['\"]")
+            log_type = "pino" if has_loguru else "winston" if has_structlog else "console"
+            log_suggestion = "引入 pino / winston 统一日志输出，或至少用 console 分级记录关键操作"
+        else:
+            has_loguru = self._has_dep(deps, "loguru")
+            has_structlog = self._has_dep(deps, "structlog")
+            has_logging_config = self._scan_content(project_path, r"logging\.(?:basicConfig|getLogger|config)")
+            log_type = "loguru" if has_loguru else "structlog" if has_structlog else "logging"
+            log_suggestion = "安装 loguru（pip install loguru），在代码中使用 logger.info/error 记录关键操作"
         has_log_config_file = self._file_exists(project_path, "logging.conf") or self._file_exists(project_path, "log_config.yaml")
 
         if has_loguru or has_structlog or has_logging_config or has_log_config_file:
-            log_type = "loguru" if has_loguru else "structlog" if has_structlog else "logging"
             checks.append(MaturityCheck(
                 check_id="MAT-MON-01", category="monitoring", name="日志系统",
                 status="pass", detail=f"检测到日志系统：{log_type}",
@@ -525,16 +608,16 @@ class ProjectMaturityChecker:
             checks.append(MaturityCheck(
                 check_id="MAT-MON-01", category="monitoring", name="日志系统",
                 status="fail", detail="未检测到任何日志系统",
-                suggestion="安装 loguru（pip install loguru），在代码中使用 logger.info/error 记录关键操作",
+                suggestion=log_suggestion,
             ))
 
         # 错误追踪
-        has_sentry = self._has_dep(deps, "sentry-sdk")
+        has_sentry = self._has_dep(deps, "sentry-sdk") or self._has_dep(deps, "@sentry/node")
         if has_sentry:
             checks.append(MaturityCheck(
                 check_id="MAT-MON-02", category="monitoring", name="错误追踪",
                 status="pass", detail="检测到 Sentry 错误追踪",
-                suggestion="", evidence="sentry-sdk",
+                suggestion="", evidence="sentry-sdk" if not self._is_js() else "@sentry/node",
             ))
         else:
             checks.append(MaturityCheck(
@@ -570,21 +653,30 @@ class ProjectMaturityChecker:
         checks = []
 
         # 环境变量管理
-        has_dotenv = self._has_dep(deps, "python-dotenv")
+        has_dotenv = (self._has_dep(deps, "python-dotenv") or self._has_dep(deps, "dotenv"))
+        # Node 原生就有 process.env，不需要 dotenv 才算"有环境变量管理"
+        has_process_env = self._is_js() and self._scan_content(
+            project_path, r"process\.env(?:\.|\[)")
         has_env_file = self._file_exists(project_path, ".env") or self._file_exists(project_path, ".env.example")
         has_env_template = self._file_exists(project_path, ".env.example") or self._file_exists(project_path, ".env.template")
 
-        if has_dotenv or has_env_file:
+        if has_dotenv or has_process_env or has_env_file:
+            env_evidence = ("dotenv" if self._is_js() else "python-dotenv") if has_dotenv else (
+                "process.env" if has_process_env else ".env")
             checks.append(MaturityCheck(
                 check_id="MAT-CFG-01", category="config", name="环境变量",
                 status="pass", detail="检测到环境变量管理",
-                suggestion="", evidence="python-dotenv" if has_dotenv else ".env",
+                suggestion="", evidence=env_evidence,
             ))
         else:
             checks.append(MaturityCheck(
                 check_id="MAT-CFG-01", category="config", name="环境变量",
-                status="fail", detail="未检测到环境变量管理（python-dotenv 或 .env 文件）",
-                suggestion="安装 python-dotenv，创建 .env 文件存放 API Key 等敏感配置，不要硬编码在代码里",
+                status="fail",
+                detail=("未检测到环境变量管理（dotenv 或 .env 文件）" if self._is_js()
+                        else "未检测到环境变量管理（python-dotenv 或 .env 文件）"),
+                suggestion=("引入 dotenv（或框架内置 env）读取 .env，不要把 Key 硬编码进代码"
+                            if self._is_js() else
+                            "安装 python-dotenv，创建 .env 文件存放 API Key 等敏感配置，不要硬编码在代码里"),
             ))
 
         if has_env_template:
@@ -622,18 +714,23 @@ class ProjectMaturityChecker:
             try:
                 with open(os.path.join(project_path, ".gitignore"), "r", encoding="utf-8", errors="ignore") as f:
                     gitignore_content = f.read().lower()
-                has_env_ignored = ".env" in gitignore_content and "__pycache__" in gitignore_content
+                # 主语言决定"必须忽略什么"：JS 仓不该被要求忽略 __pycache__
+                required_ignore = (".env", "node_modules") if self._is_js() else (".env", "__pycache__")
+                has_env_ignored = all(k in gitignore_content for k in required_ignore)
                 if has_env_ignored:
                     checks.append(MaturityCheck(
                         check_id="MAT-CFG-04", category="config", name=".gitignore",
-                        status="pass", detail=".gitignore 配置正确，已忽略 .env 和 __pycache__",
+                        status="pass",
+                        detail=f".gitignore 配置正确，已忽略 .env 和 {required_ignore[1]}",
                         suggestion="",
                     ))
                 else:
                     checks.append(MaturityCheck(
                         check_id="MAT-CFG-04", category="config", name=".gitignore",
-                        status="warn", detail=".gitignore 存在但可能不完整，缺少 .env 或 __pycache__",
-                        suggestion="在 .gitignore 中添加 .env 和 __pycache__/，防止敏感信息泄露",
+                        status="warn",
+                        detail=f".gitignore 存在但可能不完整，缺少 .env 或 {required_ignore[1]}",
+                        suggestion=(f"在 .gitignore 中添加 .env 和 {required_ignore[1]}/，防止敏感信息泄露"
+                                    f"{'与依赖目录误提交' if self._is_js() else ''}"),
                     ))
             except (OSError, IOError) as e:
                 checks.append(MaturityCheck(
@@ -687,9 +784,18 @@ class ProjectMaturityChecker:
         # 依赖文件
         has_req = self._file_exists(project_path, "requirements.txt")
         has_pyproject = self._file_exists(project_path, "pyproject.toml")
+        has_package_json = self._file_exists(project_path, "package.json")
 
-        if has_req or has_pyproject:
+        if self._is_js() and has_package_json:
+            dep_type = "package.json"
+        elif has_req or has_pyproject:
             dep_type = "requirements.txt" if has_req else "pyproject.toml"
+        elif has_package_json:
+            dep_type = "package.json"
+        else:
+            dep_type = ""
+
+        if dep_type:
             checks.append(MaturityCheck(
                 check_id="MAT-DEP-01", category="deps", name="依赖声明",
                 status="pass", detail=f"检测到依赖管理文件：{dep_type}",
@@ -698,16 +804,30 @@ class ProjectMaturityChecker:
         else:
             checks.append(MaturityCheck(
                 check_id="MAT-DEP-01", category="deps", name="依赖声明",
-                status="fail", detail="未检测到 requirements.txt 或 pyproject.toml",
-                suggestion="创建 requirements.txt 列出所有 Python 依赖，方便他人安装和部署",
+                status="fail",
+                detail=("未检测到 package.json" if self._is_js()
+                        else "未检测到 requirements.txt 或 pyproject.toml"),
+                suggestion=("创建 package.json 并在 dependencies/devDependencies 中声明依赖"
+                            if self._is_js() else
+                            "创建 requirements.txt 列出所有 Python 依赖，方便他人安装和部署"),
             ))
 
         # 依赖锁文件
-        has_pipfile_lock = self._file_exists(project_path, "Pipfile.lock")
-        has_poetry_lock = self._file_exists(project_path, "poetry.lock")
+        if self._is_js():
+            locks = [n for n in ("package-lock.json", "pnpm-lock.yaml", "yarn.lock",
+                                 "bun.lockb", "npm-shrinkwrap.json")
+                     if self._file_exists(project_path, n)]
+            lock_type = locks[0] if locks else ""
+            lock_missing = "未检测到依赖锁文件（package-lock.json / pnpm-lock.yaml / yarn.lock）"
+            lock_suggestion = "提交 lock 文件锁定依赖版本，保证构建可复现"
+        else:
+            has_pipfile_lock = self._file_exists(project_path, "Pipfile.lock")
+            has_poetry_lock = self._file_exists(project_path, "poetry.lock")
+            lock_type = "Pipfile.lock" if has_pipfile_lock else ("poetry.lock" if has_poetry_lock else "")
+            lock_missing = "未检测到依赖锁文件（Pipfile.lock 或 poetry.lock）"
+            lock_suggestion = "使用 pip freeze > requirements.txt 锁定依赖版本，防止不同环境依赖不一致导致问题"
 
-        if has_pipfile_lock or has_poetry_lock:
-            lock_type = "Pipfile.lock" if has_pipfile_lock else "poetry.lock"
+        if lock_type:
             checks.append(MaturityCheck(
                 check_id="MAT-DEP-02", category="deps", name="依赖锁定",
                 status="pass", detail=f"检测到依赖锁文件：{lock_type}",
@@ -716,8 +836,8 @@ class ProjectMaturityChecker:
         else:
             checks.append(MaturityCheck(
                 check_id="MAT-DEP-02", category="deps", name="依赖锁定",
-                status="warn", detail="未检测到依赖锁文件（Pipfile.lock 或 poetry.lock）",
-                suggestion="使用 pip freeze > requirements.txt 锁定依赖版本，防止不同环境依赖不一致导致问题",
+                status="warn", detail=lock_missing,
+                suggestion=lock_suggestion,
             ))
 
         return checks
@@ -728,52 +848,74 @@ class ProjectMaturityChecker:
         checks = []
 
         # 类型检查
-        has_mypy = (self._has_dep(deps, "mypy")
-                    or self._file_exists(project_path, "mypy.ini")
-                    or self._has_mypy_in_pyproject(project_path))
-        if has_mypy:
+        if self._is_js():
+            has_typing = (self._has_dep(deps, "typescript")
+                          or self._file_exists(project_path, "tsconfig.json"))
+            typing_label = "TypeScript"
+            typing_missing = "未检测到 TypeScript 类型检查"
+            typing_suggestion = "引入 TypeScript 并开启 strict，在编译期发现类型错误"
+        else:
+            has_typing = (self._has_dep(deps, "mypy")
+                          or self._file_exists(project_path, "mypy.ini")
+                          or self._has_mypy_in_pyproject(project_path))
+            typing_label = "mypy"
+            typing_missing = "未检测到 mypy 类型检查器"
+            typing_suggestion = "安装 mypy 并添加类型注解，可以在运行前发现类型错误，减少 Bug"
+        if has_typing:
             checks.append(MaturityCheck(
                 check_id="MAT-QLY-01", category="quality", name="类型检查",
-                status="pass", detail="检测到 mypy 类型检查器",
-                suggestion="", evidence="mypy",
+                status="pass", detail=f"检测到类型检查：{typing_label}",
+                suggestion="", evidence=typing_label,
             ))
         else:
             checks.append(MaturityCheck(
                 check_id="MAT-QLY-01", category="quality", name="类型检查",
-                status="warn", detail="未检测到 mypy 类型检查器",
-                suggestion="安装 mypy 并添加类型注解，可以在运行前发现类型错误，减少 Bug",
+                status="warn", detail=typing_missing,
+                suggestion=typing_suggestion,
             ))
 
         # 代码格式化
-        has_ruff = self._has_dep(deps, "ruff")
-        has_black = self._has_dep(deps, "black")
+        if self._is_js():
+            fmt_candidates = ("prettier", "@biomejs/biome", "biome", "eslint", "dprint")
+            fmt_found = next((d for d in fmt_candidates if self._has_dep(deps, d)), "")
+            fmt_missing = "未检测到代码格式化工具（prettier / biome / eslint）"
+            fmt_suggestion = "引入 prettier 或 biome，提交前统一格式化代码"
+        else:
+            has_ruff = self._has_dep(deps, "ruff")
+            has_black = self._has_dep(deps, "black")
+            fmt_found = "ruff" if has_ruff else ("black" if has_black else "")
+            fmt_missing = "未检测到代码格式化工具（ruff 或 black）"
+            fmt_suggestion = "安装 ruff，运行 ruff format 自动格式化代码，保持代码风格一致"
         has_pre_commit = self._file_exists(project_path, ".pre-commit-config.yaml")
 
-        if has_ruff or has_black:
-            fmt_tool = "ruff" if has_ruff else "black"
+        if fmt_found:
             checks.append(MaturityCheck(
                 check_id="MAT-QLY-02", category="quality", name="代码格式化",
-                status="pass", detail=f"检测到代码格式化工具：{fmt_tool}",
-                suggestion="", evidence=fmt_tool,
+                status="pass", detail=f"检测到代码格式化工具：{fmt_found}",
+                suggestion="", evidence=fmt_found,
             ))
         else:
             checks.append(MaturityCheck(
                 check_id="MAT-QLY-02", category="quality", name="代码格式化",
-                status="warn", detail="未检测到代码格式化工具（ruff 或 black）",
-                suggestion="安装 ruff，运行 ruff format 自动格式化代码，保持代码风格一致",
+                status="warn", detail=fmt_missing,
+                suggestion=fmt_suggestion,
             ))
 
-        if has_pre_commit:
+        has_js_hooks = self._is_js() and (
+            self._has_dep(deps, "husky") or self._has_dep(deps, "lint-staged")
+            or self._file_exists(project_path, ".husky"))
+        if has_pre_commit or has_js_hooks:
+            hooks_evidence = ".pre-commit-config.yaml" if has_pre_commit else "husky/lint-staged"
             checks.append(MaturityCheck(
                 check_id="MAT-QLY-03", category="quality", name="Pre-commit 钩子",
-                status="pass", detail="检测到 .pre-commit-config.yaml",
-                suggestion="", evidence="pre-commit",
+                status="pass", detail=f"检测到提交前钩子：{hooks_evidence}",
+                suggestion="", evidence=hooks_evidence,
             ))
         else:
             checks.append(MaturityCheck(
                 check_id="MAT-QLY-03", category="quality", name="Pre-commit 钩子",
                 status="warn", detail="未检测到 pre-commit 配置",
-                suggestion="配置 pre-commit 钩子，在每次提交前自动运行格式化和类型检查，防止提交有问题的代码",
+                suggestion="配置 pre-commit（JS 可用 husky + lint-staged），在每次提交前自动运行格式化和类型检查",
             ))
 
         return checks
