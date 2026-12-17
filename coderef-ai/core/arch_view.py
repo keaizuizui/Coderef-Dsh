@@ -168,7 +168,8 @@ def _build_summary(gap_result: Optional[dict], gaps: List[dict],
     no_code = len(module_names) == 0
     # 未设置目标架构（tech_roles 为空）时没有"归属"可比：此前渲染成
     # 「N 个代码模块 + 对齐度 0%」，会被读成代码质量问题（zod 实测误判）。
-    calibrated = bool(a.get("calibrated"))
+    # 缺 calibrated 字段（旧数据/外部构造的 gap 结果）按已定标处理，保持兼容。
+    calibrated = bool(a.get("calibrated", True)) if a else False
     comparable = (not no_code) and calibrated
     return {
         "no_code": no_code,
