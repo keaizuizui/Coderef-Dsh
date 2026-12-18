@@ -194,11 +194,91 @@ def _detect_ast_capabilities(tree: ast.AST, sig: CapabilitySignature) -> None:
         _mark_structure_feature(node, sig)
         if isinstance(node, ast.Call):
             _mark_call_feature(node, sig)
+    # 手写重试循环不依赖关键词（无 tenacity/retry 字面量），只能靠形状识别
+    if _has_handwritten_retry_loop(tree):
+        sig.has_retry_logic = True
+
+
+# 计数变量名 / 重试上界名里出现这些词，才把循环当作"重试计数"
+_ATTEMPT_NAME_RE = re.compile(
+    r'(?:attempt|retry|retries|tries|try_count|num_tries|max_retries|max_attempts)',
+    re.IGNORECASE,
+)
+
+
+def _loop_attempt_names(node: ast.AST) -> Set[str]:
+    """返回循环中承担"尝试次数"角色的变量名；空集 = 不是有界重试循环。
+
+    识别两类手写形态：
+      - `for attempt in range(3):` / `for i in range(max_retries):`
+      - `while attempts < 5:`（计数变量在循环体内自增）/ `while True:` + 体内计数
+    """
+    names: Set[str] = set()
+    if isinstance(node, ast.For):
+        if not (isinstance(node.iter, ast.Call)
+                and isinstance(node.iter.func, ast.Name)
+                and node.iter.func.id == "range"):
+            return set()
+        if isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+        for arg in node.iter.args:
+            names.update(n.id for n in ast.walk(arg) if isinstance(n, ast.Name))
+        return names if any(_ATTEMPT_NAME_RE.search(n) for n in names) else set()
+
+    if not isinstance(node, ast.While):
+        return set()
+    # while True 允许（计数在体内维护），其余必须有计数比较
+    is_truthy = isinstance(node.test, ast.Constant) and node.test.value is True
+    if not is_truthy and not isinstance(node.test, ast.Compare):
+        return set()
+    names.update(n.id for n in ast.walk(node.test) if isinstance(n, ast.Name))
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.AugAssign) and isinstance(sub.target, ast.Name):
+            names.add(sub.target.id)
+        elif isinstance(sub, ast.Assign):
+            names.update(t.id for t in sub.targets if isinstance(t, ast.Name))
+    return names if any(_ATTEMPT_NAME_RE.search(n) for n in names) else set()
+
+
+def _handler_retries(handler: ast.ExceptHandler, counters: Set[str]) -> bool:
+    """except 分支是否构成"条件重入"：continue / 计数条件判断 / 落空重入。"""
+    for stmt in ast.walk(handler):
+        if isinstance(stmt, ast.Continue):
+            return True
+        if isinstance(stmt, ast.If):
+            test_names = {n.id for n in ast.walk(stmt.test) if isinstance(n, ast.Name)}
+            if test_names & counters:
+                return True
+            if any(isinstance(s, ast.Continue) for s in ast.walk(stmt)):
+                return True
+    # 兜底：except 体不以 raise/return/break 收尾 → 本轮失败后自然进入下一轮
+    body = [s for s in handler.body if not isinstance(s, ast.Pass)]
+    return bool(body) and not isinstance(body[-1], (ast.Raise, ast.Return, ast.Break))
+
+
+def _has_handwritten_retry_loop(tree: ast.AST) -> bool:
+    """识别手写重试循环 = 有界计数 + try/except 条件重入。
+
+    只 grep `retry/backoff` 关键词会把自写 5 次重试的项目判成"缺少重试"，
+    这里用 AST 形状补上行为证据（attempt/retries 计数 + 异常后的再入/放弃）。
+    """
+    try_nodes = (ast.Try,) + ((ast.TryStar,) if hasattr(ast, "TryStar") else ())
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.For, ast.While)):
+            continue
+        counters = _loop_attempt_names(node)
+        if not counters:
+            continue
+        for sub in ast.walk(node):
+            if isinstance(sub, try_nodes) and any(
+                    _handler_retries(h, counters) for h in sub.handlers):
+                return True
+    return False
 
 
 def _detect_text_capabilities(content: str, sig: CapabilitySignature) -> None:
     """文本级高级能力检测（重试逻辑/校验链/管道流）"""
-    # ── 高级能力：重试逻辑 ──
+    # ── 高级能力：重试逻辑（库/关键词形态；手写循环由 AST 形状补齐）──
     content_lower = content.lower()
     if any(kw in content_lower for kw in ("retry", "backoff", "retries", "max_attempts")):
         sig.has_retry_logic = True

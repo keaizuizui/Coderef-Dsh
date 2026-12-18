@@ -101,8 +101,11 @@ _PACKAGE_IMPORT_MAP = {
     "scikit-learn": "sklearn",
     "opencv-python": "cv2",
     "opencv-python-headless": "cv2",
+    "opencv-contrib-python": "cv2",
+    "opencv-contrib-python-headless": "cv2",
     "python-dateutil": "dateutil",
     "python-dotenv": "dotenv",
+    "pymupdf": "fitz",
     "pyyaml": "yaml",
     "pillow": "PIL",
     "beautifulsoup4": "bs4",
@@ -426,8 +429,11 @@ def _pyproject_dep_specs(project_path: str) -> List[str]:
     flask 实测：Werkzeug/itsdangerous/blinker/jinja2/markupsafe/click 写在
     `[project].dependencies`，文档与测试依赖写在 `[dependency-groups]`，
     只查 requirements.txt 会把它们全部误报成 missing_module。
+
+    project_path 可以是项目根，也可以是某个 pyproject.toml 的路径。
     """
-    path = os.path.join(project_path, "pyproject.toml")
+    path = project_path if os.path.isfile(project_path) else os.path.join(
+        project_path, "pyproject.toml")
     if tomllib is None or not os.path.isfile(path):
         return []
     try:
@@ -484,6 +490,82 @@ def _pyproject_dep_specs(project_path: str) -> List[str]:
 
 
 # ═══════════════════════════════════════════════════════════════════
+# 依赖清单发现与解析（根 + 子目录 / 子项目）
+# ═══════════════════════════════════════════════════════════════════
+
+# 递归找依赖清单时跳过的目录（依赖/构建/归档产物里的清单不是本项目声明）
+_MANIFEST_IGNORE_DIRS = {
+    ".git", ".svn", ".hg", "__pycache__", ".pytest_cache", ".mypy_cache",
+    ".ruff_cache", ".tox", "node_modules", ".venv", "venv", "env",
+    "dist", "build", "egg-info", "site-packages", "third_party", "vendor",
+}
+
+
+def _iter_dep_manifests(project_path: str) -> List[tuple]:
+    """递归发现 `requirements*.txt` 与 `pyproject.toml`，按目录深度升序返回。
+
+    旧实现只读仓库根的 requirements.txt：子目录 / 子项目里的清单不读，
+    dotenv / uvicorn / openpyxl 这类已声明依赖被误报 missing_module；
+    pyproject 只认根目录，monorepo 成员包同理。
+    返回 [(清单路径, "requirements" | "pyproject")]，根目录清单在前。
+    """
+    manifests: List[tuple] = []
+    for root, dirs, files in os.walk(project_path):
+        dirs[:] = sorted(
+            d for d in dirs
+            if d not in _MANIFEST_IGNORE_DIRS and not d.startswith(".")
+        )
+        for name in sorted(files):
+            lower = name.lower()
+            if lower == "pyproject.toml":
+                manifests.append((os.path.join(root, name), "pyproject"))
+            elif lower.startswith("requirements") and lower.endswith(".txt"):
+                manifests.append((os.path.join(root, name), "requirements"))
+    manifests.sort(key=lambda item: (item[0].count(os.sep), item[0]))
+    return manifests
+
+
+def _read_requirements_entries(manifest_path: str) -> Dict[str, str]:
+    """解析单个 requirements*.txt，返回 {分发名(小写): 版本}。"""
+    packages: Dict[str, str] = {}
+    try:
+        with open(manifest_path, "r", encoding="utf-8", errors="ignore") as fh:
+            lines = fh.readlines()
+    except OSError as e:
+        logger.warning(f"[ResourceGapDetector] 解析依赖清单失败 {manifest_path}: {e}")
+        return packages
+    for line in lines:
+        stripped = line.strip()
+        # 跳过注释、空行、-r 引用、--index-url、git+ 等
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith(("-r ", "-e ", "--")) or stripped.startswith(("git+", "http")):
+            continue
+        # 格式: package==1.0 / package>=1.0 / package[extra]~=1.0 / package!=1.0
+        match = re.match(r'^([A-Za-z0-9][A-Za-z0-9._-]*)', stripped)
+        if not match:
+            continue
+        pkg_name = match.group(1).strip().lower()
+        version_match = re.search(r'[=<>~!]+\s*([\d.]+)', stripped)
+        packages.setdefault(pkg_name, version_match.group(1) if version_match else "")
+    return packages
+
+
+def _read_manifest_packages(manifest_path: str, kind: str) -> Dict[str, str]:
+    """解析单个依赖清单，返回 {分发名(小写): 版本}。"""
+    if kind == "pyproject":
+        packages: Dict[str, str] = {}
+        for spec in _pyproject_dep_specs(manifest_path):
+            pkg_name = _dep_name(spec)
+            if not pkg_name:
+                continue
+            version_match = re.search(r'[=<>~!]+\s*([\d.]+)', str(spec))
+            packages.setdefault(pkg_name, version_match.group(1) if version_match else "")
+        return packages
+    return _read_requirements_entries(manifest_path)
+
+
+# ═══════════════════════════════════════════════════════════════════
 # 资源遗漏检测器
 # ═══════════════════════════════════════════════════════════════════
 
@@ -515,6 +597,8 @@ class ResourceGapDetector:
         self._all_py_files: List[str] = []
         self._all_imports: Set[str] = set()
         self._all_imports_by_file: Dict[str, Set[str]] = defaultdict(set)
+        # 清单路径 -> {分发名: 版本}，detect() 时按项目填充
+        self._manifest_packages: Dict[str, Dict[str, str]] = {}
 
     def detect(self, project_path: str) -> str:
         """
@@ -542,6 +626,12 @@ class ResourceGapDetector:
 
         # 预收集所有 import 信息（多项检测共用）
         self._collect_all_imports(project_path)
+
+        # 递归收集全部依赖清单（根 + 子目录 / 子项目；monorepo 成员包各管各的）
+        self._manifest_packages = {
+            path: _read_manifest_packages(path, kind)
+            for path, kind in _iter_dep_manifests(project_path)
+        }
 
         # 1. 检测缺失的本地模块
         self._check_missing_modules(project_path)
@@ -630,6 +720,27 @@ class ResourceGapDetector:
 
     # ─── 检测 1: 缺失的本地模块 ─────────────────────────────────────
 
+    def _declared_names_for(self, fpath: str, project_path: str) -> Set[str]:
+        """该文件"可用"的已声明依赖名（分发名 + import 名）。
+
+        只认文件所在目录及其祖先目录的依赖清单（根清单对全仓生效）：
+        monorepo 里成员包 A 的声明不能掩盖成员包 B 的真实缺失。
+        """
+        fdir = os.path.abspath(os.path.dirname(fpath))
+        root = os.path.abspath(project_path)
+        names: Set[str] = set()
+        for manifest_path, packages in self._manifest_packages.items():
+            mdir = os.path.abspath(os.path.dirname(manifest_path))
+            if mdir != root and not (fdir == mdir or fdir.startswith(mdir + os.sep)):
+                continue
+            for pkg_name in packages:
+                names.add(pkg_name)
+                names.add(pkg_name.replace("-", "_"))
+                import_name = _PACKAGE_IMPORT_MAP.get(pkg_name)
+                if import_name:
+                    names.add(import_name.lower())
+        return names
+
     def _check_missing_modules(self, project_path: str):
         """
         检查 import 语句中引用的本地模块是否存在
@@ -637,12 +748,10 @@ class ResourceGapDetector:
         判断逻辑：
         1. 提取所有 import 的模块名
         2. 排除标准库模块
-        3. 排除已在 requirements.txt 中的第三方模块
+        3. 排除本文件祖先清单（requirements*.txt / pyproject.toml）中的第三方模块
         4. 检查本地是否有对应的 .py 文件或包目录
         5. 如果都没有，标记为缺失
         """
-        # 获取 requirements.txt 中的包名
-        req_packages, _ = self._parse_requirements(project_path)
 
         # 构建本地模块映射：模块名 -> 文件路径
         local_modules: Dict[str, str] = {}
@@ -684,17 +793,18 @@ class ResourceGapDetector:
         checked_imports = set()
         for fpath, imports in self._all_imports_by_file.items():
             file_dir = os.path.dirname(fpath)
+            # 只把这个文件及其祖先目录的清单当作"已声明"
+            declared = self._declared_names_for(fpath, project_path)
             for imp in imports:
                 root_module = imp.split(".")[0]
                 if root_module in checked_imports:
                     continue
-                checked_imports.add(root_module)
 
                 # 跳过标准库
                 if root_module in STDLIB_MODULES:
                     continue
-                # 跳过已在 requirements.txt 中的包（大小写不敏感）
-                if root_module.lower() in req_packages:
+                # 跳过已声明依赖（分发名与 import 名都算，大小写不敏感）
+                if root_module.lower() in declared:
                     continue
                 # 跳过相对导入（以 . 开头）
                 if imp.startswith("."):
@@ -732,6 +842,10 @@ class ResourceGapDetector:
                     # 进一步确认：检查是否在 site-packages 中
                     if self._is_third_party_installed(root_module):
                         continue
+
+                    # 确认缺失才登记去重：同一 root 在声明它的成员包里出现时
+                    # 不能先占位，否则另一个成员包的真实缺失会被吞掉。
+                    checked_imports.add(root_module)
 
                     # 分类正确但证据只支持「非运行期依赖」的三类降级为 low：
                     # TYPE_CHECKING 下的 typeshed、docs 传递依赖、测试现场生成模块。
@@ -1068,54 +1182,60 @@ class ResourceGapDetector:
 
     # ─── 检测 4: 未使用的依赖 ───────────────────────────────────────
 
+    @staticmethod
+    def _manifest_import_names(pkg_name: str) -> Set[str]:
+        """分发名可能对应的 import 名集合（含 PEP 503 归一化与已知映射）。"""
+        names = {pkg_name.lower(), pkg_name.lower().replace("-", "_")}
+        mapped = _PACKAGE_IMPORT_MAP.get(pkg_name.lower())
+        if mapped:
+            names.add(mapped.lower())
+        return names
+
+    def _imported_roots_under(self, scope: str) -> Set[str]:
+        """scope 目录子树内出现的 import 顶层模块名（小写）。"""
+        scope_abs = os.path.abspath(scope)
+        roots: Set[str] = set()
+        for fpath, imports in self._all_imports_by_file.items():
+            fpath_abs = os.path.abspath(fpath)
+            if fpath_abs == scope_abs or fpath_abs.startswith(scope_abs + os.sep):
+                roots.update(imp.split(".")[0].lower() for imp in imports)
+        return roots
+
     def _check_unused_deps(self, project_path: str):
         """
-        检测 requirements.txt 中声明的依赖是否在代码中实际被使用
+        检测依赖清单中声明的依赖是否在代码中实际被使用
 
-        反向检查：requirements.txt 中的包 -> 代码中是否 import
+        反向检查：清单里的包 -> 对应目录子树内是否 import。
+        每个清单只对自己目录下的代码负责（根清单覆盖全仓）：
+        monorepo 成员包 B 的 import 不能让成员包 A 的未使用声明隐身；
+        同一包被上层清单评估过后，子目录的重复声明不再重复报。
         """
-        req_packages, req_aliases = self._parse_requirements(project_path)
-        if not req_packages:
-            return
-
-        # 收集所有 import 的顶层模块名
-        all_imported_modules: Set[str] = set()
-        for imp in self._all_imports:
-            all_imported_modules.add(imp.split(".")[0])
-
-        for pkg_name, pkg_version in req_packages.items():
-            # 跳过归一化别名键，避免对同一依赖重复报告 unused_dep
-            if pkg_name in req_aliases:
+        handled: Set[str] = set()
+        for manifest_path, _kind in _iter_dep_manifests(project_path):
+            packages = self._manifest_packages.get(manifest_path) or {}
+            if not packages:
                 continue
-            pkg_lower = pkg_name.lower().replace("-", "_")
-            import_name = _PACKAGE_IMPORT_MAP.get(pkg_name.lower(), pkg_lower)
-
-            # 检查是否被 import
-            is_used = False
-            for imported in all_imported_modules:
-                imported_lower = imported.lower()
-                if imported_lower == pkg_lower or imported_lower == import_name.lower():
-                    is_used = True
-                    break
-                # 模糊匹配：包名与 import 名互为前缀时需点号边界，
-                # 避免 import re 误匹配 requests 等无关包
-                if (imported_lower.startswith(pkg_lower + ".")
-                        or pkg_lower.startswith(imported_lower + ".")):
-                    is_used = True
-                    break
-
-            if not is_used:
+            scope = os.path.dirname(manifest_path)
+            imported = self._imported_roots_under(scope)
+            for pkg_name in packages:
+                if pkg_name in handled:
+                    continue
+                handled.update(self._manifest_import_names(pkg_name))
+                if self._manifest_import_names(pkg_name) & imported:
+                    continue
                 # 检查是否在 setup.py/pyproject.toml 中被引用（非 import 使用）
-                if self._is_dep_used_in_config(project_path, pkg_name):
+                if self._is_dep_used_in_config(scope, pkg_name):
                     continue
 
+                rel = os.path.relpath(manifest_path, project_path)
                 self._gaps.append(ResourceGap(
                     category="unused_dep",
                     item=pkg_name,
-                    detail=f"`{pkg_name}` 在 requirements.txt 中声明，但在代码中未找到对应的 import 语句。",
-                    file_path=os.path.join(project_path, "requirements.txt"),
+                    detail=f"`{pkg_name}` 在 {rel} 中声明，但在该目录（含子目录）"
+                           f"的代码中未找到对应的 import 语句。",
+                    file_path=manifest_path,
                     severity="low",
-                    suggestion=f"如果确认不再使用 `{pkg_name}`，可以从 requirements.txt 中移除。"
+                    suggestion=f"如果确认不再使用 `{pkg_name}`，可以从 {rel} 中移除。"
                                f"（注意：某些工具包如 pytest、black 等可能通过命令行使用，不需要 import）",
                 ))
 
@@ -1170,79 +1290,6 @@ class ResourceGapDetector:
                     suggestion=f"如果 `{var_name}` 确实不再使用，可以从 .env 文件中移除。"
                                f"如果仍在使用但未被检测到，请检查引用方式。",
                 ))
-
-    # ─── 辅助方法 ─────────────────────────────────────────────────
-
-    def _parse_requirements(self, project_path: str) -> tuple:
-        """
-        解析 requirements.txt 与 pyproject.toml 中的依赖声明
-
-        Returns:
-            (packages, aliases) —— packages 为 {包名: 版本号} 字典，
-            aliases 为归一化别名键集合（连字符→下划线 / 分发名→import 名后
-            产生的重复键）。
-        """
-        req_path = os.path.join(project_path, "requirements.txt")
-
-        packages = {}
-        aliases: Set[str] = set()
-        if os.path.isfile(req_path):
-            try:
-                with open(req_path, "r", encoding="utf-8", errors="ignore") as fh:
-                    for line in fh:
-                        stripped = line.strip()
-                        # 跳过注释、空行、-r 引用、--index-url、git+ 等
-                        if not stripped or stripped.startswith("#"):
-                            continue
-                        if stripped.startswith("-r ") or stripped.startswith("--"):
-                            continue
-                        if stripped.startswith("git+") or stripped.startswith("http"):
-                            continue
-                        if stripped.startswith("-e "):
-                            # 可编辑安装
-                            continue
-
-                        # 提取包名（去掉版本约束）
-                        # 格式: package==1.0, package>=1.0, package~=1.0, package!=1.0
-                        match = re.match(r'^([A-Za-z0-9][A-Za-z0-9._-]*)', stripped)
-                        if match:
-                            pkg_name = match.group(1).strip().lower()  # 统一小写
-                            # 归一化：连字符/下划线互换，确保 "tree-sitter-languages" 能匹配
-                            # 代码中 import 的 "tree_sitter_languages"（PEP 503 规范两者等价）
-                            pkg_name_norm = pkg_name.replace("-", "_")
-                            version_match = re.search(r'[=<>~!]+\s*([\d.]+)', stripped)
-                            version = version_match.group(1) if version_match else ""
-                            packages[pkg_name] = version
-                            if pkg_name_norm != pkg_name:
-                                packages[pkg_name_norm] = version
-                                aliases.add(pkg_name_norm)
-
-            except Exception as e:
-                logger.warning(f"[ResourceGapDetector] 解析 requirements.txt 失败: {e}")
-
-        # pyproject.toml（PEP 621 / optional / dependency-groups / poetry）：
-        # 现代项目常把依赖只写在这里，只看 requirements.txt 会误报缺失模块。
-        for spec in _pyproject_dep_specs(project_path):
-            pkg_name = _dep_name(spec)
-            if not pkg_name:
-                continue
-            version_match = re.search(r'[=<>~!]+\s*([\d.]+)', str(spec))
-            version = version_match.group(1) if version_match else ""
-            packages.setdefault(pkg_name, version)
-            # PEP 503 归一化（连字符/下划线等价）
-            pkg_name_norm = pkg_name.replace("-", "_")
-            if pkg_name_norm != pkg_name:
-                if pkg_name_norm not in packages:
-                    packages[pkg_name_norm] = version
-                    aliases.add(pkg_name_norm)
-            # 分发名与 import 名不同（python-dotenv → dotenv）时也登记 import 名，
-            # 否则依赖已声明却仍被当作缺失模块。
-            import_name = _PACKAGE_IMPORT_MAP.get(pkg_name, pkg_name_norm).lower()
-            if import_name not in packages:
-                packages[import_name] = version
-                aliases.add(import_name)
-
-        return packages, aliases
 
     # ─── 报告生成 ─────────────────────────────────────────────────
 

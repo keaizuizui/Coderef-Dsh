@@ -215,6 +215,30 @@ def _has_decorator(lines: List[str], start_line: int) -> bool:
     return False
 
 
+def _type_checking_block_ranges(tree: ast.AST) -> List[Tuple[int, int]]:
+    """返回 `if TYPE_CHECKING:` / `if typing.TYPE_CHECKING:` 块的行号范围。
+
+    这类块里的导入只在类型检查期生效：项目开启
+    `from __future__ import annotations` 后注解是字符串，绑定名不会在
+    运行期代码中出现，按"未被引用"判死会系统性地误报。
+    """
+    ranges = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.If) or not node.body:
+            continue
+        test = node.test
+        is_type_checking = (
+            (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING")
+            or (isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING")
+        )
+        if not is_type_checking:
+            continue
+        start = node.body[0].lineno
+        end = max(getattr(n, "end_lineno", None) or n.lineno for n in node.body)
+        ranges.append((start, end))
+    return ranges
+
+
 def _strip_comments_and_strings(code: str) -> str:
     """剥离注释和字符串字面量，返回代码骨架。
 
@@ -396,26 +420,40 @@ class CodeSimplifier:
             imports_info = []  # (绑定名, 展示名, 语句行号)
             import_lines = set()
             if tree is not None:
+                type_checking_ranges = _type_checking_block_ranges(tree)
                 for node in ast.walk(tree):
+                    if isinstance(node, (ast.Import, ast.ImportFrom)):
+                        import_lines.update(range(
+                            node.lineno, (node.end_lineno or node.lineno) + 1))
                     if isinstance(node, ast.Import):
                         for alias in node.names:
+                            # `import __future__` 是解释器语义，不产生可被引用的绑定
+                            if alias.name.split(".")[0] == "__future__":
+                                continue
                             binding = alias.asname or alias.name.split(".")[0]
                             imports_info.append((binding, alias.name, node.lineno))
-                        import_lines.update(range(node.lineno, node.end_lineno + 1))
                     elif isinstance(node, ast.ImportFrom):
                         if node.level > 0:
                             continue  # 相对导入始终指向项目内模块，保守跳过
+                        # `from __future__ import annotations` 等是编译器指令：
+                        # 绑定名（annotations）本来就不会被代码引用，判死是必然误报。
+                        if node.module == "__future__":
+                            continue
+                        # `if TYPE_CHECKING:` 内的导入只在类型检查期存在，同理不判死。
+                        if any(start <= node.lineno <= end
+                               for start, end in type_checking_ranges):
+                            continue
                         for alias in node.names:
                             if alias.name == "*":
                                 continue  # import * 无法判定绑定名
                             binding = alias.asname or alias.name
                             display = f"{node.module}.{alias.name}" if node.module else alias.name
                             imports_info.append((binding, display, node.lineno))
-                        import_lines.update(range(node.lineno, node.end_lineno + 1))
             else:
                 # 语法无法解析的文件：回退旧的正则启发式（按模块名检查）
                 imports_info = [(imp.split(".")[-1], imp, 0)
-                                for imp in (cf.imports or [])]
+                                for imp in (cf.imports or [])
+                                if imp.split(".")[0] != "__future__"]
                 for line_no, line in enumerate(lines, 1):
                     stripped = line.strip()
                     if stripped.startswith("import ") or stripped.startswith("from "):
@@ -682,12 +720,40 @@ class CodeSimplifier:
         说明性文字全部误判为死代码（自审实测 110 条误报）；含 CJK 字符
         的行一定是叙述性注释，直接排除。块头语句（def/if/for/...）缺
         函数体时补 pass 再判定。
+
+        额外降噪（说明性注释不报）：
+        - 工具指令（noqa / type: ignore / pylint / mypy / fmt: off 等）；
+        - 标记词开头的叙述（TODO/FIXME/NOTE/WARNING...）；
+        - 英文说明惯用语开头（e.g. / i.e. / see / note / example...）；
+        - 没有代码结构证据的裸词/裸常量（"# done"、"# True"、"# allowed"
+          本身就是合法表达式语句，但显然不是死代码）。
         """
         if not body or len(body) < 2 or re.search(r'[\u4e00-\u9fff]', body):
             return False
         # 裸注解形态（"type: ignore" / "Returns: list"）是合法 Python 注解
         # 语法但几乎总是说明注释，且无赋值的注解本身不是可执行死代码
         if "=" not in body and re.fullmatch(r'[A-Za-z_]\w*\s*:\s*\S.*', body):
+            return False
+        # 工具指令注释：给 linter/类型检查器/格式化器的元数据
+        if re.match(
+                r'^(?:noqa|nosec|nolint|type\s*:\s*ignore|pylint|mypy|pyright|'
+                r'flake8|ruff|isort|fmt\s*:|pragma|yapf|black)\b', body, re.IGNORECASE):
+            return False
+        # 标记词开头的叙述性注释（处理动作由 DEAD-TODO 规则负责）
+        if re.match(
+                r'^(?:TODO|FIXME|HACK|XXX|NOTE|WARNING|IMPORTANT|DEPRECATED|BUG|'
+                r'CAUTION|SECURITY|OPTIMIZE)\b', body, re.IGNORECASE):
+            return False
+        # 英文说明惯用语开头
+        if re.match(r'^(?:e\.g\.|i\.e\.|etc\.|see\b|note\b|example\b|ref\b|'
+                    r'https?://)', body, re.IGNORECASE):
+            return False
+        # 代码结构证据：赋值/调用/下标/容器/语句关键字至少命中一个。
+        # 只有这一条能把"看起来像合法表达式"的说明文字（裸名字、裸常量）挡掉。
+        if not re.search(
+                r'[=()\[\]{}]|\b(?:import|from|def|class|return|yield|raise|assert|'
+                r'if|elif|else|for|while|try|except|finally|with|lambda|del|global|'
+                r'nonlocal|pass|break|continue|async|await|print)\b', body):
             return False
         cand = body
         if cand.endswith(":") and re.match(
