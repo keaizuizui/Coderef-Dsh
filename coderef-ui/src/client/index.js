@@ -147,6 +147,11 @@ export const ASSISTANT_CSS = `
 .coderef-card__section{font-size:11.5px;font-weight:600;margin-top:4px}
 .coderef-card__tag{font-size:10.5px;opacity:.6;margin-left:6px}
 .coderef-card__technical{font-size:11px;opacity:.6}
+/* 回合头「画布」入口：挂在宿主回合头 button 内部、与 label / chevron 同层。
+   只用自己的类名，不改宿主类名与全局标签样式。 */
+.coderef-canvas-badge{margin-left:auto;flex:none;font-size:11px;line-height:18px;padding:0 8px;border-radius:999px;border:1px solid rgba(128,128,128,.45);color:inherit;opacity:.9;cursor:pointer;white-space:nowrap}
+.coderef-canvas-badge:hover,.coderef-canvas-badge:focus-visible{border-color:rgba(128,128,128,.8);opacity:1;outline:none}
+.coderef-canvas-badge[data-state="failed"]{border-color:#c0392b;color:#c0392b}
 `
 
 /** 注入一次样式；已存在就不重复加。 */

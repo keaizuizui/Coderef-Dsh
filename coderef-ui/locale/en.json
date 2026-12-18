@@ -63,6 +63,7 @@
     "canvas.pending": "Generating the canvas…",
     "canvas.noText": "No canvas result was returned; no conclusion yet.",
     "canvas.expand": "Show data boundaries",
+    "canvas.badge": "Canvas",
     "canvasList.title": "Canvases",
     "canvasList.refresh": "Refresh",
     "canvasList.count": "{count} file(s)",

@@ -63,6 +63,7 @@
     "canvas.pending": "正在生成画布…",
     "canvas.noText": "这次没有拿到画布结果，先不下结论。",
     "canvas.expand": "点开看数据边界",
+    "canvas.badge": "画布",
     "canvasList.title": "画布",
     "canvasList.refresh": "刷新",
     "canvasList.count": "{count} 份",

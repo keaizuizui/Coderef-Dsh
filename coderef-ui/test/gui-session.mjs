@@ -3,7 +3,9 @@
  *
  * 不调模型、不启动宿主：按 dsh 0.3 的真实接缝把 Client 插件挂一次——
  * `apply(ctx)` 注册 toolview、注入 openFile；宿主侧按 `ChatGroupSeat` /
- * `ChatNodeSeat` 的形状复刻两层折叠：
+ * `ChatNodeSeat` / `TurnProcessNodeView` 的形状复刻折叠：
+ *   - 回合头：`[data-chat-flow-kind="turn-process"] > button[data-turn-process]`
+ *     （「已完成，用时 N 秒」，回合结束后才渲染）；
  *   - 回合/节点行：`hidden="until-found"` + 元素上的 `beforematch` reveal；
  *   - 工具组：`button[aria-expanded]` + 组体自己的 `hidden`。
  * 只点 header 不会解除第一层，这正是旧版 `header.click()` 在真 GUI 上
@@ -35,7 +37,7 @@ const { createRoot } = await import('react-dom/client')
 const { apply, ASSISTANT_CSS } = await import('../src/client/index.js')
 const store = await import('../src/client/store.js')
 const { CanvasList } = await import('../src/client/canvas-list.js')
-const { CanvasCard, isCardVisible, revealCard } = await import('../src/client/canvas-tab.js')
+const { CanvasCard, isCardVisible, revealCard, mountTurnBadge } = await import('../src/client/canvas-tab.js')
 
 after(() => {
   dom.window.close()
@@ -131,21 +133,49 @@ function FoldRow({ folded, reveal, attrs = {}, children }) {
 }
 
 /**
- * 宿主两层折叠的最小复刻：
- *   [data-step-process] 回合行（hidden=until-found，beforematch 展开）
- *     └─ button[aria-expanded] 工具组 header
- *     └─ 组体（折叠时 hidden，beforematch 或点 header 展开）
- *          └─ [data-turn-process-member] 节点行（hidden=until-found，beforematch 展开）
- *               └─ 卡片
+ * 宿主两层折叠的最小复刻（按 0.3 真实 DOM 形状）：
+ *
+ *   [data-slot="conversation.chat.flow"]
+ *     └─ div[data-chat-turn][data-chat-flow-kind="turn-process"]   回合头
+ *          └─ button[data-turn-process][aria-expanded]「已完成，用时 2 秒」
+ *     └─ div[data-chat-turn][data-turn-process-member][hidden=until-found]  节点行
+ *          └─ div[data-step-process]  工具组
+ *               ├─ button[aria-expanded]「已调用工具」
+ *               └─ div[data-step-process-body][hidden=until-found]
+ *                    └─ [data-step-process-content] → 卡片
+ *
+ * 回合头只在回合结束后出现（宿主 status !== 'closed' 时它不渲染），
+ * 所以夹具用 `showHeader` 控制它出现时机，锁定「卡片先挂上、头部后到」。
  */
-function Group({ collapsed, folded, children }) {
+function Turn({ folded, showHeader = true, turnId = 'turn-1', children }) {
+  const [open, setOpen] = React.useState(!folded)
+  return React.createElement(React.Fragment, null,
+    showHeader
+      ? React.createElement('div', {
+        'data-chat-turn': turnId,
+        'data-chat-flow-kind': 'turn-process',
+      }, React.createElement('button', {
+        type: 'button',
+        'data-turn-process': '',
+        'aria-expanded': open ? 'true' : 'false',
+        onClick: () => setOpen(value => !value),
+      }, '已完成，用时 2 秒'))
+      : null,
+    React.createElement(FoldRow, {
+      folded: !open,
+      reveal: () => setOpen(true),
+      attrs: {
+        'data-chat-turn': turnId,
+        'data-chat-flow-kind': 'tool',
+        'data-turn-process-member': '',
+        'data-turn-process-hidden': !open ? '' : undefined,
+      },
+    }, React.createElement(Group, { collapsed: true }, children)))
+}
+
+function Group({ collapsed, children }) {
   const [open, setOpen] = React.useState(!collapsed)
-  const [turnFolded, setTurnFolded] = React.useState(folded)
-  return React.createElement(FoldRow, {
-    folded: turnFolded,
-    reveal: () => setTurnFolded(false),
-    attrs: { 'data-step-process': '' },
-  },
+  return React.createElement('div', { 'data-step-process': '' },
     React.createElement('button', {
       type: 'button',
       'aria-expanded': open ? 'true' : 'false',
@@ -156,12 +186,7 @@ function Group({ collapsed, folded, children }) {
       folded: !open,
       reveal: () => setOpen(true),
       attrs: { id: 'group-body', 'data-step-process-body': '' },
-    },
-      React.createElement(FoldRow, {
-        folded: turnFolded,
-        reveal: () => setTurnFolded(false),
-        attrs: { 'data-turn-process-member': '' },
-      }, children)))
+    }, React.createElement('div', { 'data-step-process-content': '' }, children)))
 }
 
 /**
@@ -178,7 +203,7 @@ async function waitFor(predicate, { timeout = 3000, step = 5 } = {}) {
 }
 
 /** 挂载一次会话；等到画布卡真正可见（而不是等固定 400ms）。 */
-async function mount({ container, inject, card, collapsed = true, folded = true, text = TEXT }) {
+async function mount({ container, inject, card, collapsed = true, folded = true, text = TEXT, showHeader = true }) {
   let inspected = 0
   let view = 'conversation'
   const props = {
@@ -190,8 +215,11 @@ async function mount({ container, inject, card, collapsed = true, folded = true,
     ...inject,
   }
   const root = createRoot(container)
+  const render = (headerVisible = showHeader) => React.createElement('div', { 'data-slot': 'conversation.chat.flow' },
+    React.createElement(Turn, { collapsed, folded, showHeader: headerVisible },
+      React.createElement(card, props)))
   await React.act(async () => {
-    root.render(React.createElement(Group, { collapsed, folded }, React.createElement(card, props)))
+    root.render(render())
   })
   // 逐层展开是异步的：等卡片真的脱离所有 hidden 层，而不是猜一个时长。
   // 卸载重挂/二次内容未变化以前偶发 6~7/8，就是固定 400ms 偶尔跑输提交。
@@ -200,7 +228,7 @@ async function mount({ container, inject, card, collapsed = true, folded = true,
     return node !== null && isCardVisible(node)
   })
   assert.ok(visible, '画布卡在超时前没有变为可见（逐层展开未完成）')
-  return { root, stats: () => ({ inspected, view }) }
+  return { root, stats: () => ({ inspected, view }), rerender: (headerVisible = showHeader) => { root.render(render(headerVisible)) } }
 }
 
 const canvasRegistration = slots => slots.find(item => item.key === 'coderef_canvas_board')
@@ -378,6 +406,162 @@ test('「打开画布」走宿主 openFile，文件在右栏 iframe 打开', asy
   assert.equal(frame.getAttribute('src'), expected, 'iframe 打开的不是画布文件')
   await unmount(root)
   container.remove()
+})
+
+test('回合头出现「画布」入口：点击展开该回合并在右栏打开', async () => {
+  store.__reset()
+  const host = makeHost()
+  const registration = canvasRegistration(host.slots)
+  const inject = registration.inject('sess-badge')
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const { root } = await mount({ container, inject, card: registration.component, folded: true })
+
+  const headerRow = container.querySelector('[data-chat-flow-kind="turn-process"]')
+  const header = headerRow.querySelector('button[data-turn-process]')
+  const badge = header.querySelector('[data-canvas-badge]')
+  assert.ok(badge, '有画布路径的回合头没有「画布」徽标')
+  assert.equal(badge.textContent, '画布')
+  assert.equal(badge.getAttribute('data-canvas-path'), '/proj/.coderef/canvas/boards.html',
+    '徽标路径必须与卡片同一数据源')
+  assert.equal(header.textContent.includes('已完成，用时'), true, '徽标应在回合头那一行')
+
+  // 回合结束宿主又把这一层折叠回去：徽标仍在头部可见，卡片被盖住。
+  await click(header, () => header.getAttribute('aria-expanded') === 'false')
+  assert.equal(isCardVisible(container.querySelector('[data-call-id="call-canvas"]')), false,
+    '回合折叠后卡片应不可见，此时才有必要用徽标')
+
+  // 点徽标：展开该回合 + 右栏打开画布，一次完成。
+  await click(badge, () => header.getAttribute('aria-expanded') === 'true'
+    && host.rightPane.querySelector('iframe') !== null)
+  assert.equal(header.getAttribute('aria-expanded'), 'true', '点徽标没有展开该回合')
+  assert.equal(isCardVisible(container.querySelector('[data-call-id="call-canvas"]')), true,
+    '点徽标展开回合后卡片应恢复可见')
+  assert.equal(host.rightCalls.length, 1, '点徽标没有调用宿主 openFile/openResource')
+  assert.equal(host.rightCalls[0],
+    'dsh-resource://file/session/sess-badge//proj/.coderef/canvas/boards.html')
+  assert.equal(host.rightPane.querySelector('iframe')?.getAttribute('src'), host.rightCalls[0],
+    '右栏打开的不是画布文件')
+
+  await unmount(root)
+  container.remove()
+})
+
+test('没有画布路径：回合头不出现徽标（不伪造入口）', async () => {
+  store.__reset()
+  const host = makeHost()
+  const registration = canvasRegistration(host.slots)
+  const inject = registration.inject('sess-nobadge')
+  const noPath = TEXT.replace(
+    '业务画布已生成：/proj/.coderef/canvas/boards.html',
+    '业务画布内容未变化，本次未重写（沿用已有产物）：（内核未回产物路径）',
+  )
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const { root } = await mount({ container, inject, card: registration.component, text: noPath })
+  assert.equal(container.querySelector('[data-canvas-badge]'), null, '没有路径却挂了「画布」徽标')
+  assert.ok(container.querySelector('button[data-turn-process]'), '夹具里回合头本身应在')
+  await unmount(root)
+  container.remove()
+})
+
+test('只有含画布结果的回合有徽标，相邻回合头部干净', async () => {
+  store.__reset()
+  const host = makeHost()
+  const registration = canvasRegistration(host.slots)
+  const inject = registration.inject('sess-two-turns')
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const props = {
+    phase: 'result',
+    block: { content: [{ type: 'text', text: TEXT }], isError: false },
+    t: key => key,
+    callId: 'call-canvas',
+    ...inject,
+  }
+  await React.act(async () => {
+    root.render(React.createElement('div', { 'data-slot': 'conversation.chat.flow' },
+      React.createElement(Turn, { folded: true, turnId: 'turn-a' }, React.createElement(CanvasCard, props)),
+      React.createElement(Turn, { folded: true, turnId: 'turn-b' },
+        React.createElement('div', { className: 'plain-tool' }, '普通工具'))))
+  })
+  assert.ok(await waitFor(() => container.querySelector('[data-canvas-badge]') !== null),
+    '含画布结果的回合没有出现徽标')
+  const rows = [...container.querySelectorAll('[data-chat-flow-kind="turn-process"]')]
+  assert.equal(rows.length, 2)
+  const withBadge = rows.filter(row => row.querySelector('[data-canvas-badge]') !== null)
+  assert.equal(withBadge.length, 1, '徽标串到了没有画布的回合')
+  assert.equal(withBadge[0].getAttribute('data-chat-turn'), 'turn-a')
+  await unmount(root)
+  container.remove()
+})
+
+test('回合头比卡片晚出现：头部渲染后徽标自动挂上', async () => {
+  store.__reset()
+  const host = makeHost()
+  const registration = canvasRegistration(host.slots)
+  const inject = registration.inject('sess-late-header')
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const { root, rerender } = await mount({
+    container, inject, card: registration.component, folded: true, showHeader: false,
+  })
+  assert.equal(container.querySelector('[data-canvas-badge]'), null, '回合头还没出现就挂了徽标')
+  await React.act(async () => { rerender(true) })
+  const badge = await waitFor(() => {
+    const found = container.querySelector('[data-canvas-badge]')
+    return found !== null
+  })
+  assert.equal(badge, true, '回合头出现后徽标没有挂上')
+  await unmount(root)
+  container.remove()
+})
+
+test('宿主结构不认识时降级：不挂徽标、不抛错', () => {
+  const container = document.createElement('div')
+  container.innerHTML = '<div id="card">canvas</div>'
+  document.body.appendChild(container)
+  const cleanup = mountTurnBadge(container.querySelector('#card'), {
+    path: '/proj/.coderef/canvas/boards.html',
+    openFile: async () => ({ ok: true }),
+    label: '画布',
+  })
+  assert.equal(typeof cleanup, 'function')
+  assert.equal(container.querySelector('[data-canvas-badge]'), null)
+  cleanup()
+  // 没有路径时同样什么都不做。
+  const noop = mountTurnBadge(container.querySelector('#card'), { path: '', openFile: async () => ({ ok: true }), label: '画布' })
+  assert.equal(typeof noop, 'function')
+  container.remove()
+})
+
+test('同一回合两张画布卡共用一个徽标，最后一张卸载才摘掉', () => {
+  const host = document.createElement('div')
+  host.innerHTML = `
+    <div data-slot="conversation.chat.flow">
+      <div data-chat-turn="turn-1" data-chat-flow-kind="turn-process">
+        <button type="button" data-turn-process aria-expanded="false">已完成，用时 2 秒</button>
+      </div>
+      <div data-chat-turn="turn-1" data-turn-process-member>
+        <div id="card-a">canvas a</div>
+        <div id="card-b">canvas b</div>
+      </div>
+    </div>`
+  document.body.appendChild(host)
+  const options = {
+    path: '/proj/.coderef/canvas/boards.html',
+    openFile: async () => ({ ok: true }),
+    label: '画布',
+  }
+  const releaseA = mountTurnBadge(host.querySelector('#card-a'), options)
+  const releaseB = mountTurnBadge(host.querySelector('#card-b'), options)
+  assert.equal(host.querySelectorAll('[data-canvas-badge]').length, 1, '同一回合挂了多枚徽标')
+  releaseA()
+  assert.equal(host.querySelectorAll('[data-canvas-badge]').length, 1, '还有一张卡在，徽标不应提前消失')
+  releaseB()
+  assert.equal(host.querySelectorAll('[data-canvas-badge]').length, 0, '卡片都卸载了徽标还在')
+  host.remove()
 })
 
 test('切到「轨迹」再回「对话」（卸载重挂）：工具组重新展开，卡片还在', async () => {

@@ -5,6 +5,10 @@
  *   1. 卡片自己的「打开画布」按钮（走宿主 `openFile`，右侧栏 iframe 打开）；
  *   2. 右侧「项目助理 → 画布」列表（常驻、可刷新，作为第二入口保留）。
  *
+ * 第三个入口是回合头部的「画布」徽标（见 `mountTurnBadge`）：卡片把同一份
+ * 解析出的路径挂到「已完成，用时 N 秒」那一行旁边，点一下即展开该回合并在
+ * 右栏打开画布。卡片被宿主折叠时徽标仍然可见，这是「画布已生成」本身的第一入口。
+ *
  * dsh 0.3 的紧凑工具视图会把这张卡盖在助手消息下面：DOM 在、`data-state=ok`，
  * 但所在工具组与回合行默认折叠，用户看不到也点不到。卡片因此在挂载后从自己
  * 向上逐层展开（含切到「轨迹」再切回「对话」后的重挂），每展开一层重新检查
@@ -44,6 +48,7 @@ const COPY = {
   'canvas.pending': '正在生成画布…',
   'canvas.noText': '这次没有拿到画布结果，先不下结论。',
   'canvas.expand': '点开看数据边界',
+  'canvas.badge': '画布',
 }
 
 /**
@@ -226,6 +231,216 @@ function dispatchBeforeMatch(element) {
   element.dispatchEvent(new EventCtor('beforematch', { bubbles: false, cancelable: true }))
 }
 
+/**
+ * 画布卡所在 flow item 的回合标识。dsh 0.3 给每个 flow item 写 `data-chat-turn`，
+ * 回合头（`turn-process`）与工具结果同属一个回合，用这个值对齐。
+ * @param {any} node
+ * @returns {string|null}
+ */
+function turnIdOf(node) {
+  let element = node
+  while (element !== null && element !== undefined && element.nodeType === 1) {
+    if (element.hasAttribute?.('data-chat-turn')) return element.getAttribute('data-chat-turn')
+    element = element.parentElement
+  }
+  return null
+}
+
+/**
+ * 找画布卡所在回合的头部挂载点：dsh 0.3 的「已完成，用时 N 秒」是
+ * `[data-chat-flow-kind="turn-process"]` 里的 `button[data-turn-process]`
+ * （见宿主 TurnProcessNodeView）。
+ *
+ * 只认同一个 `data-chat-turn`：找不到匹配就不挂，宁可没有入口，也不把徽标
+ * 挂到别的回合头上。宿主没有 `data-chat-turn` 时，只在「最近的、且只含一个
+ * 回合头」的祖先里挂，避免歧义。结构再变（没有回合头）就返回 null。
+ *
+ * @param {any} node 画布卡根节点
+ * @returns {{ row: Element, button: Element }|null}
+ */
+export function turnHeaderFor(node) {
+  const turn = turnIdOf(node)
+  let scope = node?.parentElement ?? null
+  while (scope !== null && scope !== undefined && scope.nodeType === 1) {
+    const rows = scope.querySelectorAll?.('[data-chat-flow-kind="turn-process"]') ?? []
+    if (turn !== null) {
+      for (const row of rows) {
+        if (row.getAttribute('data-chat-turn') !== turn) continue
+        const button = row.querySelector?.('button[data-turn-process]')
+        if (button !== null && button !== undefined) return { row, button }
+      }
+    } else {
+      const buttons = scope.querySelectorAll?.('button[data-turn-process]') ?? []
+      if (buttons.length === 1) return { row: buttons[0].parentElement, button: buttons[0] }
+      if (buttons.length > 1) return null
+    }
+    scope = scope.parentElement
+  }
+  return null
+}
+
+/** 徽标类名与去重表：只作用于插件自己插入的节点，不碰宿主类名。 */
+const BADGE_CLASS = 'coderef-canvas-badge'
+const BADGES = new WeakMap()
+
+/**
+ * 在回合头挂「画布」入口。这是画布卡之外的第三个入口，与卡片、侧栏列表
+ * 指向同一份文件（路径来自 `parseCanvasReport`，与卡片同一数据源）。
+ *
+ * 纪律：
+ *   - 没有路径 / 没有 openFile / 没有文案：不画（打不开的入口不画）；
+ *   - 找不到回合头：返回空清理函数，不报错（宿主 DOM 变了就降级为无徽标）；
+ *   - 回合还没结束时宿主不渲染回合头：用 MutationObserver 等它出现，
+ *     卡片卸载时一并断开，不常驻观察；
+ *   - 点击只展开这一层（宿主自己的 aria-expanded=false 才按），不反复抢折叠。
+ *
+ * @param {any} root 画布卡根节点
+ * @param {{ path?: string, openFile?: Function, label?: string, failedPrefix?: string }} options
+ * @returns {() => void} 清理函数
+ */
+export function mountTurnBadge(root, options = {}) {
+  const path = typeof options.path === 'string' ? options.path.trim() : ''
+  const openFile = typeof options.openFile === 'function' ? options.openFile : null
+  const label = typeof options.label === 'string' ? options.label : ''
+  const failedPrefix = typeof options.failedPrefix === 'string' ? options.failedPrefix : ''
+  if (root === null || root === undefined || path.length === 0 || openFile === null || label.length === 0) {
+    return () => {}
+  }
+  const doc = root.ownerDocument ?? (typeof document !== 'undefined' ? document : null)
+  if (doc === null || doc === undefined) return () => {}
+
+  let disposed = false
+  let record = null
+  let observing = false
+  let pending = false
+  let observer = null
+
+  const recordFor = (header) => {
+    const existing = BADGES.get(header.row)
+    if (existing !== undefined && existing.badge.isConnected === true) {
+      existing.count += 1
+      existing.path = path
+      existing.openFile = openFile
+      existing.failedPrefix = failedPrefix
+      existing.badge.setAttribute('data-canvas-path', path)
+      return existing
+    }
+    const badge = doc.createElement('span')
+    badge.className = BADGE_CLASS
+    badge.setAttribute('role', 'button')
+    badge.setAttribute('tabindex', '0')
+    badge.setAttribute('data-canvas-badge', 'true')
+    badge.setAttribute('data-canvas-path', path)
+    badge.setAttribute('title', label)
+    badge.textContent = label
+    const created = { badge, count: 1, row: header.row, path, openFile, failedPrefix }
+    const activate = async (event) => {
+      if (event !== undefined && event !== null) {
+        event.preventDefault?.()
+        // 徽标挂在回合头 button 内部：不把点击冒泡成宿主的折叠切换。
+        event.stopPropagation?.()
+      }
+      try {
+        const button = badge.closest?.('button[data-turn-process]') ?? null
+        if (button !== null && button.getAttribute?.('aria-expanded') === 'false') {
+          pressSequence(button)
+          await nextTick()
+        }
+        const result = await created.openFile(created.path)
+        if (result !== undefined && result !== null && result.ok === false) {
+          created.badge.setAttribute('data-state', 'failed')
+          created.badge.setAttribute('title', `${created.failedPrefix}${String(result.error ?? '')}`)
+        }
+      } catch (error) {
+        // 打不开不是崩溃：卡片仍在，侧栏列表仍是常驻入口。
+        try {
+          created.badge.setAttribute('data-state', 'failed')
+          created.badge.setAttribute('title', `${created.failedPrefix}${String(error?.message ?? error)}`)
+        } catch { /* 徽标已被宿主移除 */ }
+      }
+      // 回合展开后把这张卡所在的工具组也展开：不然「回合开了、卡片还在组里折着」，
+      // 用户以为入口没生效。有限层，不反复抢折叠。
+      try { await revealCard(root) } catch { /* 宿主结构变了也不影响已经打开的画布 */ }
+    }
+    const onKeyDown = (event) => {
+      if (event?.key !== 'Enter' && event?.key !== ' ') return
+      void activate(event)
+    }
+    badge.addEventListener('click', activate)
+    badge.addEventListener('keydown', onKeyDown)
+    // 与宿主头部现有控件同层：插在 label / chevron 之间；没有 chevron 就追加。
+    const chevron = header.button.querySelector?.('svg') ?? null
+    try {
+      header.button.insertBefore(badge, chevron)
+    } catch {
+      header.button.appendChild(badge)
+    }
+    BADGES.set(header.row, created)
+    return created
+  }
+
+  const tryMount = () => {
+    if (disposed || record !== null) return
+    let header = null
+    try { header = turnHeaderFor(root) } catch { header = null }
+    if (header === null) return
+    try {
+      record = recordFor(header)
+    } catch {
+      record = null
+      return
+    }
+    stopObserving()
+  }
+
+  const stopObserving = () => {
+    if (observing && observer !== null) {
+      try { observer.disconnect() } catch { /* 已断开 */ }
+    }
+    observing = false
+    observer = null
+  }
+
+  const scheduleTry = () => {
+    if (disposed || record !== null || pending) return
+    pending = true
+    const view = doc.defaultView
+    const raf = view?.requestAnimationFrame
+    const run = () => { pending = false; tryMount() }
+    if (typeof raf === 'function') raf(run)
+    else setTimeout(run, 0)
+  }
+
+  tryMount()
+  // 回合未结束时宿主不渲染回合头（status !== 'closed' 直接 return null）：
+  // 卡片已经挂上但头部稍后才出现，这里等它，不重启、不轮询。
+  if (record === null) {
+    const view = doc.defaultView
+    const ObserverCtor = view?.MutationObserver ?? (typeof MutationObserver === 'function' ? MutationObserver : null)
+    if (ObserverCtor !== null && doc.body !== null && doc.body !== undefined) {
+      try {
+        observer = new ObserverCtor(scheduleTry)
+        observer.observe(doc.body, { childList: true, subtree: true })
+        observing = true
+      } catch {
+        observer = null
+        observing = false
+      }
+    }
+  }
+
+  return () => {
+    disposed = true
+    stopObserving()
+    if (record === null) return
+    record.count -= 1
+    if (record.count > 0) return
+    // 最后一个引用卸载时才摘徽标并清去重表：同一回合多张画布卡共用一个入口。
+    BADGES.delete(record.row)
+    try { record.badge.remove() } catch { /* 宿主已移除 */ }
+  }
+}
+
 /** 等 React 提交：优先等一帧；无 rAF（jsdom）时退化为一个宏任务。 */
 function nextTick() {
   return new Promise((resolve) => {
@@ -354,6 +569,19 @@ export function CanvasCard(props) {
       alive = false
       clearTimeout(timer)
     }
+  }, [path])
+
+  // 第三个入口：回合头「画布」徽标。路径与卡片同一份（parseCanvasReport），
+  // 没有路径就不挂；宿主回合头还没出现（回合未结束）时等它出现再挂。
+  useCardEffect(() => {
+    const node = rootRef.current
+    if (node === null || node === undefined || path.length === 0) return undefined
+    return mountTurnBadge(node, {
+      path,
+      openFile: props?.openFile,
+      label: t('canvas.badge'),
+      failedPrefix: t('canvas.openFailed'),
+    })
   }, [path])
 
   // 结果落地就写一次 store：侧栏画布列表的 refreshToken 取 snapshot.at，
