@@ -311,13 +311,12 @@ export function shapeAuditSummary(response, projectRoot = '', fp = { matcher: nu
 
   const total = Number.isFinite(summary.findings) ? summary.findings
     : (findings === null ? '?' : findings.length)
-  lines.push(
-    `审计完成：${summary.total_files ?? '?'} 个文件 / ${summary.total_lines ?? '?'} 行；共 ${total} 条发现。`,
-  )
-
+  // 已知误报单独计数：明细一条不删（detail=findings 仍会返回并标注），
+  // 但默认摘要的级别/规则统计与高危汇总不再把它们算进去。
+  // 首行同时给出「可行动 / 已知误报」拆分：否则读的人要先翻明细才知道多少是噪声。
+  let fpFindings = null
+  let actionable = null
   if (findings !== null) {
-    // 已知误报单独计数：明细一条不删（detail=findings 仍会返回并标注），
-    // 但默认摘要的级别/规则统计与高危汇总不再把它们算进去。
     const extraRuleIds = new Set(
       ruleLevelEntries(fp).map(entry => String(entry.rule_id).toUpperCase()))
     const isKnownFp = finding => {
@@ -325,8 +324,19 @@ export function shapeAuditSummary(response, projectRoot = '', fp = { matcher: nu
       if (isKnownFalsePositiveRule(rule) || extraRuleIds.has(rule.toUpperCase())) return true
       return matchSafe(fp.matcher, 'match', finding) !== null
     }
-    const fpFindings = findings.filter(isKnownFp)
-    const actionable = findings.filter(finding => !isKnownFp(finding))
+    fpFindings = findings.filter(isKnownFp)
+    actionable = findings.filter(finding => !isKnownFp(finding))
+  }
+  // 仅有内核 summary 而读不到明细时，拆分无从计算，宁可只报总数也不编数。
+  const breakdown = findings === null
+    ? ''
+    : `（可行动 ${actionable.length} + 已知误报 ${fpFindings.length}）`
+  lines.push(
+    `审计完成：${summary.total_files ?? '?'} 个文件 / ${summary.total_lines ?? '?'} 行；`
+    + `共 ${total} 条发现${breakdown}。`,
+  )
+
+  if (findings !== null) {
     const fpByRule = countBy(fpFindings, ruleOf)
     const fpBySeverity = countBy(fpFindings, severityOf)
     fpTotal = fpFindings.length

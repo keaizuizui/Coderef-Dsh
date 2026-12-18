@@ -49,6 +49,8 @@ try {
   await check('默认返回聚合摘要，不夹带报告正文', async () => {
     const value = await definition.execute({}, {})
     assert.match(value.report, /共 4 条发现/)
+    // 首行直接给出可行动 / 已知误报拆分（本例无登记误报 → 4 + 0）。
+    assert.match(value.report, /共 4 条发现（可行动 4 \+ 已知误报 0）。/)
     assert.match(value.report, /按严重级别/)
     assert.match(value.report, /blocker 1 · critical 1 · high 1 · medium 1/)
     assert.match(value.report, /按检测器 tier/)

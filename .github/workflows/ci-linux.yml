@@ -11,10 +11,23 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # 产品口径是 Node 24：dsh 0.3 要求 `^24.22.3 || >=26.13.1`。
+      # 只跑 24 的单 job：Node 22 不在 engines 区间内，跑它得到的是「不被支持的
+      # 运行时上碰巧通过」，会把兼容性结论带偏；要扩矩阵也应扩 >=26.13.1。
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          node-version: 24.14.0
+          node-version: 24.22.3
+
+      # setup-node 的版本号是本文件里的单点；用 engines 的同一套判据复核，
+      # 防止有人改 pin 时把 CI 悄悄带回不支持的版本。
+      - name: Assert Node satisfies engines
+        run: |
+          node -e '
+          const v = process.versions.node.split(".").map(Number)
+          const ok = (v[0] === 24 && (v[1] > 22 || (v[1] === 22 && v[2] >= 3))) || v[0] >= 26
+          if (!ok) { console.error(`node ${process.versions.node} 不满足 ^24.22.3 || >=26.13.1`); process.exit(1) }
+          '
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -28,7 +41,13 @@ jobs:
 
       - name: Install UI test dependencies
         working-directory: coderef-ui
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
+
+      # ui-suite 在缺 node_modules 时会整段 SKIP；CI 里必须真跑，所以先证明依赖
+      # 真的落地了（锁定版本文件在，npm ci 失败也会在这一步或上一步直接红）。
+      - name: Assert UI test dependencies are present
+        working-directory: coderef-ui
+        run: node -e "for (const p of ['esbuild', 'jsdom', 'react', 'react-dom']) require.resolve(p)"
 
       # 单独一条显式闸：run-all 里的 ui-suite 在缺 node_modules 时会整段 SKIP，
       # 新鲜度检查不能跟着一起被跳过。这里直接跑，产物漂移就红。

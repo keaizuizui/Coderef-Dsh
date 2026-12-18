@@ -229,6 +229,8 @@ check('summary 剔除已知误报的级别计数，明细仍保留并标注', ()
       summary: { total_files: 10, total_lines: 100, findings: 3, high: 2, medium: 0, low: 0 },
       findings_path: findingsPath,
     })
+    // 首行就给出拆分：3 条里 1 条是已知误报，可行动 2 条；不用先翻明细。
+    assert.match(text, /共 3 条发现（可行动 2 \+ 已知误报 1）。/)
     // 逐条 severity 计数只数真问题：critical 1 · high 1（AGENT-SEC-36 被剔除）。
     assert.match(text, /按严重级别（findings\.severity，逐条原始级别，已剔除已知误报 1 条）：critical 1 · high 1/)
     // 单独计数，写明不计入高危汇总，并保留原始级别。

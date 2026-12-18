@@ -119,6 +119,9 @@ async function main() {
     const text = blocks.map(b => b.text).join('\n')
     // 默认是聚合摘要：计数 + 路径 + 分页方法，不把 970K 报告正文整段塞进上下文。
     assert.match(text, new RegExp(`共 ${raw.summary.findings} 条发现`))
+    // 首行必须带「可行动 / 已知误报」拆分；两个数都是真数，不是占位符。
+    assert.match(text, new RegExp(
+      `共 ${raw.summary.findings} 条发现（可行动 \\d+ \\+ 已知误报 \\d+）。`))
     assert.match(text, /按严重级别/)
     assert.match(text, /报告：/)
     assert.match(text, /明细：/)

@@ -306,7 +306,7 @@ export CODEREF_PYTHON=/你的路径/python.exe        # 装了内核依赖的解
 
 ```bash
 # 想单独验证插件（不需要宿主）
-cd coderef-dsh && node test/run-all.mjs        # 128 个文件，输出 文件|结果|耗时|通过数
+cd coderef-dsh && node test/run-all.mjs        # 158 个文件，输出 文件|结果|耗时|通过数
 cd coderef-ui  && for f in test/*.mjs; do node "$f"; done   # 含 bundle-fresh：提交的产物不能漂移
 cd coderef-ai  && python -m pytest -q          # 判定层（LLM 打桩）
 
@@ -681,7 +681,7 @@ fs.watch 监听文件变化
 │   │   ├── skill/       阶段 / 资产 / 梦协议 / 任务队列（10 个文件）
 │   │   └── tools/       58 条内核声明 + registry（declarations/ 共 62 个文件）
 │   ├── intent/          意图规则 JSON（L0/L1/L2 分层，人写的）
-│   └── test/            128 个测试文件（含诚实门）
+│   └── test/            158 个测试文件（含诚实门）
 ├── coderef-ui/          Client 侧插件（侧栏）
 ├── patches/             内核补丁
 ├── route/               测试环境分层路由（开发空间 / 测试空间分流）
