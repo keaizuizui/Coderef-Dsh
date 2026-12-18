@@ -193,6 +193,24 @@ __all__ = [
 ]
 
 
+# 归档/证据目录默认集：docs 下的验收截图、生成的报告与 legacy 旧实现副本
+# 不是产品代码，默认纳入扫描会把架构分层与 XSS 计数放大（外部实测）。
+# 可配置：CODEREF_SCAN_IGNORE_DIRS 用逗号/分号覆盖本集合（设为空串=不忽略
+# 任何归档目录）；单项目还可通过 analyze_project(extra_ignore_dirs=...) 追加。
+_ARCHIVE_IGNORE_DIRS_DEFAULT = {
+    'docs', 'legacy', 'archive', 'archived',
+    'evidence', '验收证据',
+}
+
+
+def _scan_archive_ignore_dirs() -> Set[str]:
+    """返回归档/证据目录忽略集合（默认集 + 环境变量覆盖）。"""
+    env = os.environ.get("CODEREF_SCAN_IGNORE_DIRS")
+    if env is None:
+        return set(_ARCHIVE_IGNORE_DIRS_DEFAULT)
+    return {p.strip() for p in re.split(r"[,;]", env) if p.strip()}
+
+
 class CodeAnalyzer:
     """代码分析器"""
     
@@ -214,6 +232,9 @@ class CodeAnalyzer:
         '.php': 'php',
     }
     
+    # 归档/证据目录集合（默认集，供报告/测试读取；实例可用环境变量覆盖）
+    ARCHIVE_IGNORE_DIRS = _scan_archive_ignore_dirs()
+
     # 忽略的目录——只过滤真正不该扫的
     IGNORE_DIRS = {
         # git、缓存、编译产物
@@ -231,6 +252,8 @@ class CodeAnalyzer:
         '.coderef', '.gitnexus', 'coderef-report', 'coderef-wiki',
         # 浏览器二进制缓存（Playwright 自带 Chromium 脚本，非项目代码）
         '.ms-playwright',
+        # 归档/证据目录（docs、legacy、archive 等，见 _scan_archive_ignore_dirs）
+        *ARCHIVE_IGNORE_DIRS,
     }
 
     # 仅在项目根出现时才忽略的运行时目录：同名子包（如 src/cache、app/cache）
@@ -269,6 +292,12 @@ class CodeAnalyzer:
     def __init__(self):
         self.parsers = {}
         self._init_parsers()
+        # 实例级目录忽略集合：默认 IGNORE_DIRS；CODEREF_SCAN_IGNORE_DIRS 可替换
+        # 归档目录部分（设为空串=把 docs/legacy 等也纳入扫描）。
+        self.ignore_dirs = set(self.IGNORE_DIRS)
+        if os.environ.get("CODEREF_SCAN_IGNORE_DIRS") is not None:
+            self.ignore_dirs = ((self.ignore_dirs - _ARCHIVE_IGNORE_DIRS_DEFAULT)
+                                | _scan_archive_ignore_dirs())
         self.MAX_PARSE_FILE_SIZE = 500 * 1024  # 超过500KB的文件不做详细解析
         self._parse_count = 0  # 统计解析过的文件数
         
@@ -457,8 +486,9 @@ class CodeAnalyzer:
             except ValueError:
                 parts = path.parts
 
-        # 1. 检查目录名是否在忽略列表中
-        if any(part in self.IGNORE_DIRS for part in parts):
+        # 1. 检查目录名是否在忽略列表中（含可配置的归档/证据目录）
+        ignore_dirs = getattr(self, "ignore_dirs", self.IGNORE_DIRS)
+        if any(part in ignore_dirs for part in parts):
             return True
 
         # 1.1 项目根下的运行时缓存目录（子包 src/cache 等不排除）

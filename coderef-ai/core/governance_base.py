@@ -223,20 +223,36 @@ HARDCODED_NETWORK = [
 ]
 
 # 危险协议/函数检测（marshal、eval、exec 等可执行任意代码的函数）
+# 这三条规则是 Python 语义：eval/exec 是 Python 内置函数，marshal 是 Python
+# 标准库。非 Python 文件（Go 的 `func (c *Conn) Exec(`、Java/JS 的 `Exec(`）
+# 只是同名的业务方法，按扩展名分派语言后不再命中（见 LANGUAGE_ONLY_RULES）。
+# `(?<!def\s)` 额外排除 Python 自身的定义行 `def eval(self, js)` / `def exec(...)`：
+# 定义不是调用，把它判成"危险执行"会让评测方误以为存在命令执行入口。
 DANGEROUS_FUNCTIONS = [
     (re.compile(r'marshal\.loads?\s*\(', re.IGNORECASE),
      "IRON-SEC-06", "危险函数调用(marshal)", "critical",
      "marshal.load/loads 可被恶意构造的数据触发任意代码执行。通俗解释：marshal 就像把压缩包解压后自动运行里面的程序，坏人可以伪造压缩包让你的电脑执行恶意代码。",
      "改用 json.loads() 或 msgpack 等安全的序列化格式，并始终用 try-except 包裹"),
-    (re.compile(r'(?<![\w.])eval\s*\(', re.IGNORECASE),
+    (re.compile(r'(?<!def\s)(?<![\w.])eval\s*\(', re.IGNORECASE),
      "IRON-SEC-06", "危险函数调用(eval)", "critical",
      "eval() 会将字符串当作代码执行，攻击者可通过输入注入恶意代码。通俗解释：eval 就像让别人直接在你的电脑上敲命令，你不知道对方会敲什么。",
      "使用 ast.literal_eval() 替代 eval()，或完全避免动态执行。如果必须使用，对输入做严格白名单校验"),
-    (re.compile(r'(?<![\w.])exec\s*\(', re.IGNORECASE),
+    (re.compile(r'(?<!def\s)(?<![\w.])exec\s*\(', re.IGNORECASE),
      "IRON-SEC-06", "危险函数调用(exec)", "critical",
      "exec() 会执行任意 Python 代码，是最高危的函数之一。通俗解释：exec 比 eval 更危险，相当于把家门钥匙和保险柜密码一起给了陌生人。",
      "几乎永远不应该使用 exec()。如果确需动态代码执行，考虑使用受限的沙箱环境"),
 ]
+
+# 语言专属规则：规则名 → 只应生效的语言（按 CodeFile.language / 扩展名分派）。
+# 未列出的规则对所有语言生效（跨语言通用模式）。
+# 依据：IRON-SEC-06 的 eval/exec/marshal 是 Python 内置/标准库语义，Go/Java/JS
+# 中的同名方法（如 cmd.Exec()）不是动态代码执行；不按语言过滤会把业务方法
+# 误报为 critical 命令执行（外部实测）。
+LANGUAGE_ONLY_RULES = {
+    "危险函数调用(eval)": {"python"},
+    "危险函数调用(exec)": {"python"},
+    "危险函数调用(marshal)": {"python"},
+}
 
 # 跨语言危险命令执行（Go/PHP/Java/Node 等）—— 多语言适配（证据审计缺陷 7）
 # 原有规则只覆盖 Python（subprocess/os.system/eval/exec），对 Go/PHP/Java/JS

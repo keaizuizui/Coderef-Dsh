@@ -38,12 +38,14 @@ console.log(out)
 
 _SOURCES = {
     "app/core.py": "class Engine:\n    def run(self):\n        return 1\n",
-    "legacy/core.py": "class Engine:\n    def run(self):\n        return 2\n",
+    # 目录名不能叫 legacy/：6.5.x 起 legacy/docs 等归档目录默认不参与扫描
+    # （issue #4 扫描边界），这里用 oldimpl/ 表达同一语义的「旧实现副本」。
+    "oldimpl/core.py": "class Engine:\n    def run(self):\n        return 2\n",
     "app/worker.py": "class Worker:\n    def run(self):\n        return 3\n",
-    "legacy/worker.py": "class Worker:\n    def run(self):\n        return 4\n",
+    "oldimpl/worker.py": "class Worker:\n    def run(self):\n        return 4\n",
     "main.py": "from app.core import Engine\ndef main():\n    return Engine().run()\n",
     "tests/test_main.py": (
-        "from legacy.core import Engine\ndef test_x():\n    assert Engine().run()\n"),
+        "from oldimpl.core import Engine\ndef test_x():\n    assert Engine().run()\n"),
 }
 
 
@@ -74,7 +76,7 @@ class ArchIdentityTest(unittest.TestCase):
         try:
             for source, target in (
                 ("func:main:main", "class:app/core:Engine"),
-                ("func:tests/test_main:test_x", "class:legacy/core:Engine"),
+                ("func:tests/test_main:test_x", "class:oldimpl/core:Engine"),
             ):
                 con.execute(
                     "DELETE FROM edges WHERE source=? AND target=? AND type='CALLS'",

@@ -223,7 +223,10 @@ SECURITY_CONFIG_PATTERNS = [
      "检测到 DEBUG=True，生产环境应关闭调试模式",
      "生产环境设置 DEBUG=False，或通过环境变量控制"),
     # 不安全的反序列化
-    (re.compile(r'(?:pickle\.loads\s*\(([^)]*)\)|yaml\.load\s*\(|json\.loads\s*\(.*ensure_ascii)', re.IGNORECASE),
+    # 注意：json.loads 不是不安全反序列化——它不执行代码，`ensure_ascii` 更是
+    # 序列化（dump）参数，与反序列化无关。此前把 `json.loads(...ensure_ascii)`
+    # 列入本规则，导致中文项目里合法的 JSON 读取被整片误报（外部实测）。
+    (re.compile(r'(?:pickle\.loads\s*\(([^)]*)\)|yaml\.load\s*\()', re.IGNORECASE),
      "AGENT-SEC-23", "不安全反序列化", "medium",
      "检测到使用 pickle.loads 或 yaml.load（非 SafeLoader），可被利用执行任意代码",
      "使用 yaml.safe_load() 替代 yaml.load()，避免 pickle 反序列化不可信数据"),

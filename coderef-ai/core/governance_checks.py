@@ -19,6 +19,7 @@ from core.governance_base import (
     CREDENTIAL_VALUE, HARDCODED_SECRET_PATTERNS, SECRET_EXCLUDE_PATTERNS,
     SQL_INJECTION_PATTERNS, COMMAND_INJECTION_PATTERNS, UNSAFE_DESERIALIZE,
     HARDCODED_NETWORK, DANGEROUS_FUNCTIONS, CROSS_LANG_COMMAND_EXEC,
+    LANGUAGE_ONLY_RULES,
     UNSAFE_SUBPROCESS, PATH_TRAVERSAL, WEAK_CRYPTO, SSRF_PATTERNS, XSS_PATTERNS,
     INSECURE_RANDOM, WEAK_HASH, SSL_VERIFY_DISABLED, RESOURCE_EXHAUSTION,
     NON_PY_SECRET_EXTENSIONS, NON_PY_SECRET_MASK_PATTERN,
@@ -395,6 +396,21 @@ def _match_import_to_file(imp: str, all_files: List[str]) -> List[str]:
     return matched
 
 
+def _rule_language_applies(rule_name: str, cf) -> bool:
+    """判断语言专属规则是否适用于当前文件（按扩展名派生的语言分派）。
+
+    IRON-SEC-06 的 eval/exec/marshal 是 Python 语义；Go 的 `cmd.Exec(`、
+    Java/JS 的同名方法不是动态代码执行。此前不区分语言，把非 Python 文件的
+    同名业务方法一律按 critical 上报（外部实测 Go Exec() 被判 Python exec）。
+    未登记在 LANGUAGE_ONLY_RULES 的规则对所有语言生效。
+    """
+    allowed = LANGUAGE_ONLY_RULES.get(rule_name)
+    if not allowed:
+        return True
+    lang = str(getattr(cf, "language", "") or "").lower()
+    return lang in allowed
+
+
 def _cross_lang_rule_applies(rule_name: str, cf) -> bool:
     """判断跨语言命令执行子规则是否适用于当前文件语言。
 
@@ -528,6 +544,8 @@ def _check_security(cf) -> List[GovernanceViolation]:
         # 危险函数调用（marshal、eval、exec）
         if not is_pattern_def:
             for pattern, rule_id, rule_name, severity, detail, suggestion in DANGEROUS_FUNCTIONS:
+                if not _rule_language_applies(rule_name, cf):
+                    continue
                 if pattern.search(line_stripped):
                     violations.append(GovernanceViolation(
                         rule_id=rule_id, rule_name=rule_name, category="security",

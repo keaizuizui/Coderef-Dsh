@@ -86,6 +86,9 @@ class AstCodeImport:
     category: str = "unknown"  # stdlib / third_party / project / relative
     # from X import name as alias：原名字 → 别名（供调用作用域解析还原真实符号）
     asnames: Dict[str, str] = field(default_factory=dict)
+    # 函数/方法体内的延迟导入（PEP 8 推荐的破环手段）。它不是模块导入期的
+    # 运行时依赖，建图时不得据此创建跨模块 IMPORTS 边。
+    lazy: bool = False
 
 
 @dataclass
@@ -268,31 +271,39 @@ class AstParser:
         return result
 
     def _collect_body_imports_assigns(self, node: ast.AST, result: AstFileResult,
-                                      content: str, top: bool = True):
+                                      content: str, top: bool = True,
+                                      in_function: bool = False):
         """递归收集非顶层（方法体/类体内）的 import 与赋值到 local_* 字段。
 
         top=True 表示当前在模块顶层：其直接子节点的 import/assign 已由
         parse_content 主循环处理，这里跳过避免重复；进入函数/类/控制块后
         top=False，其内部 import/assign 属于局部作用域，记录到 local_*。
+        in_function=True 表示已进入函数/方法体：此时 import 是「函数内延迟导入」，
+        额外标记 lazy=True，供建图层排除跨模块 IMPORTS 边（它不是模块导入期依赖）。
         """
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.Import, ast.ImportFrom)):
                 if not top:
                     if isinstance(child, ast.Import):
-                        self._handle_import(child, result, local=True)
+                        self._handle_import(child, result, local=True,
+                                            lazy=in_function)
                     else:
-                        self._handle_import_from(child, result, local=True)
+                        self._handle_import_from(child, result, local=True,
+                                                 lazy=in_function)
             elif isinstance(child, ast.Assign):
                 if not top:
                     self._handle_assignment(child, result, content, local=True)
-            elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef,
-                                    ast.ClassDef, ast.If, ast.For, ast.While,
+            elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self._collect_body_imports_assigns(
+                    child, result, content, top=False, in_function=True)
+            elif isinstance(child, (ast.ClassDef, ast.If, ast.For, ast.While,
                                     ast.With, ast.AsyncWith, ast.Try,
                                     ast.AsyncFor)):
-                self._collect_body_imports_assigns(child, result, content,
-                                                   top=False)
+                self._collect_body_imports_assigns(
+                    child, result, content, top=False, in_function=in_function)
 
-    def _handle_import(self, node: ast.Import, result: AstFileResult, local: bool = False):
+    def _handle_import(self, node: ast.Import, result: AstFileResult,
+                       local: bool = False, lazy: bool = False):
         """处理 import X 语句（local=True 时记录到 local_imports）"""
         for alias in node.names:
             imp = AstCodeImport(
@@ -301,11 +312,12 @@ class AstParser:
                 is_from_import=False,
                 line=node.lineno,
                 category=self._classify_import(alias.name),
+                lazy=lazy,
             )
             (result.local_imports if local else result.imports).append(imp)
 
     def _handle_import_from(self, node: ast.ImportFrom, result: AstFileResult,
-                            local: bool = False):
+                            local: bool = False, lazy: bool = False):
         """处理 from X import Y 语句（local=True 时记录到 local_imports）"""
         module = node.module or ""
         level = node.level  # 相对导入层级（0=绝对导入, >0=相对导入）
@@ -326,6 +338,7 @@ class AstParser:
             line=node.lineno,
             category=category,
             asnames=asnames,
+            lazy=lazy,
         )
         (result.local_imports if local else result.imports).append(imp)
 

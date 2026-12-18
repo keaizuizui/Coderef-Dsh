@@ -67,14 +67,33 @@ def _sca(p: str, r: PipeResult, done: set):
                     detail=getattr(v,"summary",""),
                     suggestion=f"升级到 {(getattr(v,'fixed_version',None) or '最新可用版本')} 修复漏洞",
                     tier=_tier_for(getattr(v,"severity","medium"))))
-        # 无漏洞时也追加一条"扫描完成"汇总 finding，确保 sca 结果不被静默丢弃
+        # 无漏洞时也追加一条"扫描完成"汇总 finding，确保 sca 结果不被静默丢弃。
+        # 口径：只有全部依赖都完成版本比对才允许说「未发现已知漏洞」；版本不可比
+        # （范围约束/未装 packaging/版本未知）或漏洞库未覆盖时必须如实标注，
+        # 否则「没查过」会被读成「没漏洞」（外部实测 python-multipart 静默漏检）。
         if not any(f.tool == "sca" for f in r.findings):
             scanned = getattr(rep, "scanned_deps", 0)
+            unverified = list(getattr(rep, "unverified_deps", []) or [])
+            if scanned == 0:
+                title = "依赖扫描未覆盖：未发现依赖清单，无法判断已知漏洞"
+                detail = ("项目内未找到可解析的依赖清单（requirements.txt / "
+                          "pyproject.toml / package.json / go.mod 等），"
+                          "本次未对任何依赖做版本比对。")
+            elif unverified:
+                title = (f"依赖扫描完成：扫描 {scanned} 个依赖，其中 "
+                         f"{len(unverified)} 个未覆盖/无法比较")
+                sample = "；".join(
+                    f"{d.get('package', '')} {d.get('version', '')}：{d.get('reason', '')}"
+                    for d in unverified[:8])
+                detail = (f"{sample}。未覆盖的依赖不能判定为无漏洞；"
+                          "锁定精确版本或安装 packaging 后可重扫。")
+            else:
+                title = f"依赖扫描完成：扫描 {scanned} 个依赖，未发现已知漏洞"
+                detail = ("SCA 工具已执行，全部依赖均完成本地/OSV 版本比对，"
+                          "未命中已知漏洞库。")
             r.findings.append(Finding(id=f"sca-{len(r.findings)}", tool="sca",
                 category="dependency_scan", severity="low",
-                file_path="", line=0,
-                title=f"依赖扫描完成：扫描 {scanned} 个依赖，未发现已知漏洞",
-                detail="SCA 工具已执行，本项目依赖未命中本地/OSV 已知漏洞库。",
+                file_path="", line=0, title=title, detail=detail,
                 suggestion="", tier=Tier.LOW))
         # 非 CVE 类供应链风险（供应链安装 / 依赖未锁定 / 弃用依赖）
         for risk in getattr(rep, "supply_chain_risks", []):
@@ -264,9 +283,13 @@ def _denoise(r: PipeResult):
     # ── 第二轮：邻近行合并（同 file + tool + category) ──
     # 延迟 import：_dedup_adjacent/_burst_merge 定义于主文件，运行时主文件已加载完成
     from core.pipeline_runner import (
-        _dedup_adjacent, _burst_merge, _dedup_equivalent_rules)
+        _dedup_adjacent, _burst_merge, _dedup_equivalent_rules,
+        _dedup_same_entity_rules)
     # 跨检测器同位置同问题先合并（如 eval 被 AGENT-SEC-37 与 IRON-SEC-06 各报一条）
     r.findings = _dedup_equivalent_rules(r.findings)
+    # 同一函数同一位置的同源度量规则（长函数/圈复杂度/>100 行）合并为一条，
+    # 规则名保留在 detail：条目数下降但规则维度不丢（外部实测重复计数）。
+    r.findings = _dedup_same_entity_rules(r.findings)
     r.findings = _dedup_adjacent(r.findings)
 
     # ── 第三轮：爆发式合并（同 tool + category > 阈值 → 保留 1 条 + 摘要）──

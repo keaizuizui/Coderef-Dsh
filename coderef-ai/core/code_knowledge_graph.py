@@ -1319,6 +1319,20 @@ class CodeKnowledgeGraph:
                 continue
             module_key = _module_key(self.project_path, file_path)
 
+            # 函数内延迟导入只做标注，不建 IMPORTS 边：它不是模块导入期依赖，
+            # 建边会让静态图报出假的"运行时循环依赖"、污染架构分层。
+            lazy_mods = sorted({
+                (getattr(imp, "module", "") or "")
+                for imp in (list(getattr(ar, "local_imports", None) or [])
+                            + list(getattr(ar, "imports", None) or []))
+                if getattr(imp, "lazy", False) and getattr(imp, "module", "")
+            })
+            if lazy_mods:
+                self._merge_node_props(
+                    f"mod:{module_key}",
+                    {"deferred_imports": lazy_mods,
+                     "deferred_imports_note": "函数内延迟导入（非模块导入期依赖，不建 IMPORTS 边）"})
+
             def _apply(kind: str, name: str, start_line: int, func) -> None:
                 if not name or name == "<anonymous>":
                     return
@@ -1470,6 +1484,9 @@ class CodeKnowledgeGraph:
             if lang == "python" or module_id in import_sources or not has_module:
                 continue
             for imp in getattr(ar, "imports", None) or ():
+                # 函数/方法体内 import 是延迟导入，不是模块导入期依赖：不建边。
+                if getattr(imp, "lazy", False):
+                    continue
                 target = _resolve_ast_import_target(
                     getattr(imp, "module", ""), module_key, module_of_key)
                 if target and target != module_id:

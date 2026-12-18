@@ -79,7 +79,8 @@ class VerifyFindingsFileConstraintTest(_Base):
     def test_same_name_outside_file_not_confirmed(self):
         p = os.path.join(self.td, "d2")
         self.write(p, "core/main.py", "def main():\n    return 1\n")
-        self.write(p, "docs/legacy/old.py", "def main():\n    return 2\n")
+        # 不能放 docs/legacy：归档/证据目录默认不扫（issue #4 扫描边界）。
+        self.write(p, "oldmodule/old.py", "def main():\n    return 2\n")
         analysis = CodeAnalyzer().analyze_project(p, force_reanalyze=True)
         CodeKnowledgeGraph(p).build(analysis=analysis, builder="test")
         r = self.call("coderef_verify_findings", {

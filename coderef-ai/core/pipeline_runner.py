@@ -18,7 +18,7 @@ core/pr_ckpt.py、core/pr_stages.py，并经下方 import 全部 re-export，对
 可达；**新代码请直接从 `pr_*` 子模块导入，不要往本文件的符号面里加新名字**。
 """
 
-import os, json, time, threading
+import os, json, time, threading, re
 import hashlib, importlib  # 符号面兼容保留（见 __all__，拆前即在本模块命名空间）
 from datetime import datetime
 from loguru import logger
@@ -80,7 +80,7 @@ __all__ = [
     # 主文件保留
     "TaskCancelled", "_auto_sync_om_on_gov", "_OM_GOV_SYNC_MIN_INTERVAL",
     "_OM_GOV_SYNC_LAST", "_OM_GOV_SYNC_LOCK", "_burst_merge", "_dedup_adjacent",
-    "_dedup_equivalent_rules",
+    "_dedup_equivalent_rules", "_dedup_same_entity_rules",
     "run_single", "docs", "render_report", "_dump_findings_json",
     "_load_findings_json", "Pipe",
 ]
@@ -171,9 +171,9 @@ def _burst_merge(findings: List[Finding]) -> List[Finding]:
     63 条降级 low，聚合后报告仍显示 70 条 high）。
     """
     def _risk_key(f: Finding) -> str:
+        rid = _rule_id_of(f)
         t = (f.title or "").lstrip()
         if t.startswith("[") and "]" in t:
-            rid = t[1:t.index("]")]
             # dead_code 各子类型细分到 TITLE 级（含函数/导入名），使每个死函数独立
             # finding，避免同类别超过 BURST_THRESHOLD 被爆发合并成 1 条（r3 P1-A：
             # 12 个死函数被合并为 1 条 count=12，ARC-04/05 无独立 finding）。
@@ -259,7 +259,11 @@ def _burst_merge(findings: List[Finding]) -> List[Finding]:
     return result
 
 def _rule_id_of(finding: Finding) -> str:
-    """取 title 行首的 [RULE-ID]（与 _burst_merge/_dedup_adjacent 同口径）。"""
+    """取规则号：优先用 Finding.rule 字段（构造时从标题前缀回填），
+    旧数据/外部构造的对象没有该字段时回退解析标题（同口径）。"""
+    rule = (getattr(finding, "rule", "") or "").strip()
+    if rule:
+        return rule
     text = (getattr(finding, "title", "") or "").lstrip()
     if text.startswith("[") and "]" in text:
         return text[1:text.index("]")]
@@ -308,15 +312,132 @@ def _dedup_equivalent_rules(findings: List[Finding]) -> List[Finding]:
     return result
 
 
+# 「同源规则」组：同一处代码规模/复杂度度量被不同检测器各报一条。
+# 长函数 / 超 100 行 / 圈复杂度本质是对同一函数体的三个维度描述，逐条罗列会
+# 把 1 个函数放大成 3 条（外部实测同一 file:line 被多检测器重复计数）。
+# 合并为 1 条时把全部规则名写进 detail，条目数下降但规则维度不丢。
+_ENTITY_RULES = {
+    ("gov", "IRON-QUAL-01"): "函数过长(IRON-QUAL-01)",
+    ("simp", "large_function"): "过长函数(>80行)",
+    ("td", "long_function"): "过长函数(>100行)",
+    ("td", "high_complexity"): "圈复杂度过高",
+}
+# 代表项优先级：带规则号的缺陷项优先，工程化建议(simp)最后，避免合并后
+# 只剩一条 kind=advice、规则号丢失的建议。
+_ENTITY_PRIORITY = {
+    ("gov", "IRON-QUAL-01"): 0,
+    ("td", "long_function"): 1,
+    ("td", "high_complexity"): 2,
+    ("simp", "large_function"): 3,
+}
+# 从 title/detail 提取函数实体名："函数 foo()" / "过长函数: foo()"
+_ENTITY_NAME_RE = re.compile(r'函数\s*[:：]?\s*([A-Za-z_]\w*)\s*\(')
+_SEVERITY_RANK = {"critical": 0, "blocker": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+
+
+def _entity_rule_of(f: Finding):
+    """返回该 finding 命中的同源规则键（(tool, 规则号/分类)），非同类返回 None。"""
+    rid = _rule_id_of(f)
+    tool = getattr(f, "tool", "") or ""
+    category = getattr(f, "category", "") or ""
+    for key in _ENTITY_RULES:
+        key_tool, tag = key
+        if tool != key_tool:
+            continue
+        # gov 用规则号，simp/td 用 category（与各自构造处一致）
+        if key_tool == "gov" and rid == tag:
+            return key
+        if key_tool != "gov" and category == tag:
+            return key
+    return None
+
+
+def _entity_name_of(f: Finding) -> str:
+    """从标题/详情提取被测函数名，作为"同一实体"的判据；取不到返回空串。"""
+    for text in (getattr(f, "title", "") or "", getattr(f, "detail", "") or ""):
+        m = _ENTITY_NAME_RE.search(text)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _dedup_same_entity_rules(findings: List[Finding]) -> List[Finding]:
+    """同一实体、同一位置的同源规则合并为一条（长函数/圈复杂度/>100 行）。
+
+    分组键 = (file_path, line, 函数名)，三个条件都相同才合并：
+      - 不同位置的同名函数（如两个类都有 handle()）必须各自保留，因此 line
+        参与分组；
+      - 不同实体（函数名不同）即使行号相同也不合并。
+    合并后 count 为组内计数之和（违规次数不丢），severity 取组内最高，
+    detail 追加全部规则名（规则维度不丢）。
+    """
+    if not findings:
+        return findings
+
+    def _group_key(f: Finding):
+        """返回合并键；不属于同源规则或取不到实体名时返回 None（不参与合并）。"""
+        if not _entity_rule_of(f):
+            return None
+        entity = _entity_name_of(f)
+        if not entity or not getattr(f, "file_path", ""):
+            return None
+        return (f.file_path, int(getattr(f, "line", 0) or 0), entity)
+
+    groups: Dict[tuple, List[Finding]] = {}
+    for f in findings:
+        gk = _group_key(f)
+        if gk is not None:
+            groups.setdefault(gk, []).append(f)
+
+    merged_by_key: Dict[tuple, Finding] = {}
+    for gk, group in groups.items():
+        if len(group) == 1:
+            continue
+        rep = min(group, key=lambda x: _ENTITY_PRIORITY.get(
+            _entity_rule_of(x) or ("", ""), 9))
+        worst = min(group, key=lambda x: _SEVERITY_RANK.get(
+            (getattr(x, "severity", "medium") or "medium").lower(), 9))
+        rep.severity = getattr(worst, "severity", "medium") or "medium"
+        rep.tier = _tier_for(rep.severity)
+        rep.count = sum(int(getattr(x, "count", 1) or 1) for x in group)
+        if any(getattr(x, "kind", "defect") == "defect" for x in group):
+            rep.kind = "defect"
+        labels: List[str] = []
+        for x in group:
+            label = _ENTITY_RULES.get(_entity_rule_of(x) or ("", ""), "")
+            if label and label not in labels:
+                labels.append(label)
+        rep.detail = (
+            f"{rep.detail or ''}｜同源规则合并：同一函数 {gk[2]}() 同一位置"
+            f"（{os.path.basename(gk[0])}:{gk[1]}）命中 {len(group)} 条同类规则"
+            f"——{'、'.join(labels)}；已合并为 1 条，规则维度保留在 rule/detail 中"
+        ).lstrip("｜")
+        merged_by_key[gk] = rep
+
+    # 按首次出现顺序输出：未参与合并的条目原样保留
+    result: List[Finding] = []
+    emitted = set()
+    for f in findings:
+        gk = _group_key(f)
+        if gk is None:
+            result.append(f)
+            continue
+        if gk in emitted:
+            continue
+        emitted.add(gk)
+        result.append(merged_by_key.get(gk, f))
+    return result
+
+
 def _dedup_adjacent(findings: List[Finding]) -> List[Finding]:
     """同文件 + 同规则 + 邻行 → 合并为 1 条"""
     if not findings:
         return findings
     # 提取 title 中的 [risk_id]（与 _burst_merge 分组键一致，避免不同风险类型被误合并）
     def _rk(f: Finding) -> str:
+        rid = _rule_id_of(f)
         t = (f.title or "").lstrip()
         if t.startswith("[") and "]" in t:
-            rid = t[1:t.index("]")]
             # 与 _burst_merge._risk_key 保持一致：dead_code 子类型细分到 TITLE 级，
             # 并叠加 file:line 保证同名死函数/相邻注释块不被误合并
             if rid.startswith("DEAD-"):

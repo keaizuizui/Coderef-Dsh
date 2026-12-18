@@ -112,7 +112,9 @@ def _finding_from_dict(d: dict) -> "Finding":
         line_start=d.get("line_start", 0), line_end=d.get("line_end", 0),
         kind=d.get("kind", "defect"),
         count=int(d.get("count", 1) or 1),
-        locations=list(d.get("locations", []) or []))
+        locations=list(d.get("locations", []) or []),
+        # 旧 findings.json 无 rule 字段时，Finding.__post_init__ 会从 title 前缀回填
+        rule=d.get("rule", "") or "")
 
 def _finding_to_dict(f: "Finding") -> dict:
     return {
@@ -126,6 +128,8 @@ def _finding_to_dict(f: "Finding") -> dict:
         # 爆发式合并后保留计数与代表位置，避免 round-trip 丢聚合信息
         "count": int(getattr(f, "count", 1) or 1),
         "locations": list(getattr(f, "locations", None) or []),
+        # 规则号字段化：下游直接读 rule，不再解析 title 的 [XXX] 前缀
+        "rule": getattr(f, "rule", ""),
     }
 
 def _count_md(wiki_dir: str) -> int:
@@ -363,6 +367,17 @@ def _build_scope_text(project_path: str, total_files: int) -> str:
             if top:
                 detail = "；".join(f"{name}×{cnt}" for name, cnt in top)
                 parts.append(f"（{detail}）")
+        # 扫描边界声明：默认跳过的归档/证据目录必须在报告首屏可见，避免
+        # "为什么只统计 N 个文件""docs 里的 XSS 为什么没报"这类口径疑问。
+        try:
+            from core.code_analyzer import _scan_archive_ignore_dirs
+            archive_dirs = sorted(_scan_archive_ignore_dirs())
+        except Exception:  # noqa: BLE001 —— 边界声明失败不影响范围统计
+            archive_dirs = []
+        if archive_dirs:
+            parts.append(
+                f"扫描边界：默认跳过归档/证据目录 {'、'.join(archive_dirs)}"
+                "（可用 CODEREF_SCAN_IGNORE_DIRS 调整）")
         return "；".join(parts)
     except Exception as e:
         return f"分析 {total_files} 个代码文件（范围统计失败: {e}）"

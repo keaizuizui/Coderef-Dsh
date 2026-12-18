@@ -37,6 +37,15 @@ class Finding:
     # 带默认值，向后兼容所有不含 count/locations 的现有 Finding 构造调用。
     count: int = 1
     locations: List[str] = field(default_factory=list)
+    # 结构化规则号：从 title 行首的 [RULE-ID] 前缀回填，供下游按字段读取，
+    # 不再各自用正则解析标题（标题可读、rule 可机读，两者同源）。
+    rule: str = ""
+
+    def __post_init__(self):
+        if not self.rule:
+            text = (self.title or "").lstrip()
+            if text.startswith("[") and "]" in text:
+                self.rule = text[1:text.index("]")]
 
     @property
     def line_label(self) -> str:

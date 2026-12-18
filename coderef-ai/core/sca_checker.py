@@ -88,6 +88,15 @@ class SCAReport:
     supply_chain_risks: List[dict] = field(default_factory=list)  # 运行时自动安装第三方包
     unpinned_deps: List[dict] = field(default_factory=list)       # 依赖未锁定/无版本约束
     deprecated_deps: List[dict] = field(default_factory=list)     # 已弃用依赖（如 jwt-go）
+    # 未覆盖/无法比较的依赖：版本不可比（packaging 缺失/范围约束/版本未知）或
+    # 漏洞库未覆盖（离线/OSV 失败且本地库未收录）。非空时不得输出
+    # 「未发现已知漏洞」——没查过 ≠ 没漏洞。
+    unverified_deps: List[dict] = field(default_factory=list)
+
+    @property
+    def verified_deps(self) -> int:
+        """真正完成版本比对（本地库或 OSV）的依赖数。"""
+        return max(0, self.scanned_deps - len(self.unverified_deps))
 
     @property
     def clean_score(self) -> float:
@@ -658,44 +667,50 @@ def _detect_supply_chain_install(project_path: str) -> List[dict]:
     return out
 
 
-def _version_matches(version: str, constraint: str) -> bool:
-    """检查版本是否匹配约束。
+def _version_compare_state(version: str, constraint: str) -> Tuple[Optional[bool], str]:
+    """版本比较的三态结果：(是否命中, 无法比较的原因)。
 
-    修复：旧实现 `from packaging.version import Version` 在未安装 packaging 时
-    抛 ImportError，被 `except: return True` 吞掉，导致**所有**版本约束无条件命中，
-    产生大量误报。现在：
-      - packaging 不可用时降级为简单字符串前缀比较（不判断版本号大小）
-      - 版本解析失败返回 False（不命中），避免误报，并记录日志
+    与 `_version_matches` 的区别：不可比时返回 None + 原因，让调用方能区分
+    「比过且不命中」与「根本没法比」——后者不能当作「未发现漏洞」。
     """
-    if version == "latest":
-        # 版本未知：不做范围命中，避免把"未锁定"渲染成"确证高危 CVE"。
-        # 该情形已由 _detect_unpinned_deps / _detect_unpinned_from_imports 如实报告。
-        return False
+    if version in ("latest", "", "无"):
+        return None, "版本未知（无版本约束），无法比对"
     if Version is None:
-        # packaging 未安装：无法可靠比较版本大小，保守返回 False（不命中），
-        # 避免字符串前缀匹配把修复版本误判为受影响版本
+        # packaging 未安装：无法可靠比较版本大小
         logger.warning(
             "packaging 未安装，无法进行 SCA 版本比较，跳过此约束（建议安装 packaging）"
         )
-        return False
+        return None, "版本比较不可用（未安装 packaging）"
     try:
         v = Version(version)
         c = Version(constraint.lstrip("<>=!~ "))
         if constraint.startswith("<="):
-            return v <= c
+            return v <= c, ""
         if constraint.startswith("<"):
-            return v < c
+            return v < c, ""
         if constraint.startswith(">="):
-            return v >= c
+            return v >= c, ""
         if constraint.startswith(">"):
-            return v > c
+            return v > c, ""
         if constraint.startswith("=="):
-            return v == c
-        return False
+            return v == c, ""
+        return False, ""
     except (InvalidVersion, TypeError, ValueError) as e:
-        # 版本不可解析：不命中，避免对无法判断的版本给出误报
         logger.warning("SCA 版本解析失败 version=%r constraint=%r err=%s", version, constraint, e)
-        return False
+        return None, f"版本无法解析：{version}"
+
+
+def _version_matches(version: str, constraint: str) -> bool:
+    """检查版本是否匹配约束（不可比时按不命中处理，避免误报）。
+
+    修复：旧实现 `from packaging.version import Version` 在未安装 packaging 时
+    抛 ImportError，被 `except: return True` 吞掉，导致**所有**版本约束无条件命中，
+    产生大量误报。现在：
+      - packaging 不可用时降级为"不命中"，并记录为未覆盖（见 _version_compare_state）
+      - 版本解析失败返回 False（不命中），避免误报，并记录日志
+    """
+    matched, _ = _version_compare_state(version, constraint)
+    return bool(matched)
 
 
 def _parse_osv_vulns(data: dict, package: str, version: str) -> List[DependencyVulnerability]:
@@ -805,6 +820,9 @@ class SCAChecker:
         # 保证并行 _collect_project_source 复用它而不会各自独立遍历项目。
         self._source_cache: Dict[str, str] = {}
         self._source_lock = threading.Lock()
+        # 未覆盖/无法比较的依赖（本实例本轮扫描）：并行检查时由 _check_one 写入
+        self._unverified: List[dict] = []
+        self._unverified_lock = threading.Lock()
 
     def _load_dependencies(self, project_path: str):
         """收集依赖清单文件并解析全部依赖，返回 (依赖列表, 清单文件列表)。"""
@@ -846,11 +864,20 @@ class SCAChecker:
         """检查漏洞：并行查 OSV（每个依赖独立网络请求，串行在依赖多时总耗时爆炸，
         如 目标项目 go.mod 数十个依赖 × 5s 超时远超 300s 上限）"""
         def _check_one(dep):
-            vulns = self._check_vulnerability(dep.package, dep.version, dep.constraint, dep.ecosystem)
+            vulns, gap = self._check_vulnerability(
+                dep.package, dep.version, dep.constraint, dep.ecosystem)
             # 过滤 cache 白名单中的 CVE 误报
             vulns = [v for v in vulns if not SharedFilter.is_security_whitelisted(v.cve_id, dep.source_file, dep.source_line)]
             # 组件级利用面过滤：未实际使用受影响子组件的 CVE 降级为潜在风险
             vulns = self._apply_exploitability_gates(project_path, vulns)
+            # 没有任何命中且有覆盖缺口 → 记录"未覆盖/无法比较"（有命中则无需再声明）
+            if gap and not vulns:
+                with self._unverified_lock:
+                    self._unverified.append({
+                        "package": dep.package, "version": dep.version,
+                        "source_file": dep.source_file,
+                        "source_line": dep.source_line, "reason": gap,
+                    })
             return dep, vulns
 
         with ThreadPoolExecutor(max_workers=8) as ex:
@@ -891,6 +918,9 @@ class SCAChecker:
         SharedFilter.load_cache(project_path)
         # 重置源码收集缓存（清空保留 dict 结构），避免同一实例跨项目/重扫复用旧源码
         self._source_cache.clear()
+        # 重置覆盖缺口与本轮 OSV 降级标记：同一实例重扫不能沿用上一轮结论
+        self._unverified = []
+        self._osv_degraded = False
 
         dependencies, dep_files = self._load_dependencies(project_path)
         if not dependencies:
@@ -927,6 +957,7 @@ class SCAChecker:
             supply_chain_risks=supply_chain_risks,
             unpinned_deps=unpinned_deps,
             deprecated_deps=deprecated_deps,
+            unverified_deps=list(self._unverified),
         )
         # 暴露结构化结果，供管线统一收集
         self.report = report
@@ -1213,15 +1244,29 @@ class SCAChecker:
             cache[norm] = source
         return source
 
-    def _check_vulnerability(self, package: str, version: str, constraint: str = "", ecosystem: str = "PyPI") -> List[DependencyVulnerability]:
-        """检查依赖的已知漏洞"""
-        vulns = []
+    def _check_vulnerability(self, package: str, version: str, constraint: str = "", ecosystem: str = "PyPI") -> Tuple[List[DependencyVulnerability], str]:
+        """检查依赖的已知漏洞。
+
+        返回 (vulns, gap)。gap 非空表示该依赖没能完成核查（版本不可比或漏洞库
+        未覆盖）——调用方必须把它计入「未覆盖」，不能默认成「未发现漏洞」。
+        典型缺口（外部实测）：`python-multipart>=0.0.9` 这类范围约束会跳过 OSV，
+        旧实现直接落进「未发现已知漏洞」，而同一包的精确版本 `0.0.18` 会命中。
+        """
+        vulns: List[DependencyVulnerability] = []
+        gap = ""
+        local_compared = False
+        osv_checked = False
 
         # 1. 本地已知漏洞库
         if package.lower() in self.LOCAL_KNOWN_VULNS:
             vuln_ranges = self.LOCAL_KNOWN_VULNS[package.lower()]
             for version_constraint, vuln_list in vuln_ranges.items():
-                if _version_matches(version, version_constraint):
+                matched, reason = _version_compare_state(version, version_constraint)
+                if matched is None:
+                    gap = gap or reason
+                    continue
+                local_compared = True
+                if matched:
                     for cve, severity, summary in vuln_list:
                         vulns.append(DependencyVulnerability(
                             package=package, version=version, cve_id=cve,
@@ -1232,22 +1277,48 @@ class SCAChecker:
 
         # 2. 在线 OSV API 查询（如果允许）
         #    仅对精确版本（无范围约束）查询，避免把 `>=10.0.0` 当 `10.0.0` 精确命中
-        #    产生误报。范围约束的实际安装版本未知，交由本地库判断即可。
-        if not self.offline and not constraint:
+        #    产生误报。范围约束的实际安装版本未知——这属于「无法比较」，必须
+        #    计入未覆盖，不能静默当作"查过且没有漏洞"。
+        if constraint:
+            # 范围约束优先给出「无法精确比较」的原因（比"离线"更能说明缺口本质）
+            gap = f"版本为范围约束 {constraint}{version}，实际安装版本未知"
+        elif not self.offline:
             try:
-                online_vulns = self._query_osv(package, version, ecosystem)
-                existing_cves = {v.cve_id for v in vulns}
-                for v in online_vulns:
-                    if v.cve_id not in existing_cves:
-                        vulns.append(v)
+                online_vulns, osv_ok = self._query_osv(package, version, ecosystem)
+                if not osv_ok:
+                    self._osv_degraded = True
+                    gap = gap or "OSV 在线查询失败，仅本地库比对"
+                else:
+                    osv_checked = True
+                    existing_cves = {v.cve_id for v in vulns}
+                    for v in online_vulns:
+                        if v.cve_id not in existing_cves:
+                            vulns.append(v)
             except Exception as e:
                 # 在线查询失败：标记降级，供报告告警（不再静默丢弃）
                 self._osv_degraded = True
+                gap = gap or "OSV 在线查询失败，仅本地库比对"
                 logger.warning("OSV 在线查询失败 package=%s err=%s", package, e)
+        else:
+            gap = gap or "离线模式：仅本地漏洞库"
 
-        return vulns
+        # 3. 是否"真的查过"：精确版本 + 至少一个漏洞源完成比对
+        if constraint:
+            return vulns, gap
+        if version in ("latest", "", "无"):
+            return vulns, gap or "版本未知（无版本约束），无法比对"
+        if Version is None:
+            return vulns, gap or "版本比较不可用（未安装 packaging）"
+        if not (local_compared or osv_checked):
+            return vulns, gap or "本地漏洞库未收录且 OSV 未核查"
+        return vulns, ""
 
-    def _query_osv(self, package: str, version: str, ecosystem: str = "PyPI") -> List[DependencyVulnerability]:
+    def _query_osv(self, package: str, version: str, ecosystem: str = "PyPI") -> Tuple[List[DependencyVulnerability], bool]:
+        """查询 OSV。返回 (漏洞列表, 是否真的拿到响应)。
+
+        第二个返回值用于区分「OSV 明确没有漏洞」与「查询失败」——两者都返回
+        空列表，但前者算已覆盖，后者必须计入未覆盖，不能混同。
+        """
         # 拆分说明：响应解析逻辑移至模块级 _parse_osv_vulns，此处保留网络请求与降级标记
         payload = json.dumps({
             "package": {"name": package, "ecosystem": ecosystem},
@@ -1266,17 +1337,18 @@ class SCAChecker:
             # 标记降级，避免 osv_status 仍为 "ok" 误导用户以为已在线核查
             self._osv_degraded = True
             logger.warning("OSV 在线查询失败 package=%s version=%s err=%s", package, version, e)
-            return []
+            return [], False
 
-        return _parse_osv_vulns(data, package, version)
+        return _parse_osv_vulns(data, package, version), True
 
     def to_report(self, report: SCAReport) -> str:
         """生成 SCA 报告"""
+        unverified = list(getattr(report, "unverified_deps", []) or [])
         lines = [
             "# 依赖安全扫描 (SCA)",
             "",
             f"> 项目: `{report.project_path}`",
-            f"> 扫描: {report.scanned_deps} 个依赖",
+            f"> 扫描: {report.scanned_deps} 个依赖（完成比对 {report.verified_deps} 个，未覆盖/无法比较 {len(unverified)} 个）",
             f"> 漏洞: {report.vulnerable_deps} 个依赖存在 {report.total_vulnerabilities} 个已知漏洞",
             "",
         ]
@@ -1301,8 +1373,24 @@ class SCAChecker:
             lines.append("")
 
         if not report.vulnerable_deps:
-            lines.append("✅ 未发现已知漏洞。")
-            lines.append("")
+            if unverified:
+                # 没查过 ≠ 没漏洞：版本不可比/漏洞库未覆盖时必须如实说明，
+                # 不能输出「未发现已知漏洞」（外部实测：范围约束版本静默漏检）。
+                lines.append(
+                    f"⚠️ 未覆盖/无法比较：{len(unverified)} 个依赖未能完成漏洞核查，"
+                    "不能据此判定「未发现已知漏洞」。")
+                lines.append("")
+                lines.append("| 包名 | 版本 | 未覆盖原因 |")
+                lines.append("|------|------|------------|")
+                for d in unverified[:20]:
+                    lines.append(f"| `{d.get('package', '')}` | {d.get('version', '')} "
+                                 f"| {d.get('reason', '')} |")
+                if len(unverified) > 20:
+                    lines.append(f"| … | … | 其余 {len(unverified) - 20} 项未逐条列出 |")
+                lines.append("")
+            else:
+                lines.append("✅ 未发现已知漏洞（全部依赖已完成本地/OSV 版本比对）。")
+                lines.append("")
             lines.extend(_render_supply_chain_section(report))
             lines.append("")
             lines.append("---")
