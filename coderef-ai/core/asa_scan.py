@@ -17,6 +17,11 @@ from typing import List, Set
 from collections import defaultdict
 
 from core.shared_filter import SharedFilter
+from core.path_taint import (
+    DROP as PT_DROP,
+    analyze_javascript,
+    analyze_python,
+)
 
 from core.asa_patterns import (
     AgentSecurityRisk,
@@ -189,6 +194,9 @@ def _scan_file(filepath: str, content: str, ext: str = ".py") -> List[AgentSecur
     # 检测规则表定义区间（AST）：整段跳过，避免多行规则表里的元数据行
     # （规则 ID/风险名/说明文本）被自身规则命中（自指误报）。
     pattern_table_lines = SharedFilter.pattern_table_lines(content)
+    # 路径穿越污点结论（单文件只分析一次，逐行命中时复用）：
+    # 正则层据此决定维持 high / 降 low / 丢弃静态命中。
+    pt_taint = analyze_python(content, filepath)
     # RAG 数据投毒整文件级信号（AGENT-SEC-58/59）：加载面需文件内存在图谱/检索
     # 消费信号，消费面需文件内同时存在数据加载/序列化信号与图谱专用消费信号，
     # 避免把任意 json.load 或 Pydantic 通用 from_dict（如 platform_tools/schema.py）
@@ -353,7 +361,10 @@ def _scan_file(filepath: str, content: str, ext: str = ".py") -> List[AgentSecur
                         if verdict:
                             eff_severity, eff_detail = verdict
                     elif risk_id == "AGENT-SEC-PT":
-                        verdict = _refine_secpt(lines, i - 1, stripped, indent_len, m)
+                        verdict = _refine_secpt(lines, i - 1, stripped, indent_len, m,
+                                                 filepath, pt_taint)
+                        if verdict and verdict[0] == PT_DROP:
+                            continue
                         if verdict:
                             eff_severity, eff_detail = verdict
                     elif risk_id == "AGENT-SEC-SSRF":
@@ -815,19 +826,27 @@ def _pt_token_is_static(lines: List[str], cur_idx: int, tok: str) -> bool:
 
 
 def _refine_secpt(lines: List[str], cur_idx: int, stripped: str,
-                  indent_len: int, m) -> "tuple":
-    """AGENT-SEC-PT（路径穿越）常量拼接降级。
+                  indent_len: int, m, filepath: str = "",
+                  taint: "object | None" = None) -> "tuple":
+    """AGENT-SEC-PT（路径穿越）按污点可达性重分级。
 
-    命中行若各路径段均为字符串字面量、全大写/下划线前缀模块级常量
-    （__file__ 推算）、静态属性（self.xxx 配置根路径），即纯常量拼接、
-    无用户可控输入，降级为 low 提示；含非常量段（函数参数直接拼接、
-    用户输入痕迹）时维持 high。
+    正则层只知道「有动态段 + 有 IO sink」，无法回答动态值是否来自不可信输入。
+    这里复用 path_taint 的逐行结论：
+    - 源→汇可达且无白名单校验：维持 high；
+    - 有校验或来源未证：降 low 并写明理由；
+    - 纯静态拼接：返回 ("drop", "")，由调用方跳过不报。
 
-    判定 token 集 = 赋值左值以外的全部标识符；属性访问（obj.attr）视为
-    静态属性（属性链含用户输入痕迹词时除外）；裸标识符经
-    _pt_token_is_static 回溯判定。
-    返回 ("low", detail) 降级；返回 () （空 tuple）维持原报。
+    返回 ("high"/"low", detail) 或 ("drop", "")；() 保留给调用方兜底。
     """
+    if taint is None:
+        taint = analyze_python("\n".join(lines), filepath)
+    verdict = taint.verdict(cur_idx + 1)
+    if verdict:
+        return verdict
+    if not getattr(taint, "parsed", True):
+        return ("low",
+                "检测到路径拼接，但文件无法完整解析，动态段来源未证，已降级为提示")
+    # 污点分析未覆盖该行：沿用静态回溯判定。全静态则丢弃，否则按来源未证降级。
     rhs_text = stripped
     lhs_names: Set[str] = set()
     am = re.match(r'\s*([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*=\s*(?!=)(.*)$',
@@ -835,26 +854,25 @@ def _refine_secpt(lines: List[str], cur_idx: int, stripped: str,
     if am:
         lhs_names = set(re.findall(r'[A-Za-z_]\w*', am.group(1)))
         rhs_text = am.group(2)
-    if _PT_UNSAFE_RE.search(rhs_text):
-        return ()
-    # 剥掉字符串字面量再提取标识符："data"/"memory_state" 等字面量段
-    # 不是变量引用，不参与"用户可控"判定
-    code_only = re.sub(r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"[^"\n]*"|\'[^\'\n]*\'', ' ', rhs_text)
+    code_only = re.sub(r'"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"[^"\n]*"|\'[^\'\n]*\'',
+                       ' ', rhs_text)
     tokens = set(re.findall(r'[A-Za-z_]\w*', code_only)) - lhs_names
+    all_static = True
     for tok in tokens:
         if tok in _PT_STATIC_WORDS:
             continue
-        # 调用名（后随 '('）：其参数已作为独立 token 判定，跳过
         if re.search(r'\b' + re.escape(tok) + r'\s*\(', rhs_text):
             continue
-        # 属性访问 obj.tok / self.tok：静态属性（工具配置根路径等）
         if re.search(r'[A-Za-z_]\w*\s*\.\s*' + re.escape(tok) + r'\b', rhs_text):
             continue
         if not _pt_token_is_static(lines, cur_idx, tok):
-            return ()
+            all_static = False
+            break
+    if all_static:
+        return ("drop", "")
     return ("low",
-            "检测到路径拼接，但各段均为字符串字面量/模块级常量"
-            "（__file__ 推算或静态属性），无用户可控输入，已降级为提示")
+            "检测到路径拼接，但动态段未追溯到 HTTP 参数/argv/环境变量/上传文件名/"
+            "被读文件内容等不可信源，按「输入来源未证」降级为提示")
 
 
 def _refine_ssrf(lines: List[str], cur_idx: int, stripped: str,
@@ -995,6 +1013,29 @@ def _scan_crosslang_file(filepath: str, content: str, ext: str) -> List[AgentSec
                     detail=detail,
                     suggestion=suggestion,
                 ))
+    # Node/TS 路径穿越污点：path.join/resolve → readFile/writeFile/sendFile。
+    # 旧 NODE_PATTERNS 没有路径穿越规则，这里补源→汇可达性判定，口径与 Python
+    # 一致（静态不报、有校验或来源未证降 low）。
+    if ext in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue"):
+        js_result = analyze_javascript(content, filepath)
+        for finding in js_result.findings:
+            line_no = finding.line
+            line_content = lines[line_no - 1].strip()[:150] \
+                if 0 < line_no <= len(lines) else ""
+            risks.append(AgentSecurityRisk(
+                risk_id="AGENT-SEC-PT",
+                risk_name="路径穿越",
+                category="path_traversal",
+                severity=finding.severity,
+                file_path=filepath,
+                line_number=line_no,
+                line_content=line_content,
+                detail=finding.detail,
+                suggestion=(
+                    "对 req/process.argv/process.env/上传文件名等不可信输入做 "
+                    "path.basename/白名单归一化，或校验 resolve 后路径位于允许根目录内"
+                ),
+            ))
     return risks
 
 
@@ -1174,97 +1215,42 @@ def _crosslang_ssrf_signal_lines(content: str, hit_re: re.Pattern) -> set:
     return result
 
 
-# 路径穿越"可利用 sink"：命中函数体内真正发生文件读写/删除/发送才算 high。
-_PT_IO_SINK_RE = re.compile(
-    r'\b(?:open|os\.remove|os\.unlink|os\.rename|os\.replace|shutil\.\w+'
-    r'|write_text|read_text|send_file|send_from_directory|os\.makedirs)\s*\(')
-
-
 def _scan_path_traversal_ast(filepath: str, content: str) -> List[AgentSecurityRisk]:
-    """AST 级检测 os.path.join 动态路径拼接（用户可控输入参与路径构造）。
+    """AST 级路径穿越污点判定（替代「动态段 + IO sink」的潜在面判据）。
 
-    覆盖 PATH_TRAVERSAL_PATTERNS 正则盲区：`os.path.join(base, key + ".db")`
-    这类目录根与用户可控变量（函数参数）动态拼接构造文件路径，未净化 ../ 可
-    越权读写任意文件。逐行正则只认特定变量名（data_dir/*_root/working_dir）
-    或含 + 的混合表达式，无法识别"参数直接拼进 join"的通用形态（如
-    os.path.join(base, key)），需 AST 分析函数参数引用。含 + 的混合表达式
-    已由正则层覆盖，此处只补正则盲区，避免重复上报。
+    旧判据只看「os.path.join 的段引用了函数参数」且「函数体有 IO sink」，
+    回答不了动态值是否来自不可信输入，于是把库函数里由调用方传入的普通
+    参数一律判 high。现在交给 path_taint 做源→传播→汇的可达性判定：
+
+    - 源是 HTTP 参数/body/headers/query、argv、环境变量、上传文件名、
+      被读文件内容（同文件函数传参可追 1–2 跳）；
+    - 汇是 open / Path.* / os.remove|rename / shutil.* / send_file；
+    - 源可达且无 basename/前缀校验/固定枚举 → high；有校验或来源未证 → low；
+    - 纯静态拼接不产生条目。
+
+    返回的条目仍用 AGENT-SEC-PT / path_traversal，保证报告口径不变。
     """
     risks: List[AgentSecurityRisk] = []
-    try:
-        tree = ast.parse(content)
-    except SyntaxError:
-        return risks
+    result = analyze_python(content, filepath)
     source_lines = content.splitlines()
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        params: Set[str] = {a.arg for a in node.args.args}
-        params |= {a.arg for a in node.args.kwonlyargs}
-        if not params:
-            continue
-        # 函数体内是否存在真实读写/删除 sink：只拼路径不落 IO 的工具函数
-        # （返回 path 供调用方使用）没有可直接利用的穿越面，降为 medium。
-        body_text = "\n".join(
-            source_lines[node.lineno - 1:getattr(node, "end_lineno", node.lineno)])
-        has_io_sink = bool(_PT_IO_SINK_RE.search(body_text))
-        # 收集函数体内赋值（var -> RHS），支持一层间接引用（name = key + ".db"）
-        local_assigns: dict = {}
-        for stmt in _iter_body_assigns(node.body):
-            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 \
-                    and isinstance(stmt.targets[0], ast.Name):
-                local_assigns[stmt.targets[0].id] = stmt.value
-            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None \
-                    and isinstance(stmt.target, ast.Name):
-                local_assigns[stmt.target.id] = stmt.value
-        for sub in ast.walk(node):
-            if not isinstance(sub, ast.Call):
-                continue
-            # os.path.join：func 为 Attribute(Attribute(Name('os'), 'path'), 'join')
-            func = sub.func
-            if not (isinstance(func, ast.Attribute) and func.attr == "join"
-                    and isinstance(func.value, ast.Attribute)
-                    and func.value.attr == "path"
-                    and isinstance(func.value.value, ast.Name)
-                    and func.value.value.id == "os"):
-                continue
-            # 含 + 的混合表达式拼接已由 PATH_TRAVERSAL_PATTERNS 正则层覆盖，
-            # 此处只补正则盲区：无 + 的直接变量拼接（os.path.join(base, key)）
-            if any(isinstance(a, ast.BinOp) and isinstance(a.op, ast.Add)
-                   for a in sub.args):
-                continue
-            # 第一个实参是目录根（项目根/输出根），是信任边界；穿越风险来自
-            # 其后追加的 segment。旧实现把"任何实参是函数参数"都判成用户可控，
-            # 导致 os.path.join(project_path, ".coderef", "target_arch.json")
-            # 这类"根 + 固定后缀"整片误报（自审实测 269 条 high）。
-            segments = sub.args[1:] if len(sub.args) > 1 else []
-            if not any(_expr_references_params(a, params, local_assigns)
-                       for a in segments):
-                continue
-            line_no = getattr(sub, "lineno", 0)
-            line_content = source_lines[line_no - 1].strip()[:150] \
-                if 0 < line_no <= len(source_lines) else ""
-            risks.append(AgentSecurityRisk(
-                risk_id="AGENT-SEC-PT",
-                risk_name="路径穿越",
-                category="path_traversal",
-                severity="high" if has_io_sink else "medium",
-                file_path=filepath,
-                line_number=line_no,
-                line_content=line_content,
-                detail=(
-                    "检测到 os.path.join 将目录根与用户可控输入（函数参数）动态"
-                    "拼接构造文件路径，未净化 ../ 可越权读写任意文件"
-                    if has_io_sink else
-                    "检测到 os.path.join 用函数参数拼接路径；当前函数内未见"
-                    "文件读写/删除/发送 sink（仅构造路径返回），穿越面依赖"
-                    "调用方，降为 medium 待人工确认"
-                ),
-                suggestion=(
-                    "清洗用户可控 segment（拒绝 .. 与绝对路径），校验拼接后绝对"
-                    "路径位于允许根目录内"
-                ),
-            ))
+    for finding in result.findings:
+        line_no = finding.line
+        line_content = source_lines[line_no - 1].strip()[:150] \
+            if 0 < line_no <= len(source_lines) else ""
+        risks.append(AgentSecurityRisk(
+            risk_id="AGENT-SEC-PT",
+            risk_name="路径穿越",
+            category="path_traversal",
+            severity=finding.severity,
+            file_path=filepath,
+            line_number=line_no,
+            line_content=line_content,
+            detail=finding.detail,
+            suggestion=(
+                "对不可信输入做 basename/白名单归一化，或 resolve 后校验"
+                "绝对路径位于允许根目录内；纯静态拼接无需处理"
+            ),
+        ))
     return risks
 
 

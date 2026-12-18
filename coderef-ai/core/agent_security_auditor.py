@@ -387,9 +387,10 @@ class AgentSecurityAuditor:
         """拆分说明：实现已移至模块级 _pt_token_is_static，此处保留方法签名做委托"""
         return _pt_token_is_static(lines, cur_idx, tok)
 
-    def _refine_secpt(self, lines: List[str], cur_idx: int, stripped: str, indent_len: int, m):
+    def _refine_secpt(self, lines: List[str], cur_idx: int, stripped: str, indent_len: int, m,
+                      filepath: str = "", taint=None):
         """拆分说明：实现已移至模块级 _refine_secpt，此处保留方法签名做委托"""
-        return _refine_secpt(lines, cur_idx, stripped, indent_len, m)
+        return _refine_secpt(lines, cur_idx, stripped, indent_len, m, filepath, taint)
 
     def _refine_ssrf(self, lines: List[str], cur_idx: int, stripped: str, indent_len: int, m):
         """拆分说明：实现已移至模块级 _refine_ssrf，此处保留方法签名做委托"""
