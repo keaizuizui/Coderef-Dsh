@@ -169,8 +169,8 @@ def _scan_tool(a: dict) -> str:
                 "detail": f.detail, "suggestion": f.suggestion,
                 "xval_by": f.xval_by,
                 # 降噪聚合保留的追溯字段：count=该 finding 代表的同规则违规数，
-                # locations=被合并的全部位置。硬约束：工具结果必须完整收集，
-                # 禁止静默丢弃管道层精心保留的结构化字段。
+                # locations=代表位置（其余位置数见 detail 文案）。硬约束：工具结果
+                # 必须完整收集，禁止静默丢弃管道层精心保留的结构化字段。
                 "count": getattr(f, "count", 1),
                 "locations": getattr(f, "locations", []),
             }

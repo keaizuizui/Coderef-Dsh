@@ -133,12 +133,29 @@ _OM_GOV_SYNC_LAST: Dict[str, float] = {}
 _OM_GOV_SYNC_LOCK = threading.Lock()
 
 
+def _split_title(title: str) -> tuple:
+    """拆出 title 行首的 [RULE-ID] 前缀与实体正文（不含前缀）。"""
+    text = (title or "").strip()
+    if text.startswith("[") and "]" in text:
+        end = text.index("]") + 1
+        return text[:end], text[end:].strip()
+    return "", text
+
+
+def _short_entity(entity: str, limit: int = 48) -> str:
+    """实体名过长时截断，避免合并标题比原条目还长。"""
+    if len(entity) <= limit:
+        return entity
+    return entity[:limit].rstrip() + "…"
+
+
 def _burst_merge(findings: List[Finding]) -> List[Finding]:
     """同 tool + category 超过阈值 → 保留 1 条 + 统计摘要
 
     聚合时保留组内**最高** tier/severity（而非无条件降级为 LOW），
-    并把真实数量与全部位置写入 count/locations，避免严重度失真、
-    位置丢失、数量低估（对应证据审计缺陷 1/2/3）。
+    并把真实数量写入 count、代表位置写入 locations，避免严重度失真与
+    数量低估（对应证据审计缺陷 1/2/3）。其余位置数以 detail 中的
+    「其余 N 处未逐条列出」说明，不再伪装成一个实体的全部位置。
 
     分组键在 (tool, category) 之上叠加 title 中的 [risk_id]（如 agent 的
     [AGENT-SEC-30]、gov 的 [GOV-xxx]），使不同风险类型独立成条，避免
@@ -191,14 +208,14 @@ def _burst_merge(findings: List[Finding]) -> List[Finding]:
                 (f.severity or "medium").lower(), 9)).severity
             first.tier = max_tier
             first.severity = max_sev
-            # 缺陷 2/3：记录真实数量与全部位置
+            # 缺陷 2/3：记录真实数量；locations 只留代表位置
             # 用组内 count 加权和而非 len(group)：_dedup_adjacent 已把邻行
             # 违规合并进单条的 count，len 会把这部分重新丢掉。
             first.count = sum(getattr(f, "count", 1) for f in group)
-            # locations 与 count 同源：逐成员并入其全部原始位置——
+            # 逐成员收集全部原始位置（仅用于统计「其余 N 处」与代表项）：
             # _dedup_adjacent 合并过的成员，其 locations 已含被并邻行的精确行号；
             # 未合并成员（locations 为空）补自身 file:line。不去重：
-            # 1 次命中对应 1 个位置，len(locations) == count（file_path 为空的除外）。
+            # 1 次命中对应 1 个位置，len(locs) == count（file_path 为空的除外）。
             locs: List[str] = []
             for f in group:
                 if not f.file_path:
@@ -208,19 +225,36 @@ def _burst_merge(findings: List[Finding]) -> List[Finding]:
                     locs.extend(sub)
                 else:
                     locs.append(f"{f.file_path}:{f.line}")
-            first.locations = locs
-            first.title = f"[共 {first.count} 条] {first.title}"
-            loc_preview = ", ".join(locs[:20])
-            if len(locs) > 20:
-                loc_preview += f" 等 {len(locs)} 处"
+            first.locations = locs[:1]
+            # 标题不再张冠李戴：同一实体折叠后仍点名该实体；不同实体被合并时
+            # 只给代表项并如实注明不同实体总数，绝不把组内第一条的实体名当成
+            # 整组的名字（如「函数 _domain_flow_model()」实际含 11 个函数）。
+            entities: List[str] = []
+            for f in group:
+                body = _split_title(f.title)[1]
+                if body and body not in entities:
+                    entities.append(body)
+            prefix = _split_title(first.title)[0]
+            prefix = f"{prefix} " if prefix else ""
+            if len(entities) <= 1:
+                entity = _short_entity(entities[0]) if entities else "（无标题）"
+                first.title = f"{prefix}同类 {first.count} 条（代表：{entity}；同一实体）"
+            else:
+                shown = "、".join(_short_entity(e) for e in entities[:2])
+                first.title = (f"{prefix}同类 {first.count} 条（代表：{shown} 等，"
+                               f"共 {len(entities)} 个不同实体）")
+            omitted = max(0, len(locs) - 1)
             # 缺陷 5：保留原始 detail（含 gov 附加的"命中代码"，供符号级证据核验），
             # 在其后追加爆发式统计，避免覆盖 line_content 导致 L3 符号提取失效。
             # detail 数字与 count 同源（此前用 len(group) 导致 count=70/detail=60 口径分裂）。
             base_detail = first.detail or ""
+            rep_loc = locs[0] if locs else "（无有效 file_path）"
             first.detail = (f"{base_detail}（此项为爆发式重复，共 {first.count} 次，涉及 "
-                            f"{len(set(f.file_path for f in group))} 个文件，"
-                            f"组内最高严重度: {max_sev}。全部位置见 locations 字段"
-                            f"（{len(locs)} 处，未去重），示例: {loc_preview}）")
+                            f"{len(set(f.file_path for f in group))} 个文件、"
+                            f"{max(1, len(entities))} 个不同实体，"
+                            f"组内最高严重度: {max_sev}。"
+                            f"位置仅保留代表项 {rep_loc}，其余 {omitted} 处未逐条列出，"
+                            f"以 count 与原始扫描定位）")
             result.append(first)
     return result
 

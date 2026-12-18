@@ -226,17 +226,34 @@ function dispatchBeforeMatch(element) {
   element.dispatchEvent(new EventCtor('beforematch', { bubbles: false, cancelable: true }))
 }
 
-/** 等 React 提交：一帧 + 一个宏任务，覆盖宿主 effect 挂监听与状态更新。 */
-function waitForCommit() {
+/** 等 React 提交：优先等一帧；无 rAF（jsdom）时退化为一个宏任务。 */
+function nextTick() {
   return new Promise((resolve) => {
     const view = typeof document !== 'undefined' ? document.defaultView : null
     const raf = view?.requestAnimationFrame
     if (typeof raf === 'function') {
-      raf(() => { raf(() => setTimeout(resolve, 0)) })
+      raf(() => resolve())
       return
     }
     setTimeout(resolve, 0)
   })
+}
+
+/**
+ * 条件等待：直到 DOM 达到预期状态或超时，而不是盲等固定 tick。
+ *
+ * 宿主事件（beforematch/pointerdown）触发的 React 提交可能晚于 `setTimeout 0`；
+ * 固定等待会让下一步抢在提交前执行（如 beforematch 的 setOpen(true) 还没落地
+ * 就点 header，`setOpen(v => !v)` 把刚展开的组又收起来）。这里等「这一层已解锁
+ * 或卡片已可见」再继续，从根上避免重复切换。
+ */
+async function waitUntil(predicate, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    if (predicate()) return true
+    if (Date.now() >= deadline) return false
+    await nextTick()
+  }
 }
 
 /**
@@ -247,14 +264,23 @@ function waitForCommit() {
  * 只做有限层、只做一次：宿主回合结束后若仍折叠，不回抢（常驻入口在侧栏）。
  *
  * @param {any} root 卡片根节点
- * @param {{ maxLayers?: number, wait?: () => Promise<void>, alive?: () => boolean }} [options]
+ * @param {{ maxLayers?: number, wait?: () => Promise<void>, alive?: () => boolean, waitTimeoutMs?: number }} [options]
  * @returns {Promise<boolean>} 结束时卡片是否可见
  */
 export async function revealCard(root, options = {}) {
   if (root === null || root === undefined) return false
   const maxLayers = Number.isFinite(options.maxLayers) ? options.maxLayers : 8
-  const wait = typeof options.wait === 'function' ? options.wait : waitForCommit
+  const wait = typeof options.wait === 'function' ? options.wait : null
+  const waitTimeoutMs = Number.isFinite(options.waitTimeoutMs) ? options.waitTimeoutMs : 500
   const alive = typeof options.alive === 'function' ? options.alive : () => true
+  /** 每步之后等「该层已解锁」这个 DOM 事实；注入 wait 的确定性用例保持旧语义。 */
+  const settle = async predicate => {
+    if (wait !== null) {
+      await wait()
+      return
+    }
+    await waitUntil(predicate, waitTimeoutMs)
+  }
   const attempted = new Set()
   let hostRevealed = false
   for (let layer = 0; layer < maxLayers; layer += 1) {
@@ -272,7 +298,8 @@ export async function revealCard(root, options = {}) {
         }
       }
       if (layers.length > 0) {
-        await wait()
+        await settle(() => isCardVisible(root)
+          || layers.every(element => !element.hasAttribute('hidden')))
         continue
       }
     }
@@ -281,14 +308,16 @@ export async function revealCard(root, options = {}) {
     if (hidden !== null && !attempted.has(hidden)) {
       attempted.add(hidden)
       try { dispatchBeforeMatch(hidden) } catch { /* 同上 */ }
-      await wait()
+      await settle(() => isCardVisible(root) || !hidden.hasAttribute('hidden'))
       continue
     }
     const control = nearestCollapsedControl(root)
     if (control !== null && !attempted.has(control)) {
       attempted.add(control)
       try { pressSequence(control) } catch { /* 同上 */ }
-      await wait()
+      await settle(() => isCardVisible(root)
+        || control.getAttribute('aria-expanded') !== 'false'
+        || control.parentElement?.hasAttribute('open') === true)
       continue
     }
     break

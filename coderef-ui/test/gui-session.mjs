@@ -164,7 +164,20 @@ function Group({ collapsed, folded, children }) {
       }, children)))
 }
 
-/** 挂载一次会话；返回 root 与状态读取口。 */
+/**
+ * 条件等待：反复让 React 跑一次提交，直到断言条件成立或超时。
+ * 不用「固定 sleep + 加重试」：条件本身就是 DOM/状态事实，超时即失败。
+ */
+async function waitFor(predicate, { timeout = 3000, step = 5 } = {}) {
+  const deadline = Date.now() + timeout
+  for (;;) {
+    if (predicate()) return true
+    if (Date.now() >= deadline) return false
+    await React.act(async () => { await new Promise(resolve => setTimeout(resolve, step)) })
+  }
+}
+
+/** 挂载一次会话；等到画布卡真正可见（而不是等固定 400ms）。 */
 async function mount({ container, inject, card, collapsed = true, folded = true, text = TEXT }) {
   let inspected = 0
   let view = 'conversation'
@@ -180,8 +193,13 @@ async function mount({ container, inject, card, collapsed = true, folded = true,
   await React.act(async () => {
     root.render(React.createElement(Group, { collapsed, folded }, React.createElement(card, props)))
   })
-  // 逐层展开是异步的（每层等一次提交）：留够 8 层的余量。
-  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 400)) })
+  // 逐层展开是异步的：等卡片真的脱离所有 hidden 层，而不是猜一个时长。
+  // 卸载重挂/二次内容未变化以前偶发 6~7/8，就是固定 400ms 偶尔跑输提交。
+  const visible = await waitFor(() => {
+    const node = container.querySelector('[data-call-id="call-canvas"]')
+    return node !== null && isCardVisible(node)
+  })
+  assert.ok(visible, '画布卡在超时前没有变为可见（逐层展开未完成）')
   return { root, stats: () => ({ inspected, view }) }
 }
 
@@ -192,12 +210,14 @@ function buttonByText(scope, text) {
   return [...scope.querySelectorAll('button')].find(node => node.textContent.trim() === text)
 }
 
-/** 点击并让 React 跑完一次提交。 */
-async function click(element) {
+/** 点击并让 React 跑完一次提交；随后等调用方给出的 DOM/状态条件成立。 */
+async function click(element, settled = () => true) {
   await React.act(async () => {
     element.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
     await new Promise(resolve => setTimeout(resolve, 0))
   })
+  if (settled()) return true
+  return waitFor(settled)
 }
 
 /** 卸载也必须在 act 里：否则 React 会把测试期间的状态更新记成未包裹。 */
@@ -234,7 +254,7 @@ test('卡片可见、文案是「看依据」、两个入口都在', async () =>
   assert.equal(buttonByText(card, '看依据')?.textContent, '看依据')
   assert.ok(buttonByText(card, '打开画布'), '缺少「打开画布」按钮')
 
-  await click(buttonByText(card, '看依据'))
+  await click(buttonByText(card, '看依据'), () => stats().inspected === 1)
   assert.deepEqual(stats(), { inspected: 1, view: 'trajectory' })
   await unmount(root)
   container.remove()
@@ -345,8 +365,8 @@ test('「打开画布」走宿主 openFile，文件在右栏 iframe 打开', asy
   const { root } = await mount({ container, inject, card: registration.component })
   const card = container.querySelector('[data-call-id="call-canvas"]')
 
-  await click(buttonByText(card, '打开画布'))
-  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+  await click(buttonByText(card, '打开画布'),
+    () => host.rightPane.querySelector('iframe') !== null)
 
   assert.equal(host.rightCalls.length, 1, '点「打开画布」没有调用宿主 openFile/openResource')
   // 会话地址的 id 段后接绝对路径：`/proj/...` 编码成 `//proj/...`，
@@ -422,8 +442,8 @@ test('画布结果落地后侧栏列表自动刷新，无需手点「刷新」',
   document.body.appendChild(listContainer)
   const listRoot = createRoot(listContainer)
   await React.act(async () => { listRoot.render(React.createElement(ListHost)) })
-  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 30)) })
-  assert.match(listContainer.textContent, /还没有画布/, '首屏应先如实显示空列表')
+  assert.ok(await waitFor(() => /还没有画布/.test(listContainer.textContent), { timeout: 1500 }),
+    '首屏应先如实显示空列表')
   const afterMount = fetches
   assert.ok(afterMount >= 1)
 
@@ -432,9 +452,8 @@ test('画布结果落地后侧栏列表自动刷新，无需手点「刷新」',
   const cardContainer = document.createElement('div')
   document.body.appendChild(cardContainer)
   const mounted = await mount({ container: cardContainer, inject, card: registration.component })
-  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 40)) })
-
-  assert.ok(fetches > afterMount, '画布结果落地后没有重新读列表（只靠 30 秒轮询）')
+  assert.ok(await waitFor(() => fetches > afterMount
+    && /boards\.html/.test(listContainer.textContent)), '画布结果落地后没有重新读列表（只靠 30 秒轮询）')
   assert.match(listContainer.textContent, /boards\.html/, '列表没有出现新生成的画布')
   assert.doesNotMatch(listContainer.textContent, /还没有画布/, '列表仍停在首屏旧态')
 

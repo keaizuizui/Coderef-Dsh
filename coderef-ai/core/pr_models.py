@@ -30,9 +30,10 @@ class Finding:
     # 汇总层据此区分"建议项"与"缺陷项"，避免把工程化 warn 等建议误报为缺陷。
     # 带默认值，向后兼容所有不含 kind 的现有 Finding 构造调用。
     kind: str = "defect"
-    # 爆发式合并（_burst_merge）后保留的真实数量与全部位置。
+    # 爆发式合并（_burst_merge）后保留的真实数量与代表位置。
     # count=1 表示未聚合（单条）；>1 表示该 finding 代表 N 条同 tool+category 违规。
-    # locations 记录被合并的全部 file:line，避免"标题写共 N 条却无法定位其余 N-1 条"。
+    # locations 只保留代表项 file:line（避免把不同实体的位置挂到同一条标题下），
+    # 其余位置数以 detail 中的「其余 N 处未逐条列出」为准。
     # 带默认值，向后兼容所有不含 count/locations 的现有 Finding 构造调用。
     count: int = 1
     locations: List[str] = field(default_factory=list)
