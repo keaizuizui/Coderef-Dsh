@@ -64,6 +64,45 @@ import { shared } from "./shared"
 export function viaImport() { return shared() }
 """
 
+# 链式临时对象：express.Router() / new Router() / app.route().get() / require 绑定
+# 都算路由注册点；Promise.all()/arr.filter() 这类集合链式调用必须判负。
+_CHAIN_ROUTE_TS = """\
+export const onChain = () => 1
+export const onNew = () => 2
+export const onRoute = () => 3
+export const onAlias = () => 4
+export const onArr = () => 5
+export const onPromise = () => 6
+
+express.Router().get("/a", onChain)
+new Router().post("/b", onNew)
+app.route("/c").get(onRoute)
+const svc = require("express")()
+svc.put("/d", onAlias)
+
+const arr = [1]
+arr.filter(Boolean).get(onArr)
+Promise.all([1]).get(onPromise)
+"""
+
+# 函数体局部命名箭头：名字带父作用域限定；闭包内引用可解析；匿名回调不入图。
+_LOCAL_ARROW_TS = """\
+export function outer() {
+  const helper = () => 1
+  const inner = () => helper()
+  return inner()
+}
+
+export function other() {
+  const inner = () => 2
+  return inner()
+}
+
+export function usesCallback() {
+  return [1].map(x => x)
+}
+"""
+
 
 class _TSGraphBase(unittest.TestCase):
     def setUp(self):
@@ -232,6 +271,96 @@ app.get("/x", handler)
         props = json.loads(rows[0][0])
         self.assertEqual(props.get("registrations"), ["route"])
         self.assertTrue(props.get("exported"))
+
+
+class TSChainRegistrationTest(_TSGraphBase):
+    """链式临时对象的路由注册点：按调用链推断接收者类型，而不是只认固定名字。"""
+
+    def test_chained_temp_objects_register_routes(self):
+        """正例：Router()/new Router()/app.route().get()/require 绑定都登记。"""
+        self._write("src/chain.ts", _CHAIN_ROUTE_TS)
+        ar = AstParser(project_root=self.proj).parse(
+            os.path.join(self.proj, "src", "chain.ts"))
+        self.assertIsNotNone(ar)
+        regs = {f.name: f.registrations for f in ar.functions}
+        for name in ("onChain", "onNew", "onRoute", "onAlias"):
+            self.assertEqual(regs.get(name), ["route"],
+                             f"{name} 应由链式临时对象的注册调用登记为路由处理函数")
+
+    def test_collection_and_promise_chains_are_not_routes(self):
+        """反例：Promise.all()/arr.filter() 的链式调用不得误判成路由注册。"""
+        self._write("src/chain.ts", _CHAIN_ROUTE_TS)
+        ar = AstParser(project_root=self.proj).parse(
+            os.path.join(self.proj, "src", "chain.ts"))
+        regs = {f.name: f.registrations for f in ar.functions}
+        for name in ("onArr", "onPromise"):
+            self.assertEqual(regs.get(name, []), [],
+                             f"{name} 不是路由处理函数，不能登记 registrations")
+
+    def test_chain_registrations_land_in_graph_props(self):
+        self._write("src/chain.ts", _CHAIN_ROUTE_TS)
+        self._build()
+        for name in ("onChain", "onNew", "onRoute", "onAlias"):
+            rows = [tuple(r) for r in self.kg._conn.execute(
+                "SELECT props FROM nodes WHERE id=?", (f"func:src/chain:{name}",)
+            ).fetchall()]
+            self.assertEqual(len(rows), 1, f"{name} 必须进图")
+            props = json.loads(rows[0][0])
+            self.assertEqual(props.get("registrations"), ["route"],
+                             f"{name} 的注册事实必须落到节点 props")
+        for name in ("onArr", "onPromise"):
+            rows = [tuple(r) for r in self.kg._conn.execute(
+                "SELECT props FROM nodes WHERE id=?", (f"func:src/chain:{name}",)
+            ).fetchall()]
+            self.assertEqual(len(rows), 1)
+            self.assertNotIn("registrations", json.loads(rows[0][0]),
+                             f"{name} 不得带注册标记")
+
+
+class TSLocalArrowTest(_TSGraphBase):
+    """函数体内的局部命名箭头：带作用域限定进图，调用按词法作用域解析。"""
+
+    def test_local_arrows_are_named_with_parent_scope(self):
+        """正例：outer.inner / outer.helper / other.inner；反例：map 匿名回调不冒充函数。"""
+        self._write("src/local.ts", _LOCAL_ARROW_TS)
+        ar = AstParser(project_root=self.proj).parse(
+            os.path.join(self.proj, "src", "local.ts"))
+        self.assertIsNotNone(ar)
+        names = sorted(f.name for f in ar.functions)
+        self.assertEqual(
+            names, ["other", "other.inner", "outer", "outer.helper",
+                    "outer.inner", "usesCallback"],
+            f"局部箭头名单不符：{names}")
+        self.assertNotIn("x", names, "arr.map(x => x) 的匿名回调不得入图")
+
+    def test_local_arrows_enter_graph_and_calls_resolve_by_scope(self):
+        self._write("src/local.ts", _LOCAL_ARROW_TS)
+        self._build()
+        ids = {nid for nid, _name, _props in self._nodes()}
+        for nid in ("func:src/local:outer.inner",
+                    "func:src/local:outer.helper",
+                    "func:src/local:other.inner"):
+            self.assertIn(nid, ids)
+        calls = set(self._edges("CALLS"))
+        self.assertIn(("func:src/local:outer", "func:src/local:outer.inner"), calls,
+                      "外层函数里的 inner() 必须连到本作用域的局部箭头")
+        self.assertIn(("func:src/local:other", "func:src/local:other.inner"), calls,
+                      "other 里的 inner() 必须连到 other.inner")
+        self.assertIn(("func:src/local:outer.inner", "func:src/local:outer.helper"),
+                      calls, "闭包内的 helper() 应命中外层作用域的局部箭头")
+        self.assertNotIn(("func:src/local:other", "func:src/local:outer.inner"), calls,
+                         "跨作用域不得误连到别的函数的同名局部箭头")
+        self.assertNotIn(("func:src/local:outer", "func:src/local:other.inner"), calls)
+
+    def test_local_arrow_graph_has_no_dangling_or_anonymous(self):
+        self._write("src/local.ts", _LOCAL_ARROW_TS)
+        self._build()
+        node_ids = {nid for nid, _name, _props in self._nodes()}
+        self.assertNotIn("<anonymous>", [name for _nid, name, _p in self._nodes()])
+        for etype in ("IMPORTS", "CONTAINS", "INHERITS", "CALLS"):
+            for src, tgt in self._edges(etype):
+                self.assertIn(src, node_ids, f"{etype} 源节点不存在: {src}")
+                self.assertIn(tgt, node_ids, f"{etype} 目标节点不存在: {tgt}")
 
 
 class TSEdgeTest(_TSGraphBase):

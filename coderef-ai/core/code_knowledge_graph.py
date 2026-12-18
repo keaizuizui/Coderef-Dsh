@@ -1179,7 +1179,8 @@ class CodeKnowledgeGraph:
                     callee_id = self._resolve_instance_call(call, var_host, caller_id)
                 if not callee_id:
                     callee_id = self._resolve_scoped_call(
-                        call.func_name, module_key, import_scope, function_hosts)
+                        call.func_name, module_key, import_scope, function_hosts,
+                        caller_id=caller_id)
                 if callee_id and not self._node_exists(callee_id):
                     callee_id = None  # 悬空防御：不存在的 callee 不建边
                 if callee_id:
@@ -1754,13 +1755,18 @@ class CodeKnowledgeGraph:
 
     def _resolve_scoped_call(self, name: str, module_key: str,
                              import_scope: Dict[str, set],
-                             function_hosts: Optional[Dict[Tuple[str, str, str], str]] = None
+                             function_hosts: Optional[Dict[Tuple[str, str, str], str]] = None,
+                             caller_id: Optional[str] = None
                              ) -> Optional[str]:
         """按 import 作用域解析调用目标；无法证明来源时返回 None（宁漏不假）。"""
         name = (name or "").strip()
         if not name:
             return None
         if "." not in name:
+            # 先按调用者的词法作用域找局部箭头（含闭包外层），再回退模块级/import。
+            lexical = self._resolve_lexical_call(name, caller_id)
+            if lexical:
+                return lexical
             cand = f"func:{module_key}:{name}"
             hit = self._resolve_function_variant(cand)
             if hit:
@@ -1808,6 +1814,38 @@ class CodeKnowledgeGraph:
                     hit = self._resolve_function_variant(cand)
                     if hit:
                         return hit
+        return None
+
+    def _resolve_lexical_call(self, name: str,
+                              caller_id: Optional[str]) -> Optional[str]:
+        """按词法作用域解析局部箭头函数：从调用者所在作用域逐层向上找。
+
+        局部箭头名字带父作用域限定（`outer.inner` / `A.run.inner`），而调用点
+        写的是短名 `inner()`：先试 `outer.inner.<名>`（更内层），再逐层外扩到
+        `outer.<名>`，最后才落到模块级同名函数。闭包内引用因此能命中，不同函数
+        里的同名局部箭头也不会互相误连（`a.inner` 不会被 `b` 里的调用命中）。
+        """
+        if not name or not caller_id:
+            return None
+        if caller_id.startswith("func:"):
+            body = caller_id[len("func:"):]
+        elif caller_id.startswith("method:"):
+            body = caller_id[len("method:"):]
+        else:
+            return None
+        mod, sep, token = body.rpartition(":")
+        if not sep or not token:
+            return None
+        # 去歧义后缀（#@行号 / ~序号）不属于作用域名；只剥末尾后缀，别伤到
+        # `~validate` 这类合法方法名。
+        token = re.sub(r"#@\d+$", "", token)
+        token = re.sub(r"~\d+$", "", token)
+        segments = [seg for seg in token.split(".") if seg]
+        for i in range(len(segments), 0, -1):
+            cand = f"func:{mod}:{'.'.join(segments[:i] + [name])}"
+            hit = self._resolve_function_variant(cand)
+            if hit:
+                return hit
         return None
 
     def _resolve_function_variant(self, fid: str) -> Optional[str]:
@@ -1991,6 +2029,10 @@ class CodeKnowledgeGraph:
         classes = list(getattr(ar, "classes", None) or ())
         if class_ids is None:
             class_ids = _ast_class_ids(module_key, classes)
+        # JS/TS 的函数体内允许有局部命名箭头（outer.inner），其区间被外层函数完全
+        # 包含。调用应归属最内层的那个函数，否则局部箭头里的调用会全算到外层头上。
+        js_like = str(getattr(ar, "language", "")).lower() != "python"
+        candidates = []  # [(区间跨度, id)]，按跨度取最内层
         for cls in classes:
             cid = class_ids.get(id(cls))
             if not cid:
@@ -2000,10 +2042,24 @@ class CodeKnowledgeGraph:
             method_ids = _ast_method_ids(module_key, owner, methods)
             for m in methods:
                 if m.start_line <= line <= m.end_line:
-                    return method_ids.get(id(m)) or f"method:{module_key}:{owner}.{m.name}"
-        for f in getattr(ar, "functions", []):
+                    mid = method_ids.get(id(m)) or f"method:{module_key}:{owner}.{m.name}"
+                    if js_like:
+                        candidates.append((m.end_line - m.start_line, mid))
+                    else:
+                        return mid
+        functions = list(getattr(ar, "functions", []) or ())
+        function_ids = _ast_function_ids(
+            module_key, functions, dedupe=js_like)
+        for f in functions:
             if f.start_line <= line <= f.end_line:
-                return f"func:{module_key}:{f.name}"
+                fid = function_ids.get(id(f)) or f"func:{module_key}:{f.name}"
+                if js_like:
+                    candidates.append((f.end_line - f.start_line, fid))
+                else:
+                    return fid
+        if candidates:
+            candidates.sort(key=lambda item: item[0])
+            return candidates[0][1]
         return None
 
     def _module_key_for_import(self, mod: str, cls_name: str) -> Optional[str]:

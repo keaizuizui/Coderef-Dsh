@@ -131,6 +131,74 @@ def _inside_function(node) -> bool:
     return False
 
 
+def _function_scope_name(node) -> str:
+    """函数节点的声明名（局部箭头的作用域限定用）：声明/方法/命名箭头/函数表达式。
+
+    方法名带上所在类名（`A.run`），与图谱里 `method:<类>.<方法>` 的口径一致，
+    避免两个类里的同名方法下的局部箭头撞名。匿名函数返回空串。
+    """
+    kind = node.type
+    if kind in ("function_declaration", "generator_function_declaration"):
+        for child in node.children:
+            if child.type == "identifier":
+                return _text(child)
+        return ""
+    if kind == "method_definition":
+        name = ""
+        for child in node.children:
+            if child.type in ("property_identifier", "identifier", "string"):
+                name = _text(child).strip("'\"`")
+                break
+        if not name:
+            return ""
+        parent = node.parent
+        while parent is not None:
+            if parent.type in ("class_declaration", "class"):
+                cname = _decl_name(parent)
+                return f"{cname}.{name}" if cname else name
+            if parent.type in _FUNC_NODE_TYPES:
+                break
+            parent = parent.parent
+        return name
+    holder = node.parent
+    while holder is not None and holder.type in _VALUE_WRAPPERS:
+        holder = holder.parent
+    if holder is None:
+        return ""
+    if holder.type == "variable_declarator":
+        target = holder.child_by_field_name("name")
+        return _text(target) if target is not None and target.type == "identifier" else ""
+    if holder.type == "pair":
+        key = holder.child_by_field_name("key")
+        if key is not None and key.type in ("property_identifier", "string", "number"):
+            return _text(key).strip("'\"`")
+        return ""
+    if holder.type in ("assignment_expression", "augmented_assignment_expression"):
+        left = holder.child_by_field_name("left")
+        raw = _text(left).replace(" ", "") if left is not None else ""
+        if raw.startswith("exports.") or raw.startswith("module.exports."):
+            return _last_ident(raw)
+    return ""
+
+
+def _enclosing_scope_name(node) -> str:
+    """局部声明所在的词法作用域前缀：函数体内的箭头 → `outer` / `A.run`。
+
+    从内向外收集**有名**函数段拼成限定名；匿名函数（回调）不贡献名字，继续向
+    外层找。一层有名作用域都没有时返回空串，调用方据此放弃入图——避免把匿名
+    回调里的局部箭头记成裸名，和模块级同名函数撞 id。
+    """
+    parts: List[str] = []
+    parent = node.parent
+    while parent is not None:
+        if parent.type in _FUNC_NODE_TYPES:
+            segment = _function_scope_name(parent)
+            if segment:
+                parts.append(segment)
+        parent = parent.parent
+    return ".".join(reversed(parts))
+
+
 def _is_exported(node) -> bool:
     """声明是否被 export / module.exports 导出。"""
     parent = node.parent
@@ -209,12 +277,100 @@ _COMMAND_RECEIVER = re.compile(
     r"(program|cli|commander|yargs|oclif|argv|command)", re.IGNORECASE)
 _ROUTE_METHODS = {"get", "post", "put", "delete", "patch", "head",
                   "options", "all", "use", "route", "websocket"}
+# 路由/应用的构造函数名：express.Router() / new Router() / Fastify() / Hono()。
+_ROUTE_CTORS = {"router", "express", "fastify", "hono", "koa",
+                "application", "server", "app"}
+# require('express') 这类绑定：变量名可能不含 router/app（const svc = require('express')()）。
+_REQUIRE_ROUTE = re.compile(
+    r"require\(\s*['\"](?:express|koa|koa-router|fastify|hono|@hono/[^'\"]+)['\"]")
 
 
-def _registration_kind(callee: str) -> str:
+def _callee_ctor_name(node) -> str:
+    """调用/实例化节点的构造名：express.Router() → Router；new Router() → Router。"""
+    if node.type == "call_expression":
+        node = node.child_by_field_name("function")
+    elif node.type == "new_expression":
+        node = node.child_by_field_name("constructor")
+    if node is None:
+        return ""
+    return _last_ident(_text(node)).lower()
+
+
+def _chain_route(node, bindings) -> bool:
+    """调用链上的对象是否属于路由/应用类型（用于链式临时对象）。
+
+    `express.Router()`、`new Router()`、`app.route('/x')`、require 绑定的变量
+    都算路由类型；`Promise.all(...)` / `arr.filter(...)` 的对象不是路由，
+    必须判负，避免把集合/并发链式调用误登记成路由。
+    """
+    if node is None:
+        return False
+    kind = node.type
+    if kind in _VALUE_WRAPPERS:
+        # 包装节点里可能是表达式 + 类型/关键字（`x as Router`、`<T>x`），
+        # 只沿表达式那一支递归，别把类型名当接收者。
+        skip = {"(", ")", "as", "satisfies", "!", "type_identifier",
+                "generic_type", "predefined_type", "union_type",
+                "intersection_type", "type_arguments"}
+        for child in node.children:
+            if child.type in skip:
+                continue
+            return _chain_route(child, bindings)
+        return False
+    if kind == "identifier":
+        return _text(node) in bindings or bool(_ROUTE_RECEIVER.search(_text(node)))
+    if kind == "member_expression":
+        if _ROUTE_RECEIVER.search(_text(node).replace(" ", "")):
+            return True
+        return _chain_route(node.child_by_field_name("object"), bindings)
+    if kind == "call_expression":
+        callee = node.child_by_field_name("function")
+        if callee is None:
+            return False
+        if _REQUIRE_ROUTE.search(_text(callee)):
+            return True
+        if callee.type == "member_expression":
+            prop = _last_ident(_text(callee)).lower()
+            if prop in _ROUTE_CTORS:
+                return True
+            # `app.route('/x')` 这类注册调用的返回值仍是路由对象，供后续 `.get()`；
+            # 但对象本身必须先是路由类型，`Promise.all()` / `arr.filter()` 不满足。
+            if prop in _ROUTE_METHODS:
+                return _chain_route(callee.child_by_field_name("object"), bindings)
+            return False
+        if callee.type == "identifier":
+            return _last_ident(_text(callee)).lower() in _ROUTE_CTORS
+        return _chain_route(callee, bindings)
+    if kind == "new_expression":
+        return _callee_ctor_name(node) in _ROUTE_CTORS
+    return False
+
+
+def _route_bindings(root) -> set:
+    """本文件里绑定到路由框架的变量名（`require('express')` / `express()` 等）。
+
+    `const svc = require('express')()` 的变量名不在已知接收者名单里，靠声明值
+    里的 require 绑定或构造函数名补足，避免只认死名字漏掉别名。
+    """
+    names = set()
+    for node in _walk(root):
+        if node.type != "variable_declarator":
+            continue
+        value = node.child_by_field_name("value")
+        name = node.child_by_field_name("name")
+        if value is None or name is None or name.type != "identifier":
+            continue
+        if _REQUIRE_ROUTE.search(_text(value)) or _chain_route(value, set()):
+            names.add(_text(name))
+    return names
+
+
+def _registration_kind(callee: str, callee_node=None, bindings=frozenset()) -> str:
     """识别注册式调用：app.get(...) / router.post(...) / program.command(...)。
 
-    只认已知接收者，避免把普通集合的 `.get()` 当成路由注册。
+    接收者既按已知名字识别，也沿调用链推断类型：`express.Router().get(...)`、
+    `new Router().post(...)`、`app.route('/x').get(...)` 这类链式临时对象同样
+    登记为路由注册点。
     """
     raw = (callee or "").replace("?.", ".").strip()
     parts = [p for p in raw.split(".") if p]
@@ -222,8 +378,12 @@ def _registration_kind(callee: str) -> str:
         return ""
     method = parts[-1].lower()
     receiver = ".".join(parts[:-1])
-    if method in _ROUTE_METHODS and _ROUTE_RECEIVER.search(receiver):
-        return "route"
+    if method in _ROUTE_METHODS:
+        if _ROUTE_RECEIVER.search(receiver):
+            return "route"
+        if callee_node is not None and callee_node.type == "member_expression":
+            if _chain_route(callee_node.child_by_field_name("object"), bindings):
+                return "route"
     if method in ("command", "action") and _COMMAND_RECEIVER.search(receiver):
         return "command"
     return ""
@@ -254,12 +414,12 @@ def _handler_names(arg) -> List[str]:
     return []
 
 
-def _registrations_from_call(node) -> List[tuple]:
+def _registrations_from_call(node, bindings=frozenset()) -> List[tuple]:
     """注册式调用 → [(处理函数名, 注册类型)]；不是注册调用就返回空。"""
     callee = node.child_by_field_name("function")
     if callee is None:
         return []
-    kind = _registration_kind(_text(callee))
+    kind = _registration_kind(_text(callee), callee, bindings)
     if not kind:
         return []
     args = node.child_by_field_name("arguments")
@@ -296,6 +456,7 @@ def parse_content(content: str, file_path: str) -> Optional[AstFileResult]:
     )
 
     registrations: List[tuple] = []
+    route_bindings = _route_bindings(tree.root_node)
     for node in _walk(tree.root_node):
         kind = node.type
 
@@ -326,7 +487,7 @@ def parse_content(content: str, file_path: str) -> Optional[AstFileResult]:
             call = _call_from(node)
             if call is not None:
                 result.calls.append(call)
-            registrations.extend(_registrations_from_call(node))
+            registrations.extend(_registrations_from_call(node, route_bindings))
 
     # 注册式调用 → 处理函数标记（app.get('/x', handler) / program.command(...)）。
     # 只标记本文件里确实声明的函数/对象属性箭头，不按裸名跨模块猜。
@@ -445,7 +606,7 @@ def _function_from(node, name: Optional[str] = None,
 
 
 def _arrow_function_from(node) -> Optional[AstCodeFunction]:
-    """把有名字的**顶层**箭头函数转成函数实体；匿名/嵌套返回 None。
+    """把有名字的箭头函数转成函数实体；匿名回调返回 None。
 
     名字来源与优先级（越靠内越先命中）：
       1. `const/let/var foo = () => ...` → 声明名 foo；
@@ -454,11 +615,12 @@ def _arrow_function_from(node) -> Optional[AstCodeFunction]:
       3. `exports.foo = () => ...` / `module.exports.foo = ...` → 属性名 foo；
       4. `export default () => ...` → 兜底名 default。
 
-    `arr.map(x => x)` 这类没有名字的回调、以及任何函数体内的箭头都不进图，
-    也不伪造 `<anonymous>` 节点。
+    函数体内的局部命名箭头（`const inner = () => ...`）也进图，名字带父作用域
+    限定（`outer.inner` / `A.run.inner`），避免不同函数的同名 `inner` 互相覆盖；
+    同名仍由建图层按行号去歧义。`arr.map(x => x)` 这类纯匿名回调、以及函数体内
+    的对象属性箭头（没有稳定的宿主索引）仍不进图，也不伪造 `<anonymous>` 节点。
     """
-    if _inside_function(node):
-        return None
+    inside = _inside_function(node)
     name = ""
     host = ""
     cur = node
@@ -481,6 +643,10 @@ def _arrow_function_from(node) -> Optional[AstCodeFunction]:
                 break
             return None
         if parent.type == "pair":
+            # 局部对象属性箭头：函数体内没有模块级宿主变量，收进来会与
+            # `obj.foo()` 的宿主索引口径冲突，继续不入图。
+            if inside:
+                return None
             value = parent.child_by_field_name("value")
             if _contains(value, cur):
                 key = parent.child_by_field_name("key")
@@ -495,7 +661,8 @@ def _arrow_function_from(node) -> Optional[AstCodeFunction]:
                 left = parent.child_by_field_name("left")
                 raw = _text(left).replace(" ", "") if left is not None else ""
                 # 只认导出式属性赋值，避免把任意 obj.foo = () => {} 当函数实体。
-                if raw.startswith("exports.") or raw.startswith("module.exports."):
+                if not inside and (raw.startswith("exports.") or
+                                   raw.startswith("module.exports.")):
                     name = _last_ident(raw)
                 break
             return None
@@ -504,7 +671,7 @@ def _arrow_function_from(node) -> Optional[AstCodeFunction]:
             return None
         if parent.type == "export_statement":
             has_default = any(child.type == "default" for child in parent.children)
-            if has_default:
+            if has_default and not inside:
                 name = "default"
             break
         # 其余父节点（call_expression / array / binary_expression /
@@ -512,6 +679,12 @@ def _arrow_function_from(node) -> Optional[AstCodeFunction]:
         return None
     if not name:
         return None
+    if inside:
+        prefix = _enclosing_scope_name(node)
+        if not prefix:
+            # 只有匿名回调包裹时无法给出稳定限定名，宁可不入图，也不占裸名。
+            return None
+        name = f"{prefix}.{name}"
     return _function_from(node, name=name, object_host=host)
 
 
