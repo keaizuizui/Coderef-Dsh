@@ -88,6 +88,18 @@ await check('一直说话：静默永不满足，但连续上限到点强制醒�
   assert.equal(gate.shouldWake(), true, '超过连续上限必须醒')
 })
 
+await check('有对话后又持续写文件：静默从最后一次写算，不能中途醒', () => {
+  const c = clock()
+  const gate = createWakeGate({ now: c.now, quietMs: 60_000, maxActiveMs: 3_600_000 })
+  gate.markActivity()
+  c.advance(30_000)
+  gate.markExternal() // 说完话继续改代码
+  c.advance(31_000)   // 距对话 61s，但距最后一次写只有 31s
+  assert.equal(gate.shouldWake(), false, '按最后一句对话算会在这里打断人')
+  c.advance(30_000)   // 距最后一次写 61s
+  assert.equal(gate.shouldWake(), true, '写停手满静默期才该醒')
+})
+
 await check('只写不说：静默够了就醒；超上限也醒（这是梦修过的 bug）', () => {
   const c = clock()
   const gate = createWakeGate({ now: c.now, quietMs: 60_000, maxActiveMs: 300_000 })

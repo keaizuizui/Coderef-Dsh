@@ -165,6 +165,36 @@ export function createRuleLedger({ dir, log, readDenials, now = () => Date.now()
         byRule.set(ruleId, entry)
         return entry
       }
+
+      /**
+       * 两份账本（dsh-guard.jsonl 的 block、rule-events.jsonl 的 warn/skip）
+       * 必须**先按时间合并再数**。旧实现先数完全部 block、再数 warn，于是：
+       * 一条 10:00 的 warn 排在一条 10:10 的 block 之后被处理时，
+       * `ts - previous` 是负数，落在 120 秒窗口内被当成重复丢掉——
+       * 两次真实触发只记一次，观察期永远攒不满 10 次，转正被无限推迟。
+       * 这不是精度问题，是「漏触发」。
+       *
+       * @type {Array<{ ruleId: string, at: number, kind: 'block'|'warn'|'skip' }>}
+       */
+      const merged = []
+      for (const record of typeof readDenials === 'function' ? readDenials() : []) {
+        if (record?.kind !== 'guard_denial') continue
+        const ruleId = String(record.rule_id ?? record.ruleId ?? '')
+        if (ruleId.length === 0) continue
+        const ts = Date.parse(String(record.ts ?? ''))
+        merged.push({ ruleId, kind: 'block', at: Number.isFinite(ts) ? ts : now() })
+      }
+      for (const event of readLines(eventsFile)) {
+        const ruleId = String(event?.ruleId ?? '')
+        if (ruleId.length === 0) continue
+        const ts = Date.parse(String(event?.ts ?? ''))
+        const kind = event.action === 'warn' ? 'warn' : event.action === 'skip' ? 'skip' : ''
+        if (kind === '') continue
+        merged.push({ ruleId, kind, at: Number.isFinite(ts) ? ts : now() })
+      }
+      // 稳定排序：同一毫秒的事件保持来源顺序，不影响「窗口内只算一次」。
+      merged.sort((a, b) => a.at - b.at)
+
       /** 真实触发去重：同一条规则 120 秒内反复触发只算一次（滑动窗口）。 */
       const lastCounted = new Map()
       const countHit = (ruleId, ts) => {
@@ -175,28 +205,17 @@ export function createRuleLedger({ dir, log, readDenials, now = () => Date.now()
         entry.ts.push(ts)
       }
 
-      for (const record of typeof readDenials === 'function' ? readDenials() : []) {
-        if (record?.kind !== 'guard_denial') continue
-        const ruleId = String(record.rule_id ?? record.ruleId ?? '')
-        if (ruleId.length === 0) continue
-        const ts = Date.parse(String(record.ts ?? ''))
-        const at = Number.isFinite(ts) ? ts : now()
-        const entry = bucketOf(ruleId)
-        entry.blocks += 1
-        entry.all.push(at)
-        countHit(ruleId, at)
-      }
-      for (const event of readLines(eventsFile)) {
-        const ruleId = String(event?.ruleId ?? '')
-        if (ruleId.length === 0) continue
-        const ts = Date.parse(String(event?.ts ?? ''))
-        const at = Number.isFinite(ts) ? ts : now()
-        bucketOf(ruleId).all.push(at)
-        if (event.action === 'warn') {
-          bucketOf(ruleId).warns += 1
-          countHit(ruleId, at)
-        } else if (event.action === 'skip') {
-          bucketOf(ruleId).skips += 1
+      for (const event of merged) {
+        const entry = bucketOf(event.ruleId)
+        entry.all.push(event.at)
+        if (event.kind === 'block') {
+          entry.blocks += 1
+          countHit(event.ruleId, event.at)
+        } else if (event.kind === 'warn') {
+          entry.warns += 1
+          countHit(event.ruleId, event.at)
+        } else {
+          entry.skips += 1
         }
       }
 

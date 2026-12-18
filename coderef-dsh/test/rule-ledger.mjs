@@ -137,6 +137,38 @@ check('报告只出结论：写明该降/该留，并声明不改判据', () => 
   assert.match(report, /引擎只出结论，不改判据/)
 })
 
+console.log('\n# 跨来源合并：block 与 warn 必须按时间统一去重')
+
+check('后发生的 block 不能吞掉先发生的 warn（相隔 10 分钟是两次触发）', () => {
+  const mixedDir = join(root, 'mixed-order')
+  const denials = []
+  let at = now - 3_600_000
+  const mixed = createRuleLedger({ dir: mixedDir, now: () => at, readDenials: () => denials })
+  // 先 warn，10 分钟后再 block。旧实现先数 block，再看 warn 时时间差为负，
+  // 落进 120 秒窗口被当成重复丢弃 → 两次真实触发只记一次，转正被推迟。
+  mixed.record({ ruleId: 'MIXED-01', action: 'warn', tool: 'bash' })
+  at += 600_000
+  denials.push({ ts: new Date(at).toISOString(), kind: 'guard_denial', rule_id: 'MIXED-01', tool: 'bash' })
+  const row = mixed.snapshot().find(item => item.ruleId === 'MIXED-01')
+  assert.equal(row.hits, 2, `两类命中相隔 10 分钟，应计 2 次，实际 ${row.hits}`)
+  assert.equal(row.warns, 1)
+  assert.equal(row.blocks, 1)
+})
+
+check('跨来源落在同一 120 秒窗口内仍只算一次', () => {
+  const mixedDir = join(root, 'mixed-window')
+  const denials = []
+  let at = now - 7_200_000
+  const mixed = createRuleLedger({ dir: mixedDir, now: () => at, readDenials: () => denials })
+  mixed.record({ ruleId: 'MIXED-02', action: 'warn', tool: 'bash' })
+  at += 30_000
+  denials.push({ ts: new Date(at).toISOString(), kind: 'guard_denial', rule_id: 'MIXED-02', tool: 'bash' })
+  const row = mixed.snapshot().find(item => item.ruleId === 'MIXED-02')
+  assert.equal(row.hits, 1, '同一窗口内的两类命中只算一次')
+  assert.equal(row.blocks, 1)
+  assert.equal(row.warns, 1)
+})
+
 console.log('\n# 写入纪律：误报只能由人登记')
 
 check('非法 verdict 被拒', () => {

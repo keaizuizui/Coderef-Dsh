@@ -151,9 +151,15 @@ export function createWakeGate({ quietMs = 30 * 60_000, maxActiveMs = 4 * 3600_0
      */
     shouldWake() {
       const at = now()
-      const idle = at - lastActivityAt >= quietMs
       const overrun = activeSince > 0 && at - activeSince >= maxActiveMs
-      if (dirty) return idle || overrun
+      if (dirty) {
+        // 对话之后又动了文件：静默必须从**最后一次活动**算起。
+        // 只看 lastActivityAt 会在「说一句、然后埋头改两小时代码」的中间醒来，
+        // 整理的还是半成品——这正是 maxActiveMs 兜底要防、却被对话标记
+        // 提前满足的那条路。
+        const lastTouched = Math.max(lastActivityAt, lastExternalAt)
+        return at - lastTouched >= quietMs || overrun
+      }
       if (externalMaterial) {
         const sinceWrite = at - lastExternalAt
         if (sinceWrite >= quietMs) return true
