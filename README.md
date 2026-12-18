@@ -710,7 +710,7 @@ fs.watch 监听文件变化
 
 **全量基线**：`node test/run-all.mjs` → **158 个测试文件、2677 项断言**（末行给出实时统计，以当次输出为准）。
 装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）、未设 `DSH_ROOT` 时，正常应为 **PASS 157 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`：缺真实 harness checkout）。本仓未内置 dsh 宿主，`DSH_ROOT` 指向普通仓库目录仍会如实 SKIP，不会伪装 PASS。
-6.4.4 发版实测（`coderef-ui` 依赖已装）：PASS 157 / FAIL 0 / SKIP 1，`audit-real.mjs` 的内核 `initialize` 本轮 14s 完成、PASS 5 项（内核 6.4.4），`ui-suite.mjs` PASS 139 项。
+6.4.4 发版实测（`coderef-ui` 依赖已装）：PASS 157 / FAIL 0 / SKIP 1，`audit-real.mjs` 的真内核段本轮完成、PASS 5 项（内核 6.4.4），`ui-suite.mjs` PASS 139 项。
 判定层同轮实测 `pytest`：**850 passed / 21 skipped / 0 failed**（另有 75 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。
 超时不伪装 PASS：慢机上 `audit-real.mjs` 若超过 60s 仍记 FAIL，单次失败也不扩写成稳定结论。
 两个此前靠 SKIP 略过的文件现在都有明确归属：`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言；
