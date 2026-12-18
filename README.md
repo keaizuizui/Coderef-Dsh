@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.4.4** ｜ 判定层 CodeRef 6.4.4 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.5.0** ｜ 判定层 CodeRef 6.5.0 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.4.4。**
+> **当前版本 6.5.0。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -115,7 +115,7 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 | 主张 | 实测 | 怎么自己验 |
 |---|---|---|
 | **工具面已收敛** | **58 条内核声明 + 默认注册的 5 条宿主侧 = 模型可见 63 条**（5.X 的 59 − 仍移出 8 + 新增 4 + 回补只读入口 3；治理阶段门开启时 64 条） | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
-| **测试不是摆设** | **158 个测试文件**、**2677 项断言**（6.4.4 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
+| **测试不是摆设** | **160 个测试文件**、**2721 项断言**（6.5.0 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
@@ -306,7 +306,7 @@ export CODEREF_PYTHON=/你的路径/python.exe        # 装了内核依赖的解
 
 ```bash
 # 想单独验证插件（不需要宿主）
-cd coderef-dsh && node test/run-all.mjs        # 158 个文件，输出 文件|结果|耗时|通过数
+cd coderef-dsh && node test/run-all.mjs        # 160 个文件，输出 文件|结果|耗时|通过数
 cd coderef-ui  && for f in test/*.mjs; do node "$f"; done   # 含 bundle-fresh：提交的产物不能漂移
 cd coderef-ai  && python -m pytest -q          # 判定层（LLM 打桩）
 
@@ -681,7 +681,7 @@ fs.watch 监听文件变化
 │   │   ├── skill/       阶段 / 资产 / 梦协议 / 任务队列（10 个文件）
 │   │   └── tools/       58 条内核声明 + registry（declarations/ 共 62 个文件）
 │   ├── intent/          意图规则 JSON（L0/L1/L2 分层，人写的）
-│   └── test/            158 个测试文件（含诚实门）
+│   └── test/            160 个测试文件（含诚实门）
 ├── coderef-ui/          Client 侧插件（侧栏）
 ├── patches/             内核补丁
 ├── route/               测试环境分层路由（开发空间 / 测试空间分流）
@@ -708,10 +708,10 @@ fs.watch 监听文件变化
 | **运行时行为层** | 真内核 stdio 实调：合法/非法参数、降级路径、落盘契约 | `test/kernel-bridge.mjs`、`*-real.mjs` |
 | **端到端闭环层** | 真实项目上跑审计 + 图谱 + 报告，断言产物形状 | `test/resident.mjs`、`graph-keeper.mjs` |
 
-**全量基线**：`node test/run-all.mjs` → **158 个测试文件、2677 项断言**（末行给出实时统计，以当次输出为准）。
-装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）、未设 `DSH_ROOT` 时，正常应为 **PASS 157 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`：缺真实 harness checkout）。本仓未内置 dsh 宿主，`DSH_ROOT` 指向普通仓库目录仍会如实 SKIP，不会伪装 PASS。
-6.4.4 发版实测（`coderef-ui` 依赖已装）：PASS 157 / FAIL 0 / SKIP 1，`audit-real.mjs` 的真内核段本轮完成、PASS 5 项（内核 6.4.4），`ui-suite.mjs` PASS 139 项。
-判定层同轮实测 `pytest`：**850 passed / 21 skipped / 0 failed**（另有 75 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。
+**全量基线**：`node test/run-all.mjs` → **160 个测试文件、2721 项断言**（末行给出实时统计，以当次输出为准）。
+装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）、未设 `DSH_ROOT` 时，正常应为 **PASS 159 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`：缺真实 harness checkout）。本仓未内置 dsh 宿主，`DSH_ROOT` 指向普通仓库目录仍会如实 SKIP，不会伪装 PASS。
+6.5.0 发版实测（`coderef-ui` 依赖已装）：PASS 159 / FAIL 0 / SKIP 1，`audit-real.mjs` 的真内核段本轮完成、PASS 5 项（内核 6.5.0），`ui-suite.mjs` PASS 148 项。
+判定层同轮实测 `pytest`：**898 passed / 21 skipped / 0 failed**（另有 84 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。
 超时不伪装 PASS：慢机上 `audit-real.mjs` 若超过 60s 仍记 FAIL，单次失败也不扩写成稳定结论。
 两个此前靠 SKIP 略过的文件现在都有明确归属：`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言；
 `pipeline.mjs` 需要宿主管线，只缺 `DSH_ROOT` 时该文件 SKIP，不算失败。
@@ -753,6 +753,30 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.5.0 更新（相对 6.4.4）
+
+- **TS 箭头函数进图，调用边按词法作用域归属**：`export const foo = () => …`、对象属性箭头 `const api = { ping: () => … }`、`export default () => …` 都建独立函数节点；`useFoo()` 连到 `foo`，`api.ping()` 按宿主对象连到属性箭头；同名声明用起始行后缀区分，局部命名箭头带父作用域限定（`outer.inner`），闭包内引用可解析；跨模块 import 的导出箭头也能连边。匿名回调（`[1].map(x => x)`）不进图。
+- **链式临时对象算路由注册点**：`express.Router().get(...)`、`new Router().post(...)`、`app.route('/x').get(...)`、`const svc = require('express')()` 都登记为路由注册；`Promise.all(...).get(...)` / `arr.filter(...).get(...)` 这类集合链明确判负。注册事实（`registrations`）与 `exported` 落到节点 props，供候选入口读取。
+- **业务动作候选的入口面扩宽**：入口不只看 `main/run/start` 名称，还认路由、命令、装饰器、导出 API 等注册信号；测试/示例路径的入口先剔除并报数；每模块先限名额、不够再放宽，避免一个脚本占满画布；没有入口或图谱时 notes 写明原因。候选仍全部「待确认」。
+- **爆发合并标题按实体归因**：`_burst_merge` 不再沿用组内第一条标题。同一实体折叠写「同类 N 条（代表：…；同一实体）」，不同实体写「代表：A、B 等，共 K 个不同实体」；分组键与条目总数/严重度分布不变。`count` 记真实数量，`locations` 只留代表项，其余以 detail 的「其余 N 处未逐条列出」呈现。
+- **路径穿越补齐跨模块污点与净化点**：沿 import 图做 1–2 跳有界摘要（形参直达汇、返回值带污点、形参原样返回、返回值已归一化），跨模块 1 跳直达汇为 high、2 跳为 medium，未证仍 low 并注「跨模块未证」；同文件净化点识别 `basename` / `secure_filename` / `safe_join` / `sanitize_filename` / `Path(...).name` 等。`vendor/` 与依赖、构建、测试目录不进索引，与扫描口径一致。
+- **口径修正：`os.fsdecode` 不再算净化点**：它只做字节→str，不剥离 `..`；单用 `fsdecode` 后接 `open` 仍按未净化保持 high（`coderef-ai/tests/test_path_taint.py` 有对应用例）。
+- **target_arch 闭环与 `ask`**：`coderef_canvas_annotate` 把「出草案 → 问人 → 写回」串成 propose / ask / apply 三动作；ask 是确认 id 的唯一来源，apply 只收 `confirmation_id`，确认人与批准状态从确认门记录读，且 stage 绑定草案内容指纹，草案一变旧确认失效。
+- **画布清单多工作区 + 文件监听**：Host 新增 `GET /plugin/coderef/canvases` 与 SSE `…/canvases/events`；按会话解析工作区，解析不到退回配置根并在响应里说明来源；监听器按项目根复用（第一个订阅者创建、最后一个退订关闭），切换工作区不泄漏 `fs.watch` 句柄；SSE 断线或宿主无 webServer 时退回 30 秒轮询。
+- **回合头「画布」徽标**：有画布结果的回合头多一个「画布」徽标，点击直接打开右栏画布；失败时标红并把原因写进 title，不再只能从折叠的工具组里找。
+- **常驻与梦境 7 天长跑**：新增 `longrun-7d.mjs`，用可注入时钟在秒级跑完 7×1440 分钟：工作时段反复写文件、午休/夜间静默、outbox 5 轮内同结论只投一次、规则生命周期与梦境「夜间生产 → 草稿落盘 → 次日消费」链路；只有梦境段串真内核 + 本地 OpenAI 兼容 stub，不联网。
+- **CI 固定 Node 24**：Linux CI 用 `24.22.3` 单 job，并按 `engines` 的 `^24.22.3 || >=26.13.1` 复核实际运行时；Node 22 不在支持区间，不再跑「碰巧通过」的矩阵。
+- **README 基线更新**：测试文件数、断言数、PASS/SKIP 与 pytest 数字按 6.5.0 实测刷新；`version-consistency` 仍守住内核真源、两个 package.json、CLIENT_INFO、README 五处一致。
+
+**已知边界**：
+- TS 路由注册只认已知路由构造/绑定；自定义工厂返回的注册器可能漏登。
+- 只有匿名回调包裹的局部箭头不入图（如 `arr.map(x => …)`）。
+- 跨模块污点只覆盖模块级函数，方法调用点不建摘要。
+- JS/TS 路径污点是行级轻量分析，不做跨文件解析。
+- 爆发合并后的 `locations` 只留代表项，完整数量看 `count` 与 detail。
+
+---
 
 ## 6.4.4 更新（相对 6.4.3）
 
@@ -870,6 +894,7 @@ CodeRef 从「一份看得懂的项目简报」出发，一步步长出静态审
 | **6.4.2** | 判定事实收口：TS 方法重载按声明行独立成节点、审计摘要的已知误报单列并从高危汇总剔除、`missing_module` 的 typeshed / docs / 测试现场生成三类降级为 low |
 | **6.4.3** | 画布 UI 收口：缺 COPY key 不再显示 key 原文、恢复「打开画布」入口、切 tab 回来工具组重新展开、画布结果落地后侧栏列表即时刷新、右栏文件名不再被截断 |
 | **6.4.4** | dsh 0.3 真机收口：画布卡从卡片向上逐层展开（beforematch + 完整指针序列）、「内容未变化」也保留「打开画布」、openai 依赖加上限 `<2` 并加声明断言 |
+| **6.5.0** | TS 箭头函数/链式注册点进图、候选入口扩宽、burst 标题按实体归因、跨模块路径污点与 `vendor` 排除（`os.fsdecode` 不再算净化点）、target_arch propose/ask/apply 闭环、画布清单多工作区 + watcher、回合头「画布」徽标、7 天长跑与 CI Node 24 |
 
 > **名字**：本项目现名 **CodeRef**。仓库初版曾以 **PersuadeAI** 名义开发；
 > 代码与历史提交中若出现 `PersuadeAI Team`，指本项目早期署名，不是另一个产品。

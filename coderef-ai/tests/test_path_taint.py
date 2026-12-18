@@ -291,7 +291,10 @@ class TestCrossModuleTaint(unittest.TestCase):
 
 
 class TestSanitizerRecognition(unittest.TestCase):
-    """净化点识别：basename / realpath+前缀 / resolve+relative_to / 枚举 / fsdecode。"""
+    """净化点识别：basename / realpath+前缀 / resolve+relative_to / 枚举。
+
+    os.fsdecode 只做字节→str，不剥离 `..`，不属于净化点。
+    """
 
     def _severity(self, code):
         return [f.severity for f in analyze_python(code).findings]
@@ -331,14 +334,15 @@ class TestSanitizerRecognition(unittest.TestCase):
         )
         self.assertEqual(self._severity(code), ["low"])
 
-    def test_fsdecode_normalization(self):
+    def test_fsdecode_alone_not_sanitized(self):
+        """单用 fsdecode 后接 open：只换编码不剥离 `..`，按未净化保持 high。"""
         code = (
             "import os\n"
             "from flask import request\n"
             "def f(root):\n"
             "    return open(os.path.join(root, os.fsdecode(request.args['f'])))\n"
         )
-        self.assertEqual(self._severity(code), ["low"])
+        self.assertEqual(self._severity(code), ["high"])
 
     def test_no_check_keeps_high(self):
         code = (

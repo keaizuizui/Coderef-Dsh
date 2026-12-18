@@ -64,12 +64,11 @@ _READ_CONTENT_RE = re.compile(
     r"\b(?:readFileSync|readFile)\s*\(")
 
 # 归一化/白名单校验：出现在路径表达式内即视为已剥离穿越段。
-# basename / secure_filename 剥离目录段；os.fsdecode 属字节→路径解码归一化，
-# 单用不足以剥离穿越段，但按团队口径计入「已归一化」提示级别。
+# basename / secure_filename 剥离目录段；os.fsdecode 只做字节→str，不剥离 `..`，
+# 因此**不算**净化点——单用 fsdecode 后接 open 仍按未净化处理。
 _EXPR_SANITIZER_RE = re.compile(
     r"(?:\b(?:os\.path|posixpath|ntpath)\.basename|(?<![\w.])basename|"
-    r"\bsecure_filename|\bsafe_join|\bsanitize_filename|\bsanitizeFilename|"
-    r"\bos\.fsdecode|\bfsdecode)\s*\("
+    r"\bsecure_filename|\bsafe_join|\bsanitize_filename|\bsanitizeFilename)\s*\("
     r"|\bPath\s*\([^)]*\)\s*\.\s*name\b"
     r"|\b[A-Za-z_$][\w$]*\.basename\s*\(",
     re.IGNORECASE,
