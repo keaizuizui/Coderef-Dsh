@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """路径穿越污点判定（PATH-TAINT）回归：正例、反例与正则精炼入口。"""
 
+import os
 import re
+import tempfile
 import unittest
 
 from core.asa_scan import _refine_secpt, _scan_file, _scan_path_traversal_ast
@@ -186,6 +188,188 @@ class TestJavaScriptTaint(unittest.TestCase):
         code = "function load(root, name) { return fs.readFileSync(path.join(root, name)) }\n"
         findings = analyze_javascript(code, "a.js").findings
         self.assertEqual([f.severity for f in findings], ["low"])
+
+
+class TestCrossModuleTaint(unittest.TestCase):
+    """跨模块 1–2 跳：源在调用方，汇在被引模块；净化后不升级。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        os.makedirs(os.path.join(self.root, "pkg"), exist_ok=True)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _write(self, rel, code):
+        path = os.path.join(self.root, rel)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(code)
+        return path
+
+    def _analyze(self, rel):
+        from core.path_taint_cross import PathTaintProject
+        project = PathTaintProject(self.root)
+        path = os.path.join(self.root, rel)
+        with open(path, encoding="utf-8") as fh:
+            content = fh.read()
+        return project.result_for(content, path)
+
+    def test_one_hop_param_high(self):
+        self._write("pkg/io.py",
+                    "import os\n"
+                    "def load(root, name):\n"
+                    "    return open(os.path.join(root, name)).read()\n")
+        self._write("pkg/app.py",
+                    "from flask import request\n"
+                    "from .io import load\n"
+                    "def handler(root):\n"
+                    "    return load(root, request.args['f'])\n")
+        findings = self._analyze("pkg/app.py").findings
+        self.assertEqual([f.severity for f in findings], ["high"])
+        self.assertIn("跨模块", findings[0].detail)
+
+    def test_two_hop_param_medium(self):
+        self._write("pkg/deep.py",
+                    "import os\n"
+                    "def write_out(root, name):\n"
+                    "    return open(os.path.join(root, name), 'w')\n")
+        self._write("pkg/mid.py",
+                    "from .deep import write_out\n"
+                    "def forward(root, leaf):\n"
+                    "    return write_out(root, leaf)\n")
+        self._write("pkg/app.py",
+                    "from flask import request\n"
+                    "from .mid import forward\n"
+                    "def handler(root):\n"
+                    "    return forward(root, request.args['f'])\n")
+        findings = self._analyze("pkg/app.py").findings
+        self.assertEqual([f.severity for f in findings], ["medium"])
+        self.assertIn("2 跳", findings[0].detail)
+
+    def test_returned_source_high(self):
+        self._write("pkg/src.py",
+                    "from flask import request\n"
+                    "def get_name():\n"
+                    "    return request.args['f']\n")
+        self._write("pkg/app.py",
+                    "import os\n"
+                    "from .src import get_name\n"
+                    "def handler(root):\n"
+                    "    name = get_name()\n"
+                    "    return open(os.path.join(root, name))\n")
+        findings = self._analyze("pkg/app.py").findings
+        self.assertEqual([f.severity for f in findings], ["high"])
+
+    def test_sanitized_callee_not_upgraded(self):
+        self._write("pkg/io.py",
+                    "import os\n"
+                    "def load(root, name):\n"
+                    "    return open(os.path.join(root, os.path.basename(name)))\n")
+        self._write("pkg/app.py",
+                    "from flask import request\n"
+                    "from .io import load\n"
+                    "def handler(root):\n"
+                    "    return load(root, request.args['f'])\n")
+        self.assertEqual(self._analyze("pkg/app.py").findings, [])
+
+    def test_unresolved_stays_low_with_cross_module_note(self):
+        self._write("pkg/io.py",
+                    "import os\n"
+                    "def load(root, name):\n"
+                    "    return open(os.path.join(root, name))\n")
+        self._write("pkg/app.py",
+                    "import os\n"
+                    "from .io import load\n"
+                    "def handler(root, name):\n"
+                    "    load(root, name)\n"
+                    "    return open(os.path.join(root, name))\n")
+        findings = self._analyze("pkg/app.py").findings
+        self.assertTrue(findings)
+        self.assertTrue(all(f.severity == "low" for f in findings), findings)
+        self.assertIn("跨模块未证", findings[0].detail)
+
+
+class TestSanitizerRecognition(unittest.TestCase):
+    """净化点识别：basename / realpath+前缀 / resolve+relative_to / 枚举 / fsdecode。"""
+
+    def _severity(self, code):
+        return [f.severity for f in analyze_python(code).findings]
+
+    def test_realpath_prefix_check_on_call_receiver(self):
+        code = (
+            "import os\n"
+            "from flask import request\n"
+            "def f(root):\n"
+            "    p = os.path.join(root, request.args['f'])\n"
+            "    if not os.path.realpath(p).startswith(os.path.realpath(root)):\n"
+            "        raise ValueError('out of root')\n"
+            "    return open(p)\n"
+        )
+        self.assertEqual(self._severity(code), ["low"])
+
+    def test_resolve_then_relative_to(self):
+        code = (
+            "from pathlib import Path\n"
+            "from flask import request\n"
+            "def f(root):\n"
+            "    p = (Path(root) / request.args['f']).resolve()\n"
+            "    p.relative_to(Path(root).resolve())\n"
+            "    return open(p)\n"
+        )
+        self.assertEqual(self._severity(code), ["low"])
+
+    def test_is_relative_to_condition(self):
+        code = (
+            "from pathlib import Path\n"
+            "from flask import request\n"
+            "def f(root):\n"
+            "    p = (Path(root) / request.args['f']).resolve()\n"
+            "    if not p.is_relative_to(Path(root).resolve()):\n"
+            "        raise ValueError('bad')\n"
+            "    return open(p)\n"
+        )
+        self.assertEqual(self._severity(code), ["low"])
+
+    def test_fsdecode_normalization(self):
+        code = (
+            "import os\n"
+            "from flask import request\n"
+            "def f(root):\n"
+            "    return open(os.path.join(root, os.fsdecode(request.args['f'])))\n"
+        )
+        self.assertEqual(self._severity(code), ["low"])
+
+    def test_no_check_keeps_high(self):
+        code = (
+            "from pathlib import Path\n"
+            "from flask import request\n"
+            "def f(root):\n"
+            "    p = (Path(root) / request.args['f']).resolve()\n"
+            "    return open(p)\n"
+        )
+        self.assertEqual(self._severity(code), ["high"])
+
+
+class TestArithmeticDivisionNotPath(unittest.TestCase):
+    """`a / b` 是算术除法，不是路径拼接；此前把自审 low 从个位推到数百条。"""
+
+    def test_numeric_division_not_reported(self):
+        for code in (
+            "def f(a, b):\n    return a / b\n",
+            "def f(total, count):\n    ratio = len(total) / count\n    return ratio\n",
+            "def f(a, b):\n    return round(a / b, 2)\n",
+        ):
+            with self.subTest(code=code):
+                self.assertEqual(analyze_python(code).findings, [])
+
+    def test_pathlib_div_still_reported(self):
+        code = (
+            "from pathlib import Path\n"
+            "def f(root, name):\n"
+            "    return open(Path(root) / name)\n"
+        )
+        self.assertEqual([f.severity for f in analyze_python(code).findings], ["low"])
 
 
 class TestScannerIntegration(unittest.TestCase):

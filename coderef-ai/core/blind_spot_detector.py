@@ -60,6 +60,10 @@ class BlindSpot:
 
 RISK_ORDER = {"high": 0, "medium": 1, "low": 2}
 
+# 发行副本目录：`npm pack` 会把 coderef-ai 内核快照复制到 vendor/，它不是
+# 被审计项目的代码，遍历时必须跳过（与 asa_patterns.EXCLUDE_DIRS 同口径）。
+_VENDOR_DIRS = {"vendor"}
+
 CATEGORY_LABELS = {
     "doc_blindspot": "文档盲区",
     "missing_dependency": "缺失依赖",
@@ -145,8 +149,12 @@ class BlindSpotDetector:
         excl_dirs = whitelist_exclude_dirs(project_path)
 
         for root, dirs, files in os.walk(project_path):
-            # 使用 ProjectScope 过滤目录
-            dirs[:] = [d for d in dirs if scope.should_scan(os.path.join(root, d))]
+            # 使用 ProjectScope 过滤目录；`vendor/` 是 npm pack 复制进来的内核
+            # 快照（scripts/vendor-kernel.mjs），与 ASA 的 EXCLUDE_DIRS 同口径排除，
+            # 否则同一份内核会被重复计入 import/文档盲区。
+            dirs[:] = [d for d in dirs
+                       if scope.should_scan(os.path.join(root, d))
+                       and d not in _VENDOR_DIRS]
             for f in files:
                 if not f.endswith(".py"):
                     continue

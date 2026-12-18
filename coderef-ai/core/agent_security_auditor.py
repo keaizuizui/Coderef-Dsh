@@ -275,6 +275,11 @@ class AgentSecurityAuditor:
 
         scan_files = self._collect_target_files(project_path)
 
+        # 跨模块污点摘要：按 import 图有界建立（1–2 跳），一次性建好供逐文件复用。
+        # 只统计被扫描文件真正 import 到的项目内模块，不做全仓两两比对。
+        from core.path_taint_cross import PathTaintProject
+        pt_project = PathTaintProject(project_path)
+
         for fpath in scan_files:
             ext = os.path.splitext(fpath)[1].lower()
             try:
@@ -282,12 +287,12 @@ class AgentSecurityAuditor:
                     content = f.read()
             except (OSError, IOError):
                 continue
-            risks.extend(self._scan_file(fpath, content, ext))
+            risks.extend(self._scan_file(fpath, content, ext, pt_project))
             # AST 级参数透传失效检测（AGENT-SEC-27）：仅 Python（AST 解析器为 Python 专用）
             if ext == ".py":
                 risks.extend(self._scan_param_shadow(fpath, content))
                 # AST 级路径穿越动态拼接检测（AGENT-SEC-PT 正则盲区补充）
-                risks.extend(self._scan_path_traversal_ast(fpath, content))
+                risks.extend(self._scan_path_traversal_ast(fpath, content, pt_project))
 
         # 项目级防御层级韧性缺口检测（检查缺失的防御模式）
         resilience_gaps = self._check_resilience_gaps(project_path)
@@ -334,9 +339,9 @@ class AgentSecurityAuditor:
         """拆分说明：实现已移至模块级 _collect_noise_lines，此处保留方法签名做委托"""
         return _collect_noise_lines(content)
 
-    def _scan_file(self, filepath: str, content: str, ext: str='.py'):
+    def _scan_file(self, filepath: str, content: str, ext: str='.py', project=None):
         """拆分说明：实现已移至模块级 _scan_file，此处保留方法签名做委托"""
-        return _scan_file(filepath, content, ext)
+        return _scan_file(filepath, content, ext, project)
 
     def _lookup_var_rhs(self, lines: List[str], cur_idx: int, var: str, max_up: int=60):
         """拆分说明：实现已移至模块级 _lookup_var_rhs，此处保留方法签名做委托"""
@@ -416,9 +421,9 @@ class AgentSecurityAuditor:
         """拆分说明：实现已移至模块级 _scan_param_shadow，此处保留方法签名做委托"""
         return _scan_param_shadow(filepath, content)
 
-    def _scan_path_traversal_ast(self, filepath: str, content: str):
+    def _scan_path_traversal_ast(self, filepath: str, content: str, project=None):
         """拆分说明：实现已移至模块级 _scan_path_traversal_ast，此处保留方法签名做委托"""
-        return _scan_path_traversal_ast(filepath, content)
+        return _scan_path_traversal_ast(filepath, content, project)
 
     def _scan_function_param_shadow(self, node, filepath: str, content: str):
         """拆分说明：实现已移至模块级 _scan_function_param_shadow，此处保留方法签名做委托"""

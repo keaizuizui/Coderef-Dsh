@@ -174,11 +174,14 @@ def _collect_noise_lines(content: str) -> Set[int]:
     return noise
 
 
-def _scan_file(filepath: str, content: str, ext: str = ".py") -> List[AgentSecurityRisk]:
+def _scan_file(filepath: str, content: str, ext: str = ".py",
+               project: "object | None" = None) -> List[AgentSecurityRisk]:
     """扫描单个文件（content 由调用方统一读取，避免二次 I/O）。
 
     ext 决定路由：`.py` 走完整 8 维（含 docstring 跟踪 / logger 判断等 Python 语义）；
     Go/Node/PHP 走各自跨语言安全模式组（逐行正则，无 Python 语义）。
+    project 为 `path_taint_cross.PathTaintProject`，用于跨模块 1–2 跳传播；
+    缺省时退化为同文件分析（既有调用方与用例不受影响）。
     """
     if ext != ".py":
         return _scan_crosslang_file(filepath, content, ext)
@@ -196,7 +199,8 @@ def _scan_file(filepath: str, content: str, ext: str = ".py") -> List[AgentSecur
     pattern_table_lines = SharedFilter.pattern_table_lines(content)
     # 路径穿越污点结论（单文件只分析一次，逐行命中时复用）：
     # 正则层据此决定维持 high / 降 low / 丢弃静态命中。
-    pt_taint = analyze_python(content, filepath)
+    pt_cross = project.facts_for(filepath, content) if project is not None else None
+    pt_taint = analyze_python(content, filepath, pt_cross)
     # RAG 数据投毒整文件级信号（AGENT-SEC-58/59）：加载面需文件内存在图谱/检索
     # 消费信号，消费面需文件内同时存在数据加载/序列化信号与图谱专用消费信号，
     # 避免把任意 json.load 或 Pydantic 通用 from_dict（如 platform_tools/schema.py）
@@ -1215,7 +1219,8 @@ def _crosslang_ssrf_signal_lines(content: str, hit_re: re.Pattern) -> set:
     return result
 
 
-def _scan_path_traversal_ast(filepath: str, content: str) -> List[AgentSecurityRisk]:
+def _scan_path_traversal_ast(filepath: str, content: str,
+                             project: "object | None" = None) -> List[AgentSecurityRisk]:
     """AST 级路径穿越污点判定（替代「动态段 + IO sink」的潜在面判据）。
 
     旧判据只看「os.path.join 的段引用了函数参数」且「函数体有 IO sink」，
@@ -1231,7 +1236,8 @@ def _scan_path_traversal_ast(filepath: str, content: str) -> List[AgentSecurityR
     返回的条目仍用 AGENT-SEC-PT / path_traversal，保证报告口径不变。
     """
     risks: List[AgentSecurityRisk] = []
-    result = analyze_python(content, filepath)
+    cross = project.facts_for(filepath, content) if project is not None else None
+    result = analyze_python(content, filepath, cross)
     source_lines = content.splitlines()
     for finding in result.findings:
         line_no = finding.line

@@ -4,13 +4,17 @@
 判据从「有动态段 + 有 IO sink」升级为「不可信源是否可达 IO 汇」：
 
 - 源：HTTP 请求参数/体/头/query、argv、环境变量、上传文件名、被读文件内容；
-- 传播：赋值、f-string/拼接、os.path.join / path.join / resolve、同文件函数传参 1–2 跳；
+- 传播：赋值、f-string/拼接、os.path.join / path.join / resolve、同文件函数传参
+  1–2 跳；给了跨模块事实时再沿 import 图做 1–2 跳（见 path_taint_cross）；
 - 汇：open / Path.* / os.remove|rename / shutil.* / send_file / readFile|writeFile。
 
-分级只有三态：
-- high：源到汇可达，中间无白名单校验（basename、resolve 后前缀校验、固定枚举）；
-- low：有校验，或动态段无法证明来自不可信源（写明理由）；
-- 不报：纯静态拼接。
+分级四态：
+- high：源到汇可达，中间无白名单校验（basename、resolve 后前缀校验、固定枚举），
+  或跨模块 1 跳直达汇；
+- medium：跨模块 2 跳才到达汇（中间多一层转发）；
+- low：有校验，或动态段无法证明来自不可信源（写明理由；跨模块已尝试但未证时
+  另注「跨模块未证」）；
+- 不报：纯静态拼接、算术除法（`a / b` 不是路径拼接）。
 
 被 asa_scan 的 AST 扫描与 SEC-PT 正则精炼共用：前者拿逐行结论，
 后者按同一份结论决定保留 high / 降 low / 丢弃静态命中。
@@ -22,8 +26,12 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 HIGH = "high"
+MEDIUM = "medium"
 LOW = "low"
 DROP = "drop"
+
+# 分级次序：跨模块 1 跳直达汇为 high，2 跳为 medium，校验/未证为 low。
+_RANK = {HIGH: 3, MEDIUM: 2, LOW: 1, DROP: 0}
 
 # 源描述：按优先级排列，先命中的作为降级/升级理由里的来源说明。
 _PY_SOURCE_PATTERNS = (
@@ -56,19 +64,28 @@ _READ_CONTENT_RE = re.compile(
     r"\b(?:readFileSync|readFile)\s*\(")
 
 # 归一化/白名单校验：出现在路径表达式内即视为已剥离穿越段。
+# basename / secure_filename 剥离目录段；os.fsdecode 属字节→路径解码归一化，
+# 单用不足以剥离穿越段，但按团队口径计入「已归一化」提示级别。
 _EXPR_SANITIZER_RE = re.compile(
     r"(?:\b(?:os\.path|posixpath|ntpath)\.basename|(?<![\w.])basename|"
-    r"\bsecure_filename|\bsafe_join|\bsanitize_filename|\bsanitizeFilename)\s*\("
+    r"\bsecure_filename|\bsafe_join|\bsanitize_filename|\bsanitizeFilename|"
+    r"\bos\.fsdecode|\bfsdecode)\s*\("
     r"|\bPath\s*\([^)]*\)\s*\.\s*name\b"
     r"|\b[A-Za-z_$][\w$]*\.basename\s*\(",
     re.IGNORECASE,
 )
 
-# 函数内白名单校验：resolve/abspath 后前缀比对、is_relative_to、commonpath、
-# 拒绝 ..、固定枚举、正则全匹配。仅当校验行早于汇时生效。
+# 函数内白名单校验：resolve/abspath 后前缀比对、is_relative_to / relative_to、
+# commonpath、拒绝 ..、固定枚举、正则全匹配。仅当校验行早于汇时生效。
+# startswith/relative_to 的接收者常是调用结果（os.path.realpath(p).startswith(...)），
+# 因此不能要求 `.` 前是裸标识符，允许 `)`/`]` 结尾。
 _CHECK_RES = (
-    (re.compile(r"([A-Za-z_][\w]*)\s*\.\s*startswith\s*\("), "前缀校验（startswith）"),
-    (re.compile(r"([A-Za-z_][\w]*)\s*\.\s*is_relative_to\s*\("), "前缀校验（is_relative_to）"),
+    (re.compile(r"(?:[A-Za-z_][\w]*|\)|\])\s*\.\s*startswith\s*\("),
+     "前缀校验（startswith）"),
+    (re.compile(r"(?:[A-Za-z_][\w]*|\)|\])\s*\.\s*is_relative_to\s*\("),
+     "前缀校验（is_relative_to）"),
+    (re.compile(r"(?:[A-Za-z_][\w]*|\)|\])\s*\.\s*relative_to\s*\("),
+     "前缀校验（relative_to）"),
     (re.compile(r"commonpath\s*\(\s*\[?\s*[^,\]]*,\s*([A-Za-z_][\w]*)"), "commonpath 根校验"),
     (re.compile(r"['\"]\.\.['\"]\s+in\s+([A-Za-z_][\w]*)"), "拒绝 .. 段"),
     (re.compile(r"([A-Za-z_][\w]*)\s+(?:not\s+)?in\s+(?:\{[^}]*\}|\([^)]*\)|[A-Z][A-Z0-9_]*)"),
@@ -185,11 +202,12 @@ def _is_static_name(name: str) -> bool:
 
 
 class _PyTaint:
-    """Python AST 级轻量污点分析（同文件内 1–2 跳函数传参）。"""
+    """Python AST 级轻量污点分析（同文件 1–2 跳 + 可选跨模块 1–2 跳）。"""
 
-    def __init__(self, content: str):
+    def __init__(self, content: str, cross=None, analyze: bool = True):
         self.content = content
         self.lines = content.splitlines()
+        self.cross = cross
         self.tree = None
         self.parse_error = False
         try:
@@ -214,8 +232,12 @@ class _PyTaint:
             self._collect()
             self._collect_sanitizers()
             self._fixpoint()
-            self._scan_sinks()
-            self._scan_constructions()
+            # 摘要模式（跨模块建摘要时）只需要作用域/污点表/汇参数提取，
+            # 逐行结论不参与，跳过扫描可省下整轮 AST 遍历。
+            if analyze:
+                self._scan_sinks()
+                self._scan_constructions()
+                self._scan_cross_calls()
 
     # ─── 作用域与符号收集 ───
 
@@ -297,7 +319,13 @@ class _PyTaint:
     def _collect_sanitizers(self):
         for sid in range(len(self.scopes)):
             for node in self._iter_scope_nodes(sid):
-                if not isinstance(node, (ast.If, ast.While, ast.Assert, ast.Compare)):
+                # Expr：`p.relative_to(root)` 这类「调用即校验、越界抛异常」的写法
+                # 通常是独立语句（try/except 内），不包在 if 条件里。
+                if not isinstance(node, (ast.If, ast.While, ast.Assert,
+                                         ast.Compare, ast.Expr)):
+                    continue
+                # 裸字符串语句（模块/函数 docstring）不是校验代码。
+                if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
                     continue
                 text = _unparse(node)
                 if not text:
@@ -419,7 +447,8 @@ class _PyTaint:
         text = _unparse(expr)
         # 归一化调用优先于源判定：basename(request.args["f"]) 已被剥离穿越段，
         # 不能因为实参里出现 request 就重新判成未校验污点。
-        if isinstance(expr, ast.Call) and _EXPR_SANITIZER_RE.search(text):
+        if isinstance(expr, ast.Call) and (
+                _EXPR_SANITIZER_RE.search(text) or self._cross_call_known(expr)):
             return self._call_prov(expr, sid, depth)
         # 复合表达式里若含归一化调用（如 Path(x) / Path(f).name），不能因文本里
         # 出现 request 就整段判污点；交给结构分支逐段传播后再判是否已校验。
@@ -496,18 +525,54 @@ class _PyTaint:
 
     def _call_prov(self, expr: ast.Call, sid: int, depth: int) -> _Prov:
         text = _unparse(expr)
+        if self.cross is not None and self._callee_key(expr) in (
+                getattr(self.cross, "returns_sanitized", None) or ()):
+            inner = _merge([self._prov(a, sid, depth + 1) for a in expr.args])
+            return _Prov(tainted=inner.tainted, static=False,
+                         unknown=inner.unknown,
+                         sanitized="跨模块净化（返回值已归一化）",
+                         sources=inner.sources)
         if _EXPR_SANITIZER_RE.search(text):
             inner = _merge([self._prov(a, sid, depth + 1) for a in expr.args])
             if inner.tainted:
                 return _Prov(tainted=True, static=False, sanitized="basename/白名单归一化",
                              sources=inner.sources)
+            # 来源未证但已归一化：跨模块摘要必须把这类形参排除在「直达汇」之外，
+            # 否则 `sanitized_read(root, name)` 仍会被当成未校验汇。
             return _Prov(static=inner.static and not inner.unknown,
-                         unknown=inner.unknown)
-        label = _source_label(text, _PY_SOURCE_PATTERNS)
+                         unknown=inner.unknown,
+                         sanitized="basename/白名单归一化" if inner.unknown else "")
+        # 文本级源判定只看**接收者**（request.get_json / os.environ.get / sys.stdin.read），
+        # 不再扫描整段实参：否则 read_report(root, safe_name_for(request.args['f']))
+        # 这类「实参已被净化」的调用会被整段判污点。
+        recv = _unparse(expr.func.value) if isinstance(expr.func, ast.Attribute) else ""
+        label = _source_label(recv, _PY_SOURCE_PATTERNS) if recv else ""
         if label:
             return _Prov(tainted=True, static=False, sources={label})
         if _READ_CONTENT_RE.search(text):
             return _Prov(tainted=True, static=False, sources={"被读取文件的内容"})
+        # 语法解析产物不是路径段：`ast.parse(content)` 之后遍历/取名字再拼路径，
+        # 属于「解析源码结构」，与「文件内容直接当路径」不是一回事。否则任何
+        # 读取源码再写报告的工具都会把自身扫成 high。
+        func0 = expr.func
+        if isinstance(func0, ast.Attribute) and _unparse(func0.value) == "ast" \
+                and func0.attr in ("parse", "walk", "literal_eval"):
+            return _Prov()
+        # 跨模块返回值：被引模块的函数直接返回不可信源，或把形参原样返回且该
+        # 实参本身已污点。
+        if self.cross is not None:
+            key = self._callee_key(expr)
+            label = (getattr(self.cross, "taint_returns", None) or {}).get(key)
+            if label:
+                return _Prov(tainted=True, static=False, sources={label})
+            forwarded = (getattr(self.cross, "returns_param_idx", None) or {}).get(key)
+            if forwarded:
+                for idx in sorted(forwarded):
+                    if idx < len(expr.args):
+                        p = self._prov(expr.args[idx], sid, depth + 1)
+                        if p.tainted and not p.sanitized:
+                            return _Prov(tainted=True, static=False,
+                                         sources={f"跨模块返回值（{key}）"})
         func = expr.func
         fname = func.id if isinstance(func, ast.Name) else (
             func.attr if isinstance(func, ast.Attribute) else "")
@@ -567,8 +632,7 @@ class _PyTaint:
         if line <= 0:
             return
         prev = self.result.line_verdicts.get(line)
-        rank = {HIGH: 2, LOW: 1, DROP: 0}
-        if prev is not None and rank.get(prev[0], 0) >= rank.get(severity, 0):
+        if prev is not None and _RANK.get(prev[0], 0) >= _RANK.get(severity, 0):
             return
         self.result.line_verdicts[line] = (severity, detail)
         self.result.findings = [f for f in self.result.findings if f.line != line]
@@ -690,8 +754,9 @@ class _PyTaint:
                 self._record(
                     line, LOW,
                     f"检测到路径拼接并进入 {sink}，但动态段来源未证："
-                    f"未追溯到 HTTP 参数/argv/环境变量/上传文件名/被读文件内容等不可信源，"
-                    f"降级为提示待人工确认；汇在 {sink_line} 行：{expr_text}",
+                    f"未追溯到 HTTP 参数/argv/环境变量/上传文件名/被读文件内容等不可信源"
+                    + self._cross_suffix() +
+                    f"，降级为提示待人工确认；汇在 {sink_line} 行：{expr_text}",
                     sink=sink)
 
     def _sanitizer_for(self, expr, sid: int, before: int) -> str:
@@ -714,12 +779,18 @@ class _PyTaint:
                 text = _unparse(node)
                 if not text:
                     continue
+                # 校验调用本身（relative_to/is_relative_to/startswith）不是路径
+                # 构造，别把「做了校验」的那一行再报成 low。
+                if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr in ("relative_to", "is_relative_to",
+                                               "startswith", "endswith")):
+                    continue
                 is_join = bool(re.search(
                     r"\b(?:os\.path|path|posixpath|ntpath)\.join\s*\(|\bjoinpath\s*\(",
                     text))
                 is_path_ctor = bool(re.search(
                     r"\b(?:Path|PurePath|PosixPath|WindowsPath)\s*\(", text))
-                is_div = isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and "/" in text
+                is_div = self._is_path_div(node, sid)
                 # 不把普通 f-string 当路径构造：错误消息里的 "multipart/form-data"
                 # 也含 "/"，会制造大量「含不可信源但未见汇」噪声。f-string 进入
                 # 汇时由 _scan_sinks 按其参数表达式判定。
@@ -727,6 +798,11 @@ class _PyTaint:
                     continue
                 line = getattr(node, "lineno", 0)
                 if line in self.result.line_verdicts:
+                    continue
+                # 校验语句所在行（含嵌套的 Path(...) 实参）不算路径构造噪声；
+                # 该行若还有真汇，已在 _scan_sinks 记入 verdicts 并跳过上面分支。
+                src = self.lines[line - 1] if 0 < line <= len(self.lines) else ""
+                if any(p.search(src) for p, _ in _CHECK_RES):
                     continue
                 if isinstance(node, ast.Call) and node.args:
                     prov = self._join_prov(list(node.args), sid, 0)
@@ -745,10 +821,149 @@ class _PyTaint:
                 elif prov.unknown:
                     self._record(line, LOW,
                                  "检测到路径拼接，动态段来源未证（函数参数/局部变量未追溯到"
-                                 "HTTP 参数/argv/环境变量/上传文件名/被读文件内容），"
-                                 "按「输入来源未证」降级为提示")
+                                 "HTTP 参数/argv/环境变量/上传文件名/被读文件内容）"
+                                 + self._cross_suffix() +
+                                 "，按「输入来源未证」降级为提示")
                 else:
                     self._record(line, DROP, "纯静态路径拼接，不构成路径穿越")
+
+    # ─── 路径除法与跨模块补充 ───
+
+    def _is_path_div(self, node, sid: int) -> bool:
+        """`a / b` 只有一侧像路径才算路径拼接，避免把算术除法当穿越。
+
+        `root / "x.json"`、`Path(p) / name`、`base_dir / n` 是路径拼接；
+        `total / count`、`len(a) / b`、`total_imports / total_files` 是算术
+        除法，不能报路径穿越（名字里带 file 的计数变量尤其容易被误判）。
+        """
+        if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)):
+            return False
+        for side in (node.left, node.right):
+            if isinstance(side, ast.Constant) and isinstance(side.value, str):
+                return True
+            if self._path_like(side, sid) or self._pathish_name(side):
+                return True
+            # a / b / "c" 这种左结合的链：内层已经是路径除法，外层同样算
+            if isinstance(side, ast.BinOp) and self._is_path_div(side, sid):
+                return True
+            # Path(...) 属性链（Path(x).parent / n）与 join 结果做除号
+            if isinstance(side, ast.Attribute) and re.search(
+                    r"\b(?:Path|PurePath|PosixPath|WindowsPath)\s*\(", _unparse(side)):
+                return True
+            if isinstance(side, ast.Call) and re.search(
+                    r"\b(?:Path|PurePath|PosixPath|WindowsPath|join|joinpath|resolve|"
+                    r"abspath|realpath)\s*\(", _unparse(side)):
+                return True
+        return False
+
+    @staticmethod
+    def _pathish_name(expr) -> bool:
+        """严格版路径命名判定：只认精确名与 _path/_dir/_root/_file 后缀。
+
+        不能用 `_name_path_like` 的「名字里含 file/path」口径：`total_files`、
+        `doc_files` 这类计数量会被误当路径，制造大量 `/` 除法误报。
+        """
+        if not isinstance(expr, ast.Name):
+            return False
+        name = expr.id.lower()
+        if name in {"p", "f", "path", "paths", "root", "base", "base_dir", "dir",
+                    "directory", "folder", "filename", "file", "filepath",
+                    "fpath", "out", "out_dir", "outdir", "src_dir", "home",
+                    "cwd", "parent", "target"}:
+            return True
+        return name.endswith(("_path", "_dir", "_root", "_file", "_filename",
+                              "_folder", "_home"))
+
+    def _cross_suffix(self) -> str:
+        """跨模块分析已尝试但未证时，在 low 理由里点明「跨模块未证」。"""
+        if self.cross is not None and getattr(self.cross, "resolved_imports", 0) > 0:
+            return "，且沿 import 图未追到跨模块不可信源（跨模块未证）"
+        return ""
+
+    def param_deps(self, expr, sid: int, depth: int = 0,
+                   seen: Optional[Set[str]] = None,
+                   root_params: Optional[Dict[str, int]] = None) -> Set[str]:
+        """表达式依赖本作用域哪些形参（穿透局部赋值，限深 8）。
+
+        递归到外层作用域时仍以**调用方作用域**的形参名为准，避免把外层形参名
+        混进当前函数的依赖集合（否则摘要里按当前形参表取值会 KeyError）。
+        """
+        if expr is None or depth > 8:
+            return set()
+        if seen is None:
+            seen = set()
+        if root_params is None:
+            root_params = self.scopes[sid]["params"]
+        out: Set[str] = set()
+        for node in ast.walk(expr):
+            if not isinstance(node, ast.Name):
+                continue
+            name = node.id
+            if name in root_params:
+                out.add(name)
+            elif name not in seen:
+                assigned, asid = self._lookup_assign(sid, name)
+                if assigned is not None:
+                    seen.add(name)
+                    out |= self.param_deps(assigned, asid, depth + 1, seen,
+                                           root_params)
+        return out
+
+    def _callee_key(self, call: ast.Call) -> str:
+        """调用名：`f()` → f；`m.f()` → m.f（与跨模块摘要键一致）。"""
+        func = call.func
+        if isinstance(func, ast.Name):
+            return func.id
+        if isinstance(func, ast.Attribute):
+            return _unparse(func)
+        return ""
+
+    def _cross_call_known(self, call: ast.Call) -> bool:
+        """该调用是否命中跨模块摘要（汇形参/污点返回/净化返回/形参返回）。
+
+        命中就交给 `_call_prov` 逐实参传播，避免文本级源判定把整段表达式判污点。
+        """
+        if self.cross is None:
+            return False
+        key = self._callee_key(call)
+        if not key:
+            return False
+        return any(key in (getattr(self.cross, name, None) or ()) for name in (
+            "sink_params", "taint_returns", "returns_param_idx", "returns_sanitized"))
+
+    def _scan_cross_calls(self):
+        """跨模块：本文件把不可信实参交给被引模块的函数，而对方形参直达 IO 汇。
+
+        报告落在**调用行**（污点在该行进入被调模块），而不是把条目挂到别人的
+        文件上；被调模块自己的汇行仍按其本文件结论（通常 low「来源未证」），
+        因此不会产生重复条目。1 跳 high，2 跳 medium。
+        """
+        if self.cross is None:
+            return
+        specs = getattr(self.cross, "sink_params", None) or {}
+        for sid, call in self.calls:
+            key = self._callee_key(call)
+            if not key or key not in specs:
+                continue
+            if isinstance(call.func, ast.Name) and key in self.funcs:
+                continue  # 同文件定义优先，已由同文件分析覆盖
+            args = list(call.args)
+            kwargs = {k.arg: k.value for k in call.keywords if k.arg}
+            for pname, (idx, hops, where) in specs[key].items():
+                arg = args[idx] if idx < len(args) else kwargs.get(pname)
+                if arg is None:
+                    continue
+                prov = self._prov(arg, sid)
+                if not prov.tainted or prov.sanitized:
+                    continue
+                sev = HIGH if hops <= 1 else MEDIUM
+                self._record(
+                    call.lineno, sev,
+                    f"不可信源（{'、'.join(sorted(prov.sources)) or '外部输入'}）作为参数"
+                    f"传给跨模块函数 {key}()，该形参在 {where} 直达 IO 汇且无 "
+                    f"basename/前缀校验/固定枚举等白名单校验（{hops} 跳），"
+                    f"可构造 ../ 越权读写任意文件",
+                    source="、".join(sorted(prov.sources)), sink=where)
 
 
 class _JsTaint:
@@ -838,6 +1053,7 @@ class _JsTaint:
         stripped = re.sub(r"\"(?:\\.|[^\"])*\"|'(?:\\.|[^'])*'|`(?:\\.|[^`])*`", " ", text)
         # 去掉属性访问的方法名/字段名（path.join 的 join、args.outDir 的 outDir），
         # 只保留变量本身；args 若来自 argv 仍会被判为不可信。
+        stripped = re.sub(r"\bimport\s*\.\s*meta\b", " ", stripped)
         stripped = re.sub(r"\.\s*[A-Za-z_$][\w$]*\s*\(", " ", stripped)
         stripped = re.sub(r"\.\s*[A-Za-z_$][\w$]*", " ", stripped)
         # 只有已知的路径工具调用可视为静态；其他未知调用（如 getUserInput()）
@@ -933,7 +1149,7 @@ class _JsTaint:
 
     def _record(self, line: int, severity: str, detail: str,
                 source: str = "", sink: str = ""):
-        rank = {HIGH: 2, LOW: 1, DROP: 0}
+        rank = {HIGH: 3, MEDIUM: 2, LOW: 1, DROP: 0}
         prev = self.result.line_verdicts.get(line)
         if prev is not None and rank.get(prev[0], 0) >= rank.get(severity, 0):
             return
@@ -1018,10 +1234,15 @@ def _js_path_args(sink: str, raw_args: str) -> List[str]:
     return [parts[0]]
 
 
-def analyze_python(content: str, filepath: str = "") -> PathTaintResult:
-    """分析 Python 文件的路径污点，返回逐行结论与可上报条目。"""
+def analyze_python(content: str, filepath: str = "", cross=None) -> PathTaintResult:
+    """分析 Python 文件的路径污点，返回逐行结论与可上报条目。
+
+    cross 为跨模块事实（`path_taint_cross.CrossModuleFacts`）：给出被引模块里
+    「形参直达汇」与「返回值带污点」的摘要，供 1–2 跳跨模块传播使用；缺省时
+    退化为同文件分析。
+    """
     try:
-        return _PyTaint(content).result
+        return _PyTaint(content, cross).result
     except Exception:  # noqa: BLE001 —— 污点分析失败不阻断主审计，按未解析处理
         return PathTaintResult(parsed=False)
 

@@ -727,6 +727,9 @@ EXCLUDE_DIRS = {
     "third_party", ".gitnexus", "data", "docs", "reports",
     "cache", "coderef-report", "logs", "build", "dist",
     "tests", "test", "e2e",
+    # `npm pack` 会把内核快照复制到 vendor/coderef-ai 随包发布；若不排除，
+    # 同一份内核会被再扫一遍，agent/blind 的条数直接翻倍。
+    "vendor",
 }
 
 # ─── 防御层级韧性检测（检查"缺失"的防御模式，而非"存在"的风险） ───

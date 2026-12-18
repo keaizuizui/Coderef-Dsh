@@ -2875,6 +2875,41 @@ class AgentSecurityWhitelistDirTest(unittest.TestCase):
                 files = _collect_target_files(tmp)
         self.assertTrue(any("_refactor_backup" in f for f in files), files)
 
+    def test_vendor_snapshot_not_scanned(self):
+        """`npm pack` 产出的 vendor/coderef-ai 是内核副本，重复扫描会让条数翻倍。"""
+        from core.asa_scan import _collect_target_files, _check_resilience_gaps
+        with tempfile.TemporaryDirectory() as tmp:
+            os.makedirs(os.path.join(tmp, "src"), exist_ok=True)
+            os.makedirs(os.path.join(tmp, "vendor", "coderef-ai", "core"),
+                        exist_ok=True)
+            open(os.path.join(tmp, "src", "app.py"), "w",
+                 encoding="utf-8").write(
+                     "import os\nfrom flask import request\n"
+                     "def f(root):\n"
+                     "    return open(os.path.join(root, request.args['f']))\n")
+            open(os.path.join(tmp, "vendor", "coderef-ai", "core", "dup.py"), "w",
+                 encoding="utf-8").write(
+                     "import os\nfrom flask import request\n"
+                     "def f(root):\n"
+                     "    return open(os.path.join(root, request.args['f']))\n")
+            files = _collect_target_files(tmp)
+            self.assertTrue(any(f.endswith("app.py") for f in files), files)
+            self.assertFalse([f for f in files if f"{os.sep}vendor{os.sep}" in f],
+                             files)
+            # 项目级韧性检查是独立遍历，必须同口径排除 vendor，否则同一份内核
+            # 会被重复计入项目级结论。
+            gaps = _check_resilience_gaps(tmp)
+            self.assertFalse(
+                [g for g in gaps if f"{os.sep}vendor{os.sep}" in g.file_path], gaps)
+            # 盲区检测的独立遍历（ProjectScope）也要排除 vendor，否则重复内核
+            # 会被算进 import/文档盲区。
+            from core.blind_spot_detector import BlindSpotDetector
+            det = BlindSpotDetector()
+            det._collect_project_info(tmp)
+            self.assertFalse(
+                [f for f in det._all_py_files if f"{os.sep}vendor{os.sep}" in f],
+                det._all_py_files)
+
 
 class VerifyFindingsFileConstraintTest(unittest.TestCase):
     """D-2 · 提供 file 时以文件为第一约束，不能按全仓同名符号判确证。"""
