@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.4.2** ｜ 判定层 CodeRef 6.4.2 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.4.3** ｜ 判定层 CodeRef 6.4.3 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.4.2。**
+> **当前版本 6.4.3。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -115,7 +115,7 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 | 主张 | 实测 | 怎么自己验 |
 |---|---|---|
 | **工具面已收敛** | **58 条内核声明 + 默认注册的 5 条宿主侧 = 模型可见 63 条**（5.X 的 59 − 仍移出 8 + 新增 4 + 回补只读入口 3；治理阶段门开启时 64 条） | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
-| **测试不是摆设** | **157 个测试文件**、**2658 项断言**（6.4.2 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
+| **测试不是摆设** | **157 个测试文件**、**2664 项断言**（6.4.3 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
@@ -708,9 +708,9 @@ fs.watch 监听文件变化
 | **运行时行为层** | 真内核 stdio 实调：合法/非法参数、降级路径、落盘契约 | `test/kernel-bridge.mjs`、`*-real.mjs` |
 | **端到端闭环层** | 真实项目上跑审计 + 图谱 + 报告，断言产物形状 | `test/resident.mjs`、`graph-keeper.mjs` |
 
-**全量基线**：`node test/run-all.mjs` → **157 个测试文件、2658 项断言**（末行给出实时统计，以当次输出为准）。
+**全量基线**：`node test/run-all.mjs` → **157 个测试文件、2664 项断言**（末行给出实时统计，以当次输出为准）。
 装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）、未设 `DSH_ROOT` 时，正常应为 **PASS 156 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`：缺真实 harness checkout）。本仓未内置 dsh 宿主，`DSH_ROOT` 指向普通仓库目录仍会如实 SKIP，不会伪装 PASS。
-6.4.2 发版实测（`coderef-ui` 依赖已装）：PASS 156 / FAIL 0 / SKIP 1，`audit-real.mjs` 的内核 `initialize` 44s 完成、PASS 5 项（内核 6.4.2），`ui-suite.mjs` PASS 126 项。
+6.4.3 发版实测（`coderef-ui` 依赖已装）：PASS 156 / FAIL 0 / SKIP 1，`audit-real.mjs` 的内核 `initialize` 本轮 14s 完成、PASS 5 项（内核 6.4.3），`ui-suite.mjs` PASS 132 项。
 判定层同轮实测 `pytest`：**850 passed / 21 skipped / 0 failed**（另有 75 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。
 超时不伪装 PASS：慢机上 `audit-real.mjs` 若超过 60s 仍记 FAIL，单次失败也不扩写成稳定结论。
 两个此前靠 SKIP 略过的文件现在都有明确归属：`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言；
@@ -753,6 +753,18 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.4.3 更新（相对 6.4.2）
+
+- **画布卡不再泄露 COPY key 原文**：真 GUI 上「看依据」按钮显示成 `card.inspect`——`canvas-tab.js` 的 COPY 表缺这个 key，回退分支又把 key 原样当文案。现在补 `card.inspect` / `canvas.open` / `canvas.openFailed` 中英文案（COPY + `locale/zh.json` + `locale/en.json`），并把兜底改成「COPY 没有的 key 返回空串、按钮随之隐藏」，任何情况下都不把 key 原文画给用户。
+- **恢复「打开画布」入口**：`index.js` 只给 `coderef_canvas_board` 的 toolview 注入宿主 `openFile`，卡片出现「打开画布」按钮，点击走 `sidebarRight.openResource` 在右栏 iframe 打开；侧栏「项目助理 → 画布」列表保留为第二入口，两条路都可用。工具结果的「打开方式」文案同步改成两个入口。
+- **切 tab 回来不再折叠**：dsh 的工具组用组件内 `useDisclosure`，切到「轨迹」再回「对话」会整棵重挂、回到折叠态，画布卡被压到滚动区下面。画布卡挂载时把最近的 `[data-step-process]` 工具组展开一次（用户随后手动折叠不会被反复抢开），重挂后同样生效。
+- **侧栏画布列表即时刷新**：画布结果落地时卡片向 store 写一次 `canvas` 信号，`snapshot.at` 变化触发列表 effect 重读目录，不再只靠 30 秒轮询或用户手点「刷新」；首屏空态只代表「当时没有」，不是「生成后仍显示旧态」。
+- **右栏 tab 文件名可辨**：dockkit 的 chip 最小宽度只有 80px，活动 tab 还要给关闭按钮让出 24px，534px 宽下 `boards.html` 被截成 `boards.h…`。插件样式表给 `[data-dockkit-strip] [data-dockkit-tab]` 设 `min-width:128px`，三个 tab 仍放得下；更窄时由 dockkit 自己的横向滚动接管。
+
+**验证**：新增 `coderef-ui/test/gui-session.mjs` 可复现会话夹具（jsdom + 真 React 挂载，不调模型），锁定五个失败模式：卡片默认可见、两个按钮都在且文案是「看依据」/「打开画布」、点开落到右栏 iframe、卸载重挂后工具组重新展开且卡片还在、画布结果落地后列表无需手点刷新。UI 用例从 126 项增至 132 项；全量 `run-all` **157 文件 / 2664 断言（PASS 156 / FAIL 0 / SKIP 1）**，`pytest` **850 passed / 21 skipped / 0 failed（75 subtests passed）**。
+
+---
 
 ## 6.4.2 更新（相对 6.4.1）
 
@@ -846,6 +858,7 @@ CodeRef 从「一份看得懂的项目简报」出发，一步步长出静态审
 | **6.4.0** | 判定口径对齐真实仓：TS 符号与结构边进图、未定标不再报「未建模 / 0%」、常驻图谱解包 spill、SCA 认 workspace 协议与 monorepo 锁、成熟度按语言切证据、eval 去重 |
 | **6.4.1** | 复测收口：TS 同名声明按 kind/行号独立成节点、入口搜索确定性排序并剔除测试/示例符号、`packages/docs` 纳入文档覆盖、`missing_module` 认 pyproject 依赖组、eval 同行只报一条且已知误报不计高危 |
 | **6.4.2** | 判定事实收口：TS 方法重载按声明行独立成节点、审计摘要的已知误报单列并从高危汇总剔除、`missing_module` 的 typeshed / docs / 测试现场生成三类降级为 low |
+| **6.4.3** | 画布 UI 收口：缺 COPY key 不再显示 key 原文、恢复「打开画布」入口、切 tab 回来工具组重新展开、画布结果落地后侧栏列表即时刷新、右栏文件名不再被截断 |
 
 > **名字**：本项目现名 **CodeRef**。仓库初版曾以 **PersuadeAI** 名义开发；
 > 代码与历史提交中若出现 `PersuadeAI Team`，指本项目早期署名，不是另一个产品。

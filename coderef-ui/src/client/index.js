@@ -4,7 +4,7 @@
  * 硬纪律：本文件不出现任何上游包名字面量；所需的上游 API 一律经
  * ../harness-api.js 二次导出取得。卡片实现见 ./cards.js。
  */
-import { slots, SLOT, SIDEBAR, sidebar, sendPrompt, createElement, useEffect } from '../harness-api.js'
+import { slots, SLOT, SIDEBAR, sidebar, sendPrompt, createElement, useEffect, useRef, useState } from '../harness-api.js'
 import { MetricsCard, GovCard, OperationMemoryCard, DreamCard, setElementFactory, setCardHooks } from './cards.js'
 import { CanvasCard } from './canvas-tab.js'
 import { AssistantBody, AssistantTitle, AssistantGuide } from './sidebar.js'
@@ -35,11 +35,11 @@ const TOOL_CARDS = [
 // 先把宿主的 createElement 递给卡片层：React 18 与 19 的元素形状不同，
 // 手搓描述符在 19 上会被当成普通对象（真 GUI 上工具卡整块消失）。
 setElementFactory(createElement)
-// 快照写入放在 effect：渲染期写 store 会形成「写 → 通知 → 渲染」的闭环。
-setCardHooks({ useEffect })
+// 快照写入与画布组展开都放在 effect：渲染期写 store 会形成「写 → 通知 → 渲染」的闭环。
+setCardHooks({ useEffect, useRef, useState })
 
-/** 侧栏助理的样式：一次注入，不依赖构建期的 CSS modules。 */
-const ASSISTANT_CSS = `
+/** 侧栏助理的样式：一次注入，不依赖构建期的 CSS modules。导出供用例断言规则存在。 */
+export const ASSISTANT_CSS = `
 .coderef-assistant{padding:12px 14px;font-size:13px;line-height:1.6;color:inherit;display:flex;flex-direction:column;gap:18px}
 .coderef-assistant__section-title{font-weight:600;font-size:12px;opacity:.62;letter-spacing:.02em;margin-bottom:8px}
 .coderef-assistant__metrics{display:flex;flex-direction:column;gap:6px}
@@ -135,7 +135,13 @@ const ASSISTANT_CSS = `
 .coderef-card__summary{font-size:12.5px;opacity:.85;line-height:1.5}
 .coderef-card__detail summary{cursor:pointer;font-size:11.5px;opacity:.6;margin-top:2px}
 .coderef-card__raw{white-space:pre-wrap;font-size:11.5px;opacity:.8;margin:6px 0 0;max-height:240px;overflow:auto}
-.coderef-card__inspect{align-self:flex-start;margin-top:4px;padding:2px 8px;font-size:11px;border:1px solid rgba(128,128,128,.35);border-radius:5px;background:transparent;color:inherit;cursor:pointer}
+.coderef-card__inspect,.coderef-card__open{align-self:flex-start;margin-top:4px;padding:2px 8px;font-size:11px;border:1px solid rgba(128,128,128,.35);border-radius:5px;background:transparent;color:inherit;cursor:pointer}
+.coderef-card__open{border-color:rgba(128,128,128,.6);font-weight:600}
+.coderef-card__notice{font-size:11px;line-height:1.45;opacity:.85;border-left:2px solid #c0392b;padding-left:6px}
+/* 右栏 tab 标签：534px 宽下 boards.html 被截成 boards.h…（dockkit 的 min-width
+   只有 80px，活动 tab 还要给关闭按钮让出 24px）。给文件名留出可辨认宽度；
+   再窄时由 dockkit 自己的横向滚动接管，不压掉文件名。 */
+[data-dockkit-strip] [data-dockkit-tab]{min-width:128px}
 .coderef-card__section{font-size:11.5px;font-weight:600;margin-top:4px}
 .coderef-card__tag{font-size:10.5px;opacity:.6;margin-left:6px}
 .coderef-card__technical{font-size:11px;opacity:.6}
@@ -343,9 +349,11 @@ export function apply(ctx) {
         key: wireName,
         locale: 'coderefUi',
         // 卡片要把结果写进按会话分桶的快照，侧栏助理才能读到。
-        // 画布卡的打开入口在侧栏「项目助理 → 画布」，聊天里的卡片不再注入
-        // openFile：紧凑视图里它可能被盖住，画一个点不到的按钮只会误导。
-        inject: (sessionId) => ({ sessionId }),
+        // 画布卡额外注入 openFile：卡片自己的「打开画布」走宿主 openResource
+        // （右侧栏 iframe），侧栏「项目助理 → 画布」列表保留为第二入口。
+        inject: (sessionId) => (wireName === 'coderef_canvas_board'
+          ? { sessionId, openFile: openFileFor(sessionId) }
+          : { sessionId }),
       }, Card),
       effectKey,
     )

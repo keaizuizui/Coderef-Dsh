@@ -1,9 +1,9 @@
 /**
- * 业务画布卡（`coderef_canvas_board`）的形态与入口指引。
+ * 业务画布卡（`coderef_canvas_board`）的形态与两个入口。
  *
- * 侧栏里不内嵌画布（12b §一.7）。dsh 0.3 紧凑视图里这张卡会被消息正文盖住，
- * 用户看不到也点不到，所以卡片不再承担打开入口，只负责：摘要 + 口径披露 +
- * 明确指路「项目助理 → 画布」。
+ * 侧栏里不内嵌画布（12b §一.7）。卡片负责：摘要 + 口径披露 + 打开画布
+ * （宿主 openFile）+ 指路「项目助理 → 画布」；侧栏列表保留为第二入口。
+ * 另外锁定两条纪律：文案缺 key 时不回退 key 原文；没有 openFile 就不画按钮。
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { setElementFactory } from '../src/client/cards.js'
-import { CanvasCard, parseCanvasReport } from '../src/client/canvas-tab.js'
+import { CanvasCard, makeCanvasT, parseCanvasReport } from '../src/client/canvas-tab.js'
 
 const PKG = dirname(dirname(fileURLToPath(import.meta.url)))
 setElementFactory(null)
@@ -66,37 +66,51 @@ await check('1. 从工具文本里取路径 / 计数 / 回放 / 口径，取不�
   assert.equal(parseCanvasReport('别的东西'), null)
 })
 
-await check('2. 正常结果：摘要带计数，并明确指路「项目助理 → 画布」', () => {
-  const element = CanvasCard({ content: [{ type: 'text', text: TEXT }], isError: false, t: key => key })
+await check('2. 正常结果：摘要带计数，并给出卡片 + 侧栏两个入口', () => {
+  const element = CanvasCard({
+    content: [{ type: 'text', text: TEXT }], isError: false, t: key => key,
+    openFile: async () => ({ ok: true }),
+  })
   assert.equal(element.props['data-state'], 'ok')
   const summary = textOf(element)
   assert.match(summary, /板 3 块 · 卡 9 张/)
   assert.match(summary, /项目助理 → 画布/)
-  assert.match(summary, /不作为入口/)
-  // 不再画「打开画布」按钮：紧凑视图里这张卡被盖住，按钮存在只会误导。
   const buttons = findAll(element, node => node?.type === 'button')
-  assert.equal(buttons.some(node => /打开画布|canvas\.open/.test(textOf(node))), false)
+  assert.equal(buttons.some(node => /打开画布/.test(textOf(node))), true,
+    '有路径且宿主给了 openFile 时必须画出「打开画布」')
+  assert.equal(buttons.some(node => /canvas\.open/.test(textOf(node))), false,
+    '按钮文案不能是 COPY key 原文')
 })
 
-await check('3. 卡片不依赖 openFile：没注入也不渲染打开入口', () => {
-  const calls = []
+await check('3. 卡片不依赖 openFile：没注入就不画打开入口（不画点不到的按钮）', () => {
   const element = CanvasCard({
     content: [{ type: 'text', text: TEXT }], isError: false, t: key => key,
-    openFile: async (path) => { calls.push(path); return { ok: true } },
   })
-  const buttons = findAll(element, node => node?.type === 'button')
-  assert.equal(buttons.length, 0)
-  assert.deepEqual(calls, [])
+  assert.equal(findAll(element, node => node?.type === 'button').length, 0)
 })
 
-await check('4. 只有「看依据」这类非打开动作的按钮会被保留', () => {
+await check('4. 「看依据」走 COPY 文案，绝不显示 card.inspect 原文', () => {
   const element = CanvasCard({
     content: [{ type: 'text', text: TEXT }], isError: false, t: key => key,
     inspect: () => {},
   })
   const buttons = findAll(element, node => node?.type === 'button')
   assert.equal(buttons.length, 1)
-  assert.match(textOf(buttons[0]), /card\.inspect/)
+  assert.equal(textOf(buttons[0]), '看依据')
+  assert.doesNotMatch(textOf(buttons[0]), /card\.inspect/)
+})
+
+await check('4b. 缺 COPY key 不得回退显示原文；label 为空就隐藏按钮', () => {
+  // 直接锁回退逻辑：COPY 里没有的 key 返回空串，不是 key 原文。
+  assert.equal(makeCanvasT(key => key)('card.not-in-copy'), '')
+  assert.equal(makeCanvasT(undefined)('card.not-in-copy'), '')
+  assert.equal(makeCanvasT(key => key)('card.inspect'), '看依据')
+  // 平台返回空串（而不是 key）时也按「没有文案」处理：按钮隐藏。
+  const element = CanvasCard({
+    content: [{ type: 'text', text: TEXT }], isError: false, t: () => '',
+    inspect: () => {},
+  })
+  assert.equal(findAll(element, node => node?.type === 'button').length, 0)
 })
 
 await check('5. 启发式口径 + 未跑路径：摘要必须明说，不许写成「正常」', () => {
@@ -116,13 +130,15 @@ await check('6. 失败 / 空结果各有状态，不混成 ok', () => {
   assert.equal(empty.props['data-state'], 'unknown')
 })
 
-await check('7. 侧栏入口注册了画布卡；聊天卡不再注入 openFile', () => {
+await check('7. 画布卡在聊天内注入 openFile；侧栏列表仍保留第二入口', () => {
   const source = readFileSync(join(PKG, 'src', 'client', 'index.js'), 'utf8')
   assert.match(source, /coderef_canvas_board/)
   assert.match(source, /CanvasCard/)
-  // 侧栏仍用 openFile（列表行点击）；聊天 toolview 的 inject 只给 sessionId。
+  // 侧栏用 openFile（列表行点击）。
   assert.match(source, /openFile: openFileFor\(sessionId\)/)
-  assert.doesNotMatch(source, /wireName === 'coderef_canvas_board'/)
+  // 聊天 toolview 也只对画布卡注入 openFile，其它卡不拿这个入口。
+  assert.match(source, /wireName === 'coderef_canvas_board'/)
+  assert.match(source, /\{ sessionId, openFile: openFileFor\(sessionId\) \}/)
 })
 
 await check('8. 打包产物包含画布卡（提交的 lib/client.js 不是旧版）', () => {
@@ -131,17 +147,19 @@ await check('8. 打包产物包含画布卡（提交的 lib/client.js 不是旧�
   assert.match(bundle, /coderef-card--canvas/)
 })
 
-await check('9. 真实 dsh 0.3 形状：block.content + 卡片给出侧栏指引', () => {
+await check('9. 真实 dsh 0.3 形状：block.content + 「打开画布」按钮在', () => {
   const element = CanvasCard({
     phase: 'result',
     block: { content: [{ type: 'text', text: TEXT }], isError: false },
     t: key => key,
+    openFile: async () => ({ ok: true }),
   })
   assert.equal(element.props['data-state'], 'ok')
   const text = textOf(element)
   assert.match(text, /板 3 块 · 卡 9 张/)
   assert.match(text, /项目助理 → 画布/)
-  assert.equal(findAll(element, node => node?.type === 'button').length, 0)
+  const buttons = findAll(element, node => node?.type === 'button')
+  assert.equal(buttons.some(node => textOf(node) === '打开画布'), true)
 })
 
 console.log(`\n${passed} checks passed`)

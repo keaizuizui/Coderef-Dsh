@@ -149,7 +149,7 @@ await check('8. 无 L1：仍出图但模式是 heuristic，render 明示「不�
   assert.match(outcome.content[0].text, /启发式/)
   assert.match(outcome.content[0].text, /不是业务方确认/)
   assert.match(outcome.content[0].text, /项目助理 → 画布/)
-  assert.match(outcome.content[0].text, /不作为入口/)
+  assert.match(outcome.content[0].text, /打开画布/)
   const html = readFileSync(join(root, '.coderef', 'canvas', 'boards.html'), 'utf8')
   assert.match(html, /这个项目还没有业务定义/)
 })

@@ -27,15 +27,41 @@ import { publish } from './store.js'
 
 let createElementImpl = null
 let useEffectImpl = null
+let useRefImpl = null
+let useStateImpl = null
 
 /** 由 client 入口在注册 slot 之前调用；传 null 恢复描述符模式（测试用）。 */
 export function setElementFactory(factory) {
   createElementImpl = typeof factory === 'function' ? factory : null
 }
 
-/** 由 client 入口注入 useEffect；不注入时卡片只渲染、不写 store（测试用）。 */
+/**
+ * 由 client 入口注入 React hooks；不注入时卡片只渲染、不写 store（测试用）。
+ * 注入的必须是宿主那一版 React 的 hooks：卡片与宿主共用同一棵 React 树，
+ * 另起一份 React 会直接违反 hooks 规则。
+ */
 export function setCardHooks(hooks) {
   useEffectImpl = typeof hooks?.useEffect === 'function' ? hooks.useEffect : null
+  useRefImpl = typeof hooks?.useRef === 'function' ? hooks.useRef : null
+  useStateImpl = typeof hooks?.useState === 'function' ? hooks.useState : null
+}
+
+/** 卡片层的 useEffect：未注入时是空操作（纯渲染测试不需要副作用）。 */
+export function useCardEffect(effect, deps) {
+  if (useEffectImpl === null) return
+  useEffectImpl(effect, deps)
+}
+
+/** 卡片层的 useRef：未注入时返回 null（调用方必须容忍拿不到 DOM 节点）。 */
+export function useCardRef(initial = null) {
+  return useRefImpl === null ? null : useRefImpl(initial)
+}
+
+/** 卡片层的 useState：未注入时退化为一次性初始值 + 空 setter（只读渲染）。 */
+export function useCardState(initial) {
+  if (useStateImpl !== null) return useStateImpl(initial)
+  const value = typeof initial === 'function' ? initial() : initial
+  return [value, () => {}]
 }
 
 export function h(type, props, ...children) {

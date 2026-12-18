@@ -22,7 +22,9 @@ const VERSION = 1
 const PREFIX = 'coderef-assistant/'
 /** 四态开关的全局默认记录：关掉某一态是「人不想看」，不是「这个会话的结论」，所以跨会话沿用。 */
 const PREFS_KEY = 'coderef-assistant/state-prefs'
-const KINDS = /** @type {const} */ (['metrics', 'gov', 'memory', 'dream'])
+// canvas 只作「结果落地」信号：侧栏画布列表读 snapshot.at 作为 refreshToken，
+// 画布卡写一次就能立即重读目录，不必等 30 秒轮询或用户手点刷新。
+const KINDS = /** @type {const} */ (['metrics', 'gov', 'memory', 'dream', 'canvas'])
 /** 允许被开关的四态 key（与 coderef-dsh/src/context/four-states.js 的 STATE_KEYS 一致）。 */
 const STATE_KEYS = /** @type {const} */ (['audit', 'report', 'governance', 'innovation'])
 const MAX_TEXT = 32 * 1024
@@ -32,7 +34,7 @@ const bySession = new Map()
 const listeners = new Set()
 
 const empty = () => ({
-  metrics: null, gov: null, memory: null, dream: null, observations: [],
+  metrics: null, gov: null, memory: null, dream: null, canvas: null, observations: [],
   states: null, testEnv: null,
   // 四态开关：跟着会话快照走（这样刷新/水合都还在），并由全局记录播种。
   statePrefs: { hidden: readGlobalHidden() },
@@ -153,7 +155,7 @@ function parseSnapshot(raw) {
   if (parsed.statePrefs !== undefined && parsed.statePrefs !== null) {
     snap.statePrefs = normalizePrefs(parsed.statePrefs)
   }
-  if (!snap.metrics && !snap.gov && !snap.memory && snap.at === 0) return null
+  if (!snap.metrics && !snap.gov && !snap.memory && !snap.canvas && snap.at === 0) return null
   return snap
 }
 
