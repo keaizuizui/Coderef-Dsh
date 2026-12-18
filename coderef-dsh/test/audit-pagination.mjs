@@ -10,7 +10,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { createKernelTool } from '../src/tools/factory.js'
-import { auditToolSpec } from '../src/tools/declarations/audit.js'
+import {
+  assertAuditResult,
+  auditToolSpec,
+  locateFindings,
+  shape,
+  shapeFindingsPage,
+} from '../src/tools/declarations/audit.js'
 
 let passed = 0
 const check = async (label, fn) => { await fn(); passed += 1; console.log(`  ok  ${label}`) }
@@ -212,6 +218,103 @@ try {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  console.log('\n# blocked：内核前置闸门拒绝执行（issue C2）')
+  // 夹具字段照内核 preconditions.blocked_result() 的真实返回体转录：
+  // status/gate/reason/owner_actions + envelope.blocked_by[].human。
+  const blockedReason = '记忆契约已安装，但本次会话尚未 recover；先调用 '
+    + 'coderef_operation_memory(action=recover) 再继续'
+  const blocked = {
+    status: 'blocked',
+    tool: 'coderef_audit',
+    gate: 'G-E',
+    reason: blockedReason,
+    owner_actions: { consumer: ['coderef_operation_memory(action=recover)'] },
+    envelope: {
+      verdict: `调用未执行：${blockedReason}`,
+      usable_for_decisions: false,
+      blocked_by: [{ id: 'G-E', owner: 'consumer', human: blockedReason }],
+      owner_actions: { coderef: [], consumer: ['coderef_operation_memory(action=recover)'] },
+      cannot_conclude: ['本次调用的任何结论（工具未执行）'],
+      guardrails: ['blocked 是事实：先补齐前置动作再重试；不要把它当工具故障'],
+    },
+  }
+
+  await check('正例：blocked 被断言判否，原因取 blocked_by[].human 与 consumer 动作', () => {
+    const verdict = assertAuditResult(blocked)
+    assert.equal(verdict.ok, false)
+    assert.match(verdict.reason, /status=blocked/)
+    assert.match(verdict.reason, /G-E/)
+    assert.ok(verdict.reason.includes(blockedReason), 'reason 保留内核原文')
+    assert.match(verdict.reason, /先执行 coderef_operation_memory\(action=recover\)/)
+    assert.doesNotMatch(verdict.reason, /既无 report 也无 file_path/)
+  })
+  await check('正例：blocked 渲染成「本次无报告，不可评」，不是「结果较大已落盘」', () => {
+    const text = shape(blocked, {}, root)
+    assert.match(text, /审计未执行/)
+    assert.match(text, /本次无报告，不可评/)
+    assert.ok(text.includes(blockedReason), '渲染保留内核原因')
+    assert.match(text, /先执行 coderef_operation_memory\(action=recover\)/)
+    assert.doesNotMatch(text, /结果较大/)
+    assert.doesNotMatch(text, /已落盘/)
+    assert.doesNotMatch(text, /请用 read/)
+  })
+  await check('正例：blocked 下 detail=findings 也不假装有报告或明细', () => {
+    const text = shape(blocked, { detail: 'findings' }, root)
+    assert.match(text, /不可评/)
+    assert.doesNotMatch(text, /结果较大/)
+    assert.doesNotMatch(text, /请用 read/)
+    assert.doesNotMatch(text, /\[审计明细\]/)
+  })
+  await check('反例：正常完成报告不被误判成 blocked', () => {
+    const verdict = assertAuditResult({ status: 'completed', report: '# 报告' })
+    assert.equal(verdict.ok, true)
+    const text = shape({ status: 'completed', report: '# 报告' }, {}, root)
+    assert.doesNotMatch(text, /blocked|未执行|不可评/)
+  })
+  await check('反例：blocked 缺 envelope 时仍按 reason 判否，不落到通用空壳文案', () => {
+    const verdict = assertAuditResult({ status: 'blocked', reason: '记忆契约已安装但未恢复' })
+    assert.equal(verdict.ok, false)
+    assert.match(verdict.reason, /记忆契约已安装但未恢复/)
+    assert.doesNotMatch(verdict.reason, /既无 report 也无 file_path/)
+    const text = shape({ status: 'blocked', reason: '记忆契约已安装但未恢复' }, {}, root)
+    assert.match(text, /记忆契约已安装但未恢复/)
+    assert.doesNotMatch(text, /结果较大/)
+  })
+
+  console.log('\n# locateFindings：先解包再定位（issue C3）')
+  const envelope = (spillPath, chars = 2048) => ({
+    note: '结果较大，已落盘（避免 MCP 转义膨胀）。请用 Read 读取文件内容。',
+    file_path: spillPath,
+    chars,
+  })
+  await check('正例：直接传协议层 spill 信封也能定位到本次明细（与 shape 同口径）', () => {
+    const spillPath = join(root, 'mcp_out', 'locate_spill.json')
+    mkdirSync(join(root, 'mcp_out'), { recursive: true })
+    writeFileSync(spillPath, JSON.stringify({
+      status: 'completed',
+      tool: 'coderef_audit',
+      report: '# 报告正文\nFULL REPORT SHOULD NOT LEAK\n',
+      report_path: reportPath,
+      summary: { total_files: 9, total_lines: 100, findings: 4 },
+    }), 'utf8')
+    const located = locateFindings(envelope(spillPath), root)
+    assert.equal(located.path, findingsPath)
+    assert.equal(located.source, 'hash')
+  })
+  await check('反例：落盘文件读不回时，不因为「有一个路径」就报找到了明细', () => {
+    const located = locateFindings(envelope(join(root, 'mcp_out', 'missing.json')), root)
+    assert.equal(located.path, null)
+    assert.equal(located.source, 'none')
+  })
+  await check('反例：明细页在 spill 读不回时只说「已落盘但读不回」，不要求模型解析原始文件', () => {
+    const text = shapeFindingsPage(
+      envelope(join(root, 'mcp_out', 'missing.json')), { detail: 'findings' }, root)
+    assert.match(text, /已落盘但读不回/)
+    assert.doesNotMatch(text, /请用 read/)
+    assert.doesNotMatch(text, /结果较大/)
+    assert.doesNotMatch(text, /\[审计明细\]/)
   })
 } finally {
   rmSync(root, { recursive: true, force: true })

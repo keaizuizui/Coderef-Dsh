@@ -14,7 +14,7 @@
  * against the shape the kernel actually returns.
  */
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url'
 import { createBackend } from '../src/backend/client.js'
 import { createKernelTool, createKernelTools } from '../src/tools/factory.js'
 import { createAuditToolDefinition } from '../src/tools/audit.js'
+import { scanToolSpec } from '../src/tools/declarations/scan.js'
 import { createKernelToolDefinitions, KERNEL_TOOL_SPECS } from '../src/tools/registry.js'
 import { resolveKernelPython } from './helpers/kernel-python.mjs'
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
@@ -318,6 +319,8 @@ console.log('\n# audit on the factory')
     assert.match(value.report, /共 3 条发现/)
     assert.match(value.report, /按检测器 tier/)
     assert.doesNotMatch(value.report, /发现 3 个问题/, '报告正文不应整段塞进上下文')
+    // 反例：正常报告不能被 blocked 分支吞掉或改写成「不可评」。
+    assert.doesNotMatch(value.report, /blocked|不可评|未执行/)
   })
 }
 
@@ -346,14 +349,75 @@ console.log('\n# audit on the factory')
 }
 
 {
+  // 读不回的落盘信封不是报告：不能再说「结果较大已落盘，请去读」。
   const backend = fakeBackend({ status: 'completed', file_path: '/tmp/report.md', chars: 13268 })
   const audit = createAuditToolDefinition({ backend, projectRoot: () => '/project' })
   const value = await audit.execute({}, {})
 
-  await check('still surfaces a spilled audit result by path', () => {
-    assert.match(value.report, /13268/)
+  await check('an unreadable audit spill degrades to 不可评, not a report pointer', () => {
+    assert.match(value.report, /本次无报告，不可评/)
     assert.match(value.report, /\/tmp\/report\.md/)
-    assert.match(value.report, /不要凭记忆复述/)
+    assert.match(value.report, /13268/)
+    assert.doesNotMatch(value.report, /请用 read 工具读取该文件/)
+  })
+}
+
+{
+  // 可读的落盘信封：读回真实载荷后再判，摘要里的计数才是真数。
+  const dir = mkdtempSync(join(tmpdir(), 'coderef-audit-spill-'))
+  try {
+    const spillPath = join(dir, 'result_spill.json')
+    writeFileSync(spillPath, JSON.stringify({
+      status: 'completed',
+      tool: 'coderef_audit',
+      report: '# 报告',
+      report_path: '/project/.coderef/report/coderef_audit_abcdef12_20261217_101010.md',
+      summary: { total_files: 3, total_lines: 30, findings: 2, high: 1, medium: 1, low: 0 },
+    }), 'utf8')
+    const backend = fakeBackend({ note: '结果较大，已落盘。', file_path: spillPath, chars: 2048 })
+    const audit = createAuditToolDefinition({ backend, projectRoot: () => '/project' })
+    const value = await audit.execute({}, {})
+
+    await check('a readable audit spill is unwrapped before it is judged', () => {
+      assert.match(value.report, /审计完成：3 个文件 \/ 30 行/)
+      assert.match(value.report, /共 2 条发现/)
+      assert.doesNotMatch(value.report, /本次无报告/)
+      assert.doesNotMatch(value.report, /结果较大/)
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+{
+  // blocked 是内核前置闸门的明确拒绝：没有报告，也不是「结果较大」。
+  const blockedReason = '记忆契约已安装，但本次会话尚未 recover；先调用 '
+    + 'coderef_operation_memory(action=recover) 再继续'
+  const backend = fakeBackend({
+    status: 'blocked',
+    tool: 'coderef_audit',
+    gate: 'G-E',
+    reason: blockedReason,
+    owner_actions: { consumer: ['coderef_operation_memory(action=recover)'] },
+    envelope: {
+      usable_for_decisions: false,
+      blocked_by: [{ id: 'G-E', owner: 'consumer', human: blockedReason }],
+      owner_actions: { coderef: [], consumer: ['coderef_operation_memory(action=recover)'] },
+      guardrails: ['blocked 是事实：先补齐前置动作再重试；不要把它当工具故障'],
+    },
+  })
+  const audit = createAuditToolDefinition({ backend, projectRoot: () => '/project' })
+
+  await check('a blocked audit fails at the tool face and keeps the kernel reason', async () => {
+    await assert.rejects(() => audit.execute({}, {}), error => {
+      const message = String(error.message)
+      assert.match(message, /未通过内容断言/)
+      assert.match(message, /status=blocked/)
+      assert.match(message, /G-E/)
+      assert.match(message, /先执行 coderef_operation_memory\(action=recover\)/)
+      assert.doesNotMatch(message, /结果较大/)
+      return true
+    })
   })
 }
 
@@ -369,6 +433,53 @@ console.log('\n# audit on the factory')
       return true
     },
   ))
+}
+
+console.log('\n# scan: a spilled answer is unwrapped before it is judged')
+{
+  const dir = mkdtempSync(join(tmpdir(), 'coderef-scan-spill-'))
+  try {
+    const spillPath = join(dir, 'result_scan.json')
+    writeFileSync(spillPath, JSON.stringify({
+      status: 'completed',
+      tool: 'coderef_scan',
+      dimension: 'td',
+      project_path: dir,
+      findings: [{ tier: 'high', severity: 'high', title: '过长函数', file: 'a.js', line: 3 }],
+      summary: { total_files: 1, total_lines: 5, findings: 1, high: 1, medium: 0, low: 0 },
+      errors: [],
+    }), 'utf8')
+    const backend = fakeBackend({ note: '结果较大，已落盘。', file_path: spillPath, chars: 4096 })
+    const { call } = createKernelTool(scanToolSpec({ backend, projectRoot: '/project', timeoutMs: 1000 }))
+    const outcome = await call({ tool: 'td' })
+
+    await check('正例：spill 读回后按真结论通过，不是 status=null 假失败', () => {
+      assert.equal(outcome.isError, false)
+      assert.doesNotMatch(outcome.content[0].text, /扫描未完成/)
+    })
+    await check('正例：渲染的是解包后的条数', () => {
+      assert.match(outcome.content[0].text, /：1 条发现/)
+      assert.match(outcome.content[0].text, /过长函数/)
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+{
+  const missing = join(tmpdir(), `coderef-scan-missing-${process.pid}.json`)
+  const backend = fakeBackend({ note: '结果较大，已落盘。', file_path: missing, chars: 8192 })
+  const { call } = createKernelTool(scanToolSpec({ backend, projectRoot: '/project', timeoutMs: 1000 }))
+  const outcome = await call({ tool: 'td' })
+
+  await check('反例：落盘读不回时 fail-closed，并明说「已落盘但读不回」', () => {
+    assert.equal(outcome.isError, true)
+    assert.match(outcome.content[0].text, /已落盘但读不回/)
+  })
+  await check('反例：读不回既不是扫描失败，也不是 0 条发现', () => {
+    assert.doesNotMatch(outcome.content[0].text, /扫描未完成/)
+    assert.doesNotMatch(outcome.content[0].text, /：\d+ 条发现/)
+  })
 }
 
 console.log('\n# the registry')

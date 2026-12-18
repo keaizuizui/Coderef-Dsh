@@ -142,6 +142,65 @@ async function main() {
     assert.doesNotMatch(text, /审计报告/, '明细分页不夹带整份报告')
   })
 
+  // 1c. 真内核 blocked：项目已安装记忆契约但本会话未 recover（G-E）。
+  // 这是 issue C2 的原始触发条件：内核没有产出报告，插件必须原样说出原因，
+  // 不能渲染成「结果较大已落盘」。
+  const gateRoot = mkdtempSync(join(tmpdir(), 'coderef-audit-gate-'))
+  writeFileSync(join(gateRoot, 'app.js'), 'export function run(x) { return x }\n', 'utf8')
+  writeFileSync(join(gateRoot, 'AGENTS.md'), [
+    '<!-- CODEREF-MEMORY-RULE:START version=1 -->',
+    '## CodeRef 记忆契约（测试夹具）',
+    '<!-- CODEREF-MEMORY-RULE:END -->',
+  ].join('\n'), 'utf8')
+  const gateBackend = createBackend({
+    command: python,
+    args: ['-m', 'core.mcp_server'],
+    cwd: home,
+    env: { CODEREF_TOOL_PROFILE: 'lite', CODEREF_AUTO_SETUP: '0', PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
+    timeoutMs: 60_000,
+  })
+  let blocked
+  try {
+    if (!await gateBackend.start()) throw new Error(gateBackend.error || 'blocked-path kernel did not start')
+    blocked = await gateBackend.call(
+      'coderef_audit', { project_path: gateRoot, background: false }, { timeoutMs: 60_000 })
+  } finally {
+    gateBackend.close()
+  }
+
+  await check('真内核 blocked（G-E）被识别，原因与 consumer 动作原样透传', () => {
+    assert.equal(blocked.status, 'blocked')
+    assert.equal(blocked.tool, 'coderef_audit')
+    assert.equal(blocked.gate, 'G-E')
+    assert.ok(Array.isArray(blocked.envelope.blocked_by), 'blocked_by 必须是数组')
+    const human = blocked.envelope.blocked_by[0].human
+    assert.match(human, /coderef_operation_memory\(action=recover\)/)
+
+    const verdict = spec.assert(blocked)
+    assert.equal(verdict.ok, false)          // 内核拒绝执行 ≠ 审计完成
+    assert.match(verdict.reason, /status=blocked/)
+    assert.match(verdict.reason, /G-E/)
+    assert.ok(verdict.reason.includes(human), 'reason 保留内核 blocked_by[].human')
+    assert.match(verdict.reason, /先执行 coderef_operation_memory\(action=recover\)/)
+    assert.doesNotMatch(verdict.reason, /既无 report 也无 file_path/)
+  })
+
+  await check('真内核 blocked 渲染成「本次无报告，不可评」，不报成结果较大', () => {
+    const text = spec.render(blocked).map(b => b.text).join('\n')
+    assert.match(text, /本次无报告，不可评/)
+    assert.match(text, /未执行/)
+    assert.ok(text.includes(blocked.envelope.blocked_by[0].human), '渲染保留内核原因')
+    assert.doesNotMatch(text, /结果较大/)
+    assert.doesNotMatch(text, /请用 read/)
+    assert.doesNotMatch(text, /已落盘/)
+  })
+
+  await check('反例：真内核成功审计不被误判成 blocked', () => {
+    const verdict = spec.assert(raw)
+    assert.equal(verdict.ok, true)
+    assert.doesNotMatch(spec.render(raw).map(b => b.text).join('\n'), /status=blocked|本次无报告/)
+  })
+
   // 2. 真内核失败返回（非法 strategy，mcp_server.py:1051-1055）→ 如实降级，不输出报告.
   // Use a FRESH kernel process: reusing the one that just ran a full audit
   // intermittently blocks >60s on the next tools/call (same-process kernel

@@ -23,6 +23,7 @@
 import { createKernelTool } from '../factory.js'
 import { createFpMatcher } from '../../report/fp-store.js'
 import { isKnownFalsePositiveRule, ruleIdOfTitle } from '../../report/known-false-positives.js'
+import { unwrapSpill } from './spill.js'
 
 /** 内核支持的 11 个维度。与内核 `tools_manifest._SINGLE_TOOL_LABELS` 同源。 */
 export const SCAN_DIMENSIONS = [
@@ -115,12 +116,29 @@ export function scanToolSpec({ backend, projectRoot, timeoutMs = 300_000 }) {
 /**
  * 内容断言：0 条发现是合法结论，扫描没跑成不是。
  *
+ * 大结果会被协议层 spill 成 `{note,file_path,chars}`：信封里没有 status /
+ * dimension / findings，直接断言只会得到「扫描未完成（status=null）」的假失败，
+ * 而磁盘上其实已经有结论。所以先读回载荷再判；读不回来时 fail-closed，
+ * 但必须说清是「已落盘但读不回」——不能报成扫描失败，也不能报成 0 条。
+ *
  * @param {any} result 内核返回体
  * @returns {{ ok: boolean, reason?: string, summary?: string }}
  */
 export function assertScan(result) {
   if (!isObject(result)) {
     return { ok: false, reason: '内核返回的不是结构化对象，无法判断扫描是否真的跑过' }
+  }
+  const spillPath = spillPathOf(result)
+  const payload = unwrapSpill(result)
+  if (payload !== null) {
+    result = payload
+  } else if (spillPath.length > 0) {
+    return {
+      ok: false,
+      reason: `内核结果已落盘但读不回：${spillPath}`
+        + (Number.isFinite(result.chars) ? `（${result.chars} 字符）` : '')
+        + '；扫描可能已经跑完，但载荷读不回来，既不能报成扫描失败，也不能当成 0 条发现',
+    }
   }
   if (result.status === 'error') {
     return { ok: false, reason: `内核明确报错，扫描未完成：${String(result.error ?? '未知错误')}` }
@@ -182,6 +200,23 @@ export function assertScan(result) {
  * @returns {Array<{ type: string, text: string }>}
  */
 export function renderScan(result, projectRoot = '') {
+  // 与 assertScan 同源：信封先解包。读不回来时明说「已落盘但读不回」，
+  // 不能渲染成 0 条发现——那会被读成「扫描跑完且没发现问题」。
+  const spillPath = spillPathOf(result)
+  const payload = unwrapSpill(result)
+  if (payload !== null) {
+    result = payload
+  } else if (spillPath.length > 0) {
+    return [{
+      type: 'text',
+      text: [
+        `单维度审计结果已落盘但读不回：${spillPath}`
+          + (Number.isFinite(result?.chars) ? `（${result.chars} 字符）` : ''),
+        '本次不给结论：载荷读不回来时既不能当成扫描失败，也不能当成 0 条发现。',
+        '请确认该落盘文件可读且未损坏，或重跑一次 coderef_scan。',
+      ].join('\n'),
+    }]
+  }
   const summary = isObject(result?.summary) ? result.summary : {}
   const findings = Array.isArray(result?.findings) ? result.findings : []
   const dimension = typeof result?.dimension === 'string' ? result.dimension : '?'
@@ -247,6 +282,11 @@ function matchSafe(matcher, method, finding) {
   } catch {
     return null
   }
+}
+
+/** 协议层 spill 信封的落盘路径；不是信封时返回空串。 */
+function spillPathOf(result) {
+  return typeof result?.file_path === 'string' && result.file_path.length > 0 ? result.file_path : ''
 }
 
 /**

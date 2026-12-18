@@ -145,20 +145,38 @@ export function auditToolSpec({ backend, projectRoot, timeoutMs = 600_000 }) {
  * The content assertion for an audit answer.
  *
  * The kernel's answers are not uniform: a finished audit carries `report`, a
- * large one carries `file_path` and spills to disk, and a failed one carries
- * `error` or `status:'error'`. Anything else is the silent-empty shape — the
- * kernel said nothing about the audit at all — and it must not be shown to
+ * large one carries `file_path` and spills to disk, a gate refusal carries
+ * `status:'blocked'` plus the reason in `envelope.blocked_by`, and a failed one
+ * carries `error` or `status:'error'`. Anything else is the silent-empty shape —
+ * the kernel said nothing about the audit at all — and it must not be shown to
  * the model as a completed audit.
+ *
+ * 先解包再判：协议层 spill 信封里没有 status/report，只有 file_path；不先解包
+ * 时 blocked 的真实原因（`blocked_by[].human`）会被整体丢掉，只剩一句
+ * 「既无 report 也无 file_path」。
  *
  * @param {any} result the kernel answer
  * @returns {{ ok: boolean, reason?: string, summary?: string }}
  */
 export function assertAuditResult(result) {
+  const payload = unwrapAuditSpill(result)
+  if (payload !== null) result = payload
   const kernelError = kernelErrorReason(result)
   if (kernelError !== null) return { ok: false, reason: kernelError }
   if (result !== null && typeof result === 'object') {
+    // blocked 是内核的明确拒绝（前置闸门），不是「结果较大已落盘」：
+    // 原样透传闸门原因与 consumer 动作，按失败处理，绝不渲染成审计结论。
+    if (result.status === 'blocked') {
+      return { ok: false, reason: blockedReasonText(result) }
+    }
     if (typeof result.report === 'string' && result.report.length > 0) {
       return { ok: true, summary: '审计完成，已返回报告' }
+    }
+    if (typeof result.report_path === 'string' && result.report_path.length > 0) {
+      return { ok: true, summary: '审计完成，报告已落盘' }
+    }
+    if (isObject(result.summary) && typeof result.summary.findings === 'number') {
+      return { ok: true, summary: `审计完成，共 ${result.summary.findings} 条发现` }
     }
     if (typeof result.file_path === 'string' && result.file_path.length > 0) {
       return { ok: true, summary: '审计完成，结果已落盘' }
@@ -171,6 +189,52 @@ export function assertAuditResult(result) {
     ok: false,
     reason: '内核返回既无 report 也无 file_path，也不是明确的 error，无法判断审计是否真的执行过',
   }
+}
+
+/**
+ * blocked 返回体 → 一句完整的人话原因（闸门 + 内核原文 + consumer 动作）。
+ *
+ * 字段来源与内核 `preconditions.blocked_result()` 一致：
+ * `envelope.blocked_by[].human` / `reason` / `owner_actions.consumer`。
+ *
+ * @param {any} response 内核 blocked 返回体
+ * @returns {string}
+ */
+export function blockedReasonText(response) {
+  const envelope = isObject(response?.envelope) ? response.envelope : {}
+  const blockedBy = Array.isArray(envelope.blocked_by) ? envelope.blocked_by : []
+  const humans = []
+  for (const item of blockedBy) {
+    const human = typeof item?.human === 'string' && item.human.trim().length > 0 ? item.human.trim() : ''
+    if (human.length > 0 && !humans.includes(human)) humans.push(human)
+  }
+  const flatReason = typeof response?.reason === 'string' && response.reason.trim().length > 0
+    ? response.reason.trim() : ''
+  if (humans.length === 0 && flatReason.length > 0) humans.push(flatReason)
+  const gateIds = blockedBy
+    .map(item => (typeof item?.id === 'string' && item.id.length > 0 ? item.id : ''))
+    .filter(id => id.length > 0)
+  const gate = typeof response?.gate === 'string' && response.gate.length > 0
+    ? response.gate
+    : gateIds.join('/')
+  // 与 `shape()` 共用同一个状态判定，说明这是内核拒绝执行而不是工具故障。
+  const reason = humans.length > 0 ? humans.join('；') : '内核未说明未执行原因'
+  const actions = consumerActionsOf(response)
+  return `内核拒绝执行（status=blocked${gate.length > 0 ? `，闸门 ${gate}` : ''}）：${reason}`
+    + (actions.length > 0 ? `；下一步：${actions.map(action => `先执行 ${action}`).join('；')}` : '')
+    + '。这不是工具故障，也不是 0 条发现；补齐前置动作后重试。'
+}
+
+/** blocked 信封里要求 consumer 执行的动作（信封优先，兼容顶层同名结构）。 */
+function consumerActionsOf(response) {
+  const actions = []
+  for (const set of [response?.envelope?.owner_actions, response?.owner_actions]) {
+    const list = isObject(set) && Array.isArray(set.consumer) ? set.consumer : []
+    for (const action of list) {
+      if (typeof action === 'string' && action.length > 0 && !actions.includes(action)) actions.push(action)
+    }
+  }
+  return actions
 }
 
 /**
@@ -193,6 +257,10 @@ export function shape(response, args = {}, projectRoot = '') {
   const payload = unwrapAuditSpill(response)
   if (payload !== null) response = payload
 
+  // blocked 是内核前置闸门的明确拒绝：没有报告、没有落盘，
+  // 不能走「结果较大已落盘」那条分支（那是与事实相反的渲染）。
+  if (response.status === 'blocked') return shapeBlocked(response)
+
   if (response.status === 'error' || (typeof response.error === 'string' && response.error.length > 0)) {
     return `审计失败：${response.error ?? '内核未说明原因'}`
   }
@@ -205,6 +273,41 @@ export function shape(response, args = {}, projectRoot = '') {
     return shapeReportBody(response, fp)
   }
   return shapeAuditSummary(response, projectRoot, fp)
+}
+
+/**
+ * blocked 分支：内核没有执行审计，因此没有报告可评。
+ *
+ * 原因原样取自内核 `envelope.blocked_by[].human` / `reason`，并给出
+ * `owner_actions.consumer` 的下一步；同时说清「不是落盘结果」，
+ * 避免模型把「先 recover 再重试」误读成「去读一个不存在的落盘文件」。
+ *
+ * @param {any} response 内核 blocked 返回体
+ * @returns {string}
+ */
+export function shapeBlocked(response) {
+  const envelope = isObject(response?.envelope) ? response.envelope : {}
+  const blockedBy = Array.isArray(envelope.blocked_by) ? envelope.blocked_by : []
+  const lines = ['审计未执行（内核前置闸门 blocked）：本次无报告，不可评。']
+  for (const item of blockedBy) {
+    const human = typeof item?.human === 'string' && item.human.trim().length > 0 ? item.human.trim() : ''
+    if (human.length === 0) continue
+    const gate = typeof item?.id === 'string' && item.id.length > 0 ? `（${item.id}）` : ''
+    lines.push(`- 被阻塞${gate}：${human}`)
+  }
+  if (blockedBy.length === 0 && typeof response?.reason === 'string' && response.reason.length > 0) {
+    lines.push(`- 原因：${response.reason}`)
+  }
+  const actions = consumerActionsOf(response)
+  if (actions.length > 0) {
+    lines.push(`下一步（consumer）：${actions.map(action => `先执行 ${action}`).join('；')}`)
+  }
+  const guardrails = Array.isArray(envelope.guardrails)
+    ? envelope.guardrails.filter(text => typeof text === 'string' && text.length > 0)
+    : []
+  for (const guardrail of guardrails) lines.push(`注意：${guardrail}`)
+  lines.push('这不是落盘结果：内核没有执行审计，也没有可读报告；补齐上面的前置动作后重试 coderef_audit。')
+  return lines.join('\n')
 }
 
 /**
@@ -254,13 +357,23 @@ function knownRuleIds(fp) {
 export function shapeReportBody(response, fp = { matcher: null, error: '' }) {
   const extraRules = ruleLevelEntries(fp)
   if (typeof response.report !== 'string' || response.report.length === 0) {
-    return [
-      `结果较大（${response.chars ?? '?'} 字符），内核已落盘：`,
-      typeof response.file_path === 'string' && response.file_path.length > 0
-        ? response.file_path : '（内核未返回路径）',
-      '请用 read 工具读取该文件；不要凭记忆复述审计结论。',
-      `已知误报规则（读到对应条目时按 known_false_positive 处理）：${knownRuleIds(fp).join('、')}`,
-    ].join('\n') + fpErrorNote(fp)
+    // 没有报告就是不可评：旧文案「结果较大（? 字符），内核已落盘 … 请用 read」
+    // 在 blocked / 空壳返回上都是假事实，会把模型引去读一个不存在的文件。
+    // 认 unwrapAuditSpill 带出的 spill_file_path / spill_chars（直接传原始信封时
+    // 退回 file_path / chars），只作为事实说明，不要求模型去解析原始落盘文件。
+    const spillPath = typeof response.spill_file_path === 'string' && response.spill_file_path.length > 0
+      ? response.spill_file_path
+      : (typeof response.file_path === 'string' && response.file_path.length > 0 ? response.file_path : '')
+    const spillChars = Number.isFinite(response.spill_chars) ? response.spill_chars
+      : (Number.isFinite(response.chars) ? response.chars : null)
+    const lines = ['本次无报告，不可评：内核返回体里没有 report，读回的载荷里也没有报告。']
+    if (spillPath.length > 0) {
+      lines.push(`内核返回体整体落盘：${spillPath}${spillChars !== null ? `（${spillChars} 字符）` : ''}`
+        + '；声明层没有从中取到报告，不把它当审计结论。')
+    }
+    lines.push(`已知误报规则（读到对应条目时按 known_false_positive 处理）：${knownRuleIds(fp).join('、')}`)
+    lines.push('若内核给出了 blocked/错误原因，先补齐前置动作再重试；不要凭记忆复述审计结论。')
+    return lines.join('\n') + fpErrorNote(fp)
   }
 
   const head = response.status === 'completed' ? '' : `[${response.status ?? '?'}] `
@@ -439,6 +552,9 @@ function reportTextOf(response) {
  */
 function unwrapAuditSpill(response) {
   if (typeof response?.file_path !== 'string' || response.file_path.length === 0) return null
+  // 已经解过包（载荷上带 spill_file_path）：不再解第二次，避免把报告自身的
+  // file_path 误当成另一层信封。
+  if (typeof response.spill_file_path === 'string' && response.spill_file_path.length > 0) return null
   if (typeof response.report === 'string' || isObject(response.summary)) return null
   const payload = unwrapSpill(response)
   if (payload === null) return null
@@ -462,13 +578,18 @@ export function shapeFindingsPage(response, args = {}, projectRoot = '', fp = { 
   const located = locateFindings(response, projectRoot)
   const findingsPath = located.path
   if (findingsPath === null) {
-    const spill = typeof response?.file_path === 'string' && response.file_path.length > 0
-      ? response.file_path : ''
+    // 落盘信封读不回来时不给明细，也不把「去 read 原始落盘文件」当出路：
+    // 那份文件正是声明层读不回来的同一份，模型解析它既越权也无法核验归属。
+    const spill = typeof response?.spill_file_path === 'string' && response.spill_file_path.length > 0
+      ? response.spill_file_path
+      : (typeof response?.file_path === 'string' && response.file_path.length > 0 ? response.file_path : '')
     if (spill.length > 0) {
+      const chars = Number.isFinite(response?.spill_chars) ? response.spill_chars
+        : (Number.isFinite(response?.chars) ? response.chars : null)
       return [
-        `结果较大（${response.chars ?? '?'} 字符），内核已落盘：`,
-        spill,
-        '请用 read 工具读取该文件；不要凭记忆复述审计结论。',
+        `内核返回体已落盘但读不回：${spill}${chars !== null ? `（${chars} 字符）` : ''}`,
+        '本次不给明细：载荷读不回来时无法确认其中的 findings 归属本次审计，'
+          + '也不要求模型去解析原始落盘文件。',
         `已知误报规则（读到对应条目时按 known_false_positive 处理）：${knownRuleIds(fp).join('、')}`,
       ].join('\n') + fpErrorNote(fp)
     }
@@ -583,7 +704,17 @@ function matchSafe(matcher, method, finding) {
  * }}
  */
 export function locateFindings(response, projectRoot = '') {
+  // 调用方可能把内核原始返回（协议层 spill 信封）直接传进来：在函数内解包，
+  // 与 shape() 同一口径。否则同一次审计会因「调用方有没有先解包」得出
+  // 有明细 / 无法核验归属 两种结论。`spill_file_path` 标记的是已解包的载荷，
+  // unwrapAuditSpill 不会重复解包。
+  const payload = unwrapAuditSpill(response)
+  if (payload !== null) response = payload
   const scanTs = scanTsOf(response)
+  // 返回体若来自落盘信封，定位失败时把来历说清：不是载荷被截断，而是这份
+  // 载荷里确实没有能证明归属的明细。
+  const spillNote = typeof response?.spill_file_path === 'string' && response.spill_file_path.length > 0
+    ? `（返回体由落盘信封 ${response.spill_file_path} 解包而来）` : ''
   const explicit = typeof response?.findings_path === 'string' && response.findings_path.length > 0
     ? response.findings_path : ''
   if (explicit.length > 0 && existsSync(explicit)) {
@@ -600,7 +731,7 @@ export function locateFindings(response, projectRoot = '') {
     return {
       path: null,
       source: 'none',
-      reason: '既没有项目根，报告路径也不是内核命名，无法定位明细文件',
+      reason: `既没有项目根，报告路径也不是内核命名，无法定位明细文件${spillNote}`,
       mtimeMs: null,
       scanTs,
     }
@@ -621,7 +752,7 @@ export function locateFindings(response, projectRoot = '') {
     return {
       path: null,
       source: 'none',
-      reason: `${what}，该目录下也没有任何 audit_findings_*.json`,
+      reason: `${what}，该目录下也没有任何 audit_findings_*.json${spillNote}`,
       mtimeMs: null,
       scanTs,
     }
@@ -635,7 +766,7 @@ export function locateFindings(response, projectRoot = '') {
       path: null,
       source: 'none',
       reason: `${what}；回退候选 ${latestName} 无法核验归属`
-        + '（内核没有返回本次扫描时间 evidence.scan_ts），不拿它当本次产物',
+        + `（内核没有返回本次扫描时间 evidence.scan_ts），不拿它当本次产物${spillNote}`,
       mtimeMs: mtimeOf(latest),
       scanTs,
     }
@@ -646,7 +777,7 @@ export function locateFindings(response, projectRoot = '') {
       path: null,
       source: 'none',
       reason: `${what}；回退候选 ${latestName} 的 mtime `
-        + `${formatStamp(mtimeMs)} 早于本次扫描时间 ${scanTs}，不拿旧产物当本次明细`,
+        + `${formatStamp(mtimeMs)} 早于本次扫描时间 ${scanTs}，不拿旧产物当本次明细${spillNote}`,
       mtimeMs,
       scanTs,
     }

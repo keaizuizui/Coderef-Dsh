@@ -173,9 +173,11 @@ check('没有误报命中时 text 与 report 一致（不破坏既有契约）',
   assert.equal(shape({ status: 'completed', report: clean }), clean)
 })
 
-check('报告落盘分支给出规则清单，模型知道读回后按什么处理', () => {
+check('报告读不回时兜底为「本次无报告，不可评」，不再要求去 read 原始落盘文件', () => {
   const text = shape({ status: 'completed', file_path: '/tmp/report.md', chars: 9999 })
-  assert.match(text, /read 工具/)
+  assert.match(text, /本次无报告，不可评/)
+  assert.match(text, /内核返回体整体落盘：\/tmp\/report\.md（9999 字符）/)
+  assert.doesNotMatch(text, /请用 read 工具读取该文件/)
   assert.match(text, /AGENT-SEC-36/)
   assert.match(text, /IRON-SEC-01/)
 })
