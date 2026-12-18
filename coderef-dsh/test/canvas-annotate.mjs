@@ -166,7 +166,7 @@ await check('8. 工具入口：propose / apply 两个动作都能用，且拒绝
   assert.match(selfSigned.report, /确认门没有接上/)
 
   const unknown = await tool.execute({ action: 'delete' })
-  assert.match(unknown.report, /action 必须是 propose \/ apply/)
+  assert.match(unknown.report, /action 必须是 propose \/ ask \/ apply/)
 })
 
 /** 造一套真实确认门：人侧来源只从 askTimed 记录进 answeredBy。 */
@@ -339,6 +339,88 @@ await check('10. 旧确认绑在旧草案上：拿它写新草案必须被拒', 
   }, { agent: { session: { id: 's-stale' } } })
   assert.match(fresh.report, /目标架构已写回/)
   assert.equal(JSON.parse(readFileSync(archPath, 'utf8')).annotation.confirmationId, secondStage)
+})
+
+await check('11b. ask：确认门真的问了人，拿到 id 才能 apply；没有提问通道/跳过都拿不到', async () => {
+  const toolRoot = mkdtempSync(join(tmpdir(), 'coderef-canvas-annotate-ask-'))
+  process.on('exit', () => rmSync(toolRoot, { recursive: true, force: true }))
+  mkdirSync(join(toolRoot, '.coderef', 'canvas'), { recursive: true })
+  writeFileSync(join(toolRoot, '.coderef', 'canvas', 'boards.json'), JSON.stringify(model, null, 2))
+
+  const asked = []
+  const gate = createConfirmationGate({
+    ctx: {
+      logger: { info() {}, warn() {}, debug() {}, error() {} },
+      effect() {},
+      userQuestions: {
+        async askTimed(payload) {
+          asked.push(payload)
+          const question = payload?.questions?.[0]
+          return { answers: [{ id: question?.id, selected: ['确认继续'] }], answeredBy: '张三' }
+        },
+      },
+    },
+    roles: {},
+  })
+  const tool = createCanvasAnnotateTool({ projectRoot: () => toolRoot, confirmation: gate })
+  const exec = { agent: { session: { id: 's-ask' } } }
+
+  const proposed = await tool.execute({ action: 'propose' }, exec)
+  const proposalPath = proposalPathOf(proposed.report)
+  const stage = stageOf(proposed.report)
+  assert.ok(proposalPath && stage)
+
+  const askedResult = await tool.execute({ action: 'ask', proposal_path: proposalPath }, exec)
+  assert.match(askedResult.report, /确认门已记录人的确认/)
+  assert.match(askedResult.report, new RegExp(`confirmation_id：${stage}`))
+  assert.equal(asked.length, 1, 'ask 必须真的走一次 askTimed')
+  assert.ok(
+    asked[0].questions[0].options.some(option => option.label === '确认继续'),
+    '三选一里必须有「确认继续」（另外两个是调整/跳过）',
+  )
+  assert.match(asked[0].questions[0].question, /target-arch-[0-9a-f]+\.json/, '交付物必须是草案文件路径')
+
+  const applied = await tool.execute({ action: 'apply', proposal_path: proposalPath, confirmation_id: stage }, exec)
+  assert.match(applied.report, /目标架构已写回/)
+
+  // 没有 ctx.userQuestions：ask 如实失败，拿不到 id，也不许落 savedBy=human。
+  const noChannelRoot = mkdtempSync(join(tmpdir(), 'coderef-canvas-annotate-nochannel-'))
+  process.on('exit', () => rmSync(noChannelRoot, { recursive: true, force: true }))
+  mkdirSync(join(noChannelRoot, '.coderef', 'canvas'), { recursive: true })
+  writeFileSync(join(noChannelRoot, '.coderef', 'canvas', 'boards.json'), JSON.stringify(model, null, 2))
+  const noChannel = createCanvasAnnotateTool({
+    projectRoot: () => noChannelRoot,
+    confirmation: createConfirmationGate({ ctx: { logger: { warn() {} }, effect() {} }, roles: {} }),
+  })
+  const noChannelExec = { agent: { session: { id: 's-ask' } } }
+  const noChannelProposal = await noChannel.execute({ action: 'propose' }, noChannelExec)
+  const noChannelAsk = await noChannel.execute({
+    action: 'ask', proposal_path: proposalPathOf(noChannelProposal.report),
+  }, noChannelExec)
+  assert.match(noChannelAsk.report, /state=unavailable/)
+  assert.equal(
+    existsSync(join(noChannelRoot, '.coderef', 'target_arch.json')),
+    false,
+    '没有确认就不得写 target_arch',
+  )
+
+  // 人跳过：ask 不产出可用的 confirmation_id。
+  const skipGate = createConfirmationGate({
+    ctx: {
+      logger: { warn() {} }, effect() {},
+      userQuestions: {
+        async askTimed(payload) {
+          const question = payload?.questions?.[0]
+          return { answers: [{ id: question?.id, selected: ['跳过'] }], answeredBy: '张三' }
+        },
+      },
+    },
+    roles: {},
+  })
+  const skipTool = createCanvasAnnotateTool({ projectRoot: () => toolRoot, confirmation: skipGate })
+  const skipped = await skipTool.execute({ action: 'ask', proposal_path: proposalPath }, { agent: { session: { id: 's-skip-ask' } } })
+  assert.match(skipped.report, /state=skipped/)
+  assert.doesNotMatch(skipped.report, /confirmation_id：/)
 })
 
 await check('11. 角色闸：AI 调 action=apply 被拒，人放行；propose 不拦', () => {

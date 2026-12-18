@@ -197,4 +197,61 @@ await check('14. 1024 宽可用：行内可换行、元信息独占一行，没�
   assert.doesNotMatch(css, /\.coderef-canvas-list[^}]*min-width:\s*\d{3,}px/)
 })
 
+await check('15. 会话参数：请求带上 session；返回体 source/fallbackReason 被保留', async () => {
+  let seen = ''
+  const result = await fetchCanvases(async url => {
+    seen = String(url)
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        project: 'p',
+        files: [],
+        source: 'config',
+        fallbackReason: '会话 s-9 没有记录工作目录',
+        revision: 3,
+      }),
+    }
+  }, 's-9')
+  assert.equal(seen, `${CANVAS_ROUTE}?session=s-9`)
+  assert.equal(result.ok, true)
+  assert.equal(result.source, 'config')
+  assert.equal(result.fallbackReason, '会话 s-9 没有记录工作目录')
+  assert.equal(result.revision, 3)
+
+  // 没有会话 id 时不拼查询串（Host 会按配置根解析并标明来源）。
+  let bare = ''
+  await fetchCanvases(async url => {
+    bare = String(url)
+    return { ok: true, status: 200, json: async () => ({ ok: true, files: [] }) }
+  }, '')
+  assert.equal(bare, CANVAS_ROUTE)
+})
+
+await check('16. 来源展示：会话工作区 / 配置根必须可见，配置根带退回原因 title', () => {
+  const session = renderCanvasList({ state: { kind: 'ok', files: normalizeFiles(FILES), source: 'session' }, t: T })
+  const sessionLine = findAll(session, node => node?.props?.className === 'coderef-canvas-list__source')[0]
+  assert.ok(sessionLine, '来源行必须渲染')
+  assert.equal(sessionLine.props['data-source'], 'session')
+  assert.match(textOf(sessionLine), /canvasList\.sourceSession/)
+
+  const config = renderCanvasList({
+    state: { kind: 'empty', files: [], source: 'config', fallbackReason: '会话已关闭' }, t: T,
+  })
+  const configLine = findAll(config, node => node?.props?.className === 'coderef-canvas-list__source')[0]
+  assert.ok(configLine)
+  assert.equal(configLine.props['data-source'], 'config')
+  assert.match(textOf(configLine), /canvasList\.sourceConfig/)
+  assert.equal(configLine.props.title, '会话已关闭')
+})
+
+await check('17. 组件接线：按 sessionId 读清单并订阅 SSE，轮询仍保留为兜底', () => {
+  const source = readFileSync(join(PKG, 'src', 'client', 'canvas-list.js'), 'utf8')
+  assert.match(source, /fetchCanvases\(undefined, sessionId\)/)
+  assert.match(source, /new globalThis\.EventSource\(withSession\(CANVAS_EVENTS_ROUTE, sessionId\)\)/)
+  assert.match(source, /addEventListener\('canvas'/)
+  assert.match(source, /setInterval\(\(\) => \{ void load\(\) \}, POLL_MS\)/)
+})
+
 console.log(`\n${passed} checks passed`)

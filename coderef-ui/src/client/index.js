@@ -95,6 +95,8 @@ export const ASSISTANT_CSS = `
 .coderef-canvas-list__head{display:flex;align-items:center;gap:6px}
 .coderef-canvas-list__title{font-weight:600;font-size:12px;opacity:.62;letter-spacing:.02em}
 .coderef-canvas-list__count{font-size:11px;opacity:.5}
+.coderef-canvas-list__source{font-size:10.5px;opacity:.55;line-height:1.4}
+.coderef-canvas-list__source[data-source="config"]{color:#b45309}
 .coderef-canvas-list__refresh{margin-left:auto;font-size:11px;padding:1px 8px;border:1px solid rgba(128,128,128,.4);border-radius:999px;background:transparent;color:inherit;cursor:pointer}
 .coderef-canvas-list__refresh:hover{border-color:rgba(128,128,128,.65)}
 .coderef-canvas-list__row{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;width:100%;text-align:left;padding:5px 8px;border:1px solid rgba(128,128,128,.24);border-radius:8px;background:transparent;color:inherit;cursor:pointer;font:inherit}

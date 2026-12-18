@@ -21,9 +21,17 @@ import { useEffect, useState } from '../harness-api.js'
 
 /** Host 注册的清单路由（与 coderef-dsh/src/canvas/route.js 保持一致）。 */
 export const CANVAS_ROUTE = '/plugin/coderef/canvases'
+/** Host 的变更事件路由（SSE）：新画布落盘即时刷新；失败时退回轮询。 */
+export const CANVAS_EVENTS_ROUTE = '/plugin/coderef/canvases/events'
 
-/** 面板可见时的自动刷新间隔：文件可能被别的会话生成，30 秒足够且不吵。 */
+/** 兜底轮询：SSE 不可用、断线、或宿主没有 webServer 时，30 秒仍会重读。 */
 const POLL_MS = 30_000
+
+/** 把会话 id 拼进请求：Host 按它解析当前工作区，解析不到再退回配置根。 */
+function withSession(path, sessionId) {
+  const id = typeof sessionId === 'string' ? sessionId.trim() : ''
+  return id.length === 0 ? path : `${path}?session=${encodeURIComponent(id)}`
+}
 
 const COPY = {
   'canvasList.title': '画布',
@@ -35,6 +43,8 @@ const COPY = {
   'canvasList.unreadable': '读不到画布列表：{reason}',
   'canvasList.unreadableNote': '这是「读不到」，不是「没有画布」。',
   'canvasList.missing': '当前宿主没有画布列表接口（不是没有画布）。',
+  'canvasList.sourceSession': '来源：当前会话工作区',
+  'canvasList.sourceConfig': '来源：插件配置根（会话未解析）',
   'canvasList.parseFailed': '计数读不出来',
   'canvasList.modeDeclared': '人写口径',
   'canvasList.modeHeuristic': '启发式',
@@ -61,14 +71,15 @@ const nonEmpty = value => typeof value === 'string' && value.trim().length > 0
  * 读画布清单。
  *
  * @param {typeof fetch} [fetchImpl]
- * @returns {Promise<{ok: boolean, project?: string, files?: any[], missing?: boolean, reason?: string}>}
+ * @param {string} [sessionId] 当前会话；Host 按它解析工作区
+ * @returns {Promise<{ok: boolean, project?: string, files?: any[], missing?: boolean, reason?: string, source?: 'session'|'config', fallbackReason?: string, revision?: number}>}
  *   missing=true 表示路由本身不存在（404），调用方应说「没有接口」而不是「没有画布」。
  */
-export async function fetchCanvases(fetchImpl = globalThis.fetch) {
+export async function fetchCanvases(fetchImpl = globalThis.fetch, sessionId = '') {
   if (typeof fetchImpl !== 'function') return { ok: false, reason: '当前环境不能发请求' }
   let response
   try {
-    response = await fetchImpl(CANVAS_ROUTE, { credentials: 'same-origin', headers: { accept: 'application/json' } })
+    response = await fetchImpl(withSession(CANVAS_ROUTE, sessionId), { credentials: 'same-origin', headers: { accept: 'application/json' } })
   } catch (error) {
     return { ok: false, reason: String(error?.message ?? error) }
   }
@@ -90,6 +101,9 @@ export async function fetchCanvases(fetchImpl = globalThis.fetch) {
     ok: true,
     project: nonEmpty(body.project) ? body.project : '',
     files,
+    source: body.source === 'session' ? 'session' : 'config',
+    fallbackReason: nonEmpty(body.fallbackReason) ? body.fallbackReason : '',
+    revision: Number.isFinite(body.revision) ? body.revision : 0,
   }
 }
 
@@ -137,7 +151,7 @@ function modeOf(t, mode) {
  * 纯渲染：数据状态由调用方给，便于在 node 里断言（不需要 DOM/React 运行时）。
  *
  * @param {object} input
- * @param {{ kind: 'loading'|'ok'|'empty'|'error'|'missing', files?: any[], reason?: string, project?: string }} input.state
+ * @param {{ kind: 'loading'|'ok'|'empty'|'error'|'missing', files?: any[], reason?: string, project?: string, source?: 'session'|'config', fallbackReason?: string }} input.state
  * @param {(key: string, values?: any) => string} input.t
  * @param {() => void} [input.onRefresh]
  * @param {(path: string) => void} [input.onOpen]
@@ -157,6 +171,15 @@ export function renderCanvasList({ state, t, onRefresh, onOpen, notice = '' }) {
     }, t('canvasList.refresh')))
 
   const children = [head]
+  // 来源必须显式：按会话工作区列，和"会话解析不到、退回配置根"是两件事，
+  // 不写清楚用户会把旧根下的画布当成当前工作区的。
+  if (state?.source === 'session' || state?.source === 'config') {
+    children.push(h('div', {
+      className: 'coderef-canvas-list__source',
+      'data-source': state.source,
+      title: nonEmpty(state?.fallbackReason) ? state.fallbackReason : '',
+    }, state.source === 'session' ? t('canvasList.sourceSession') : t('canvasList.sourceConfig')))
+  }
   if (kind === 'loading') {
     children.push(h('div', { className: 'coderef-canvas-list__hint' }, t('canvasList.loading')))
   } else if (kind === 'empty') {
@@ -219,10 +242,16 @@ export function CanvasList(props) {
     }
     let cancelled = false
     const load = async () => {
-      const result = await fetchCanvases()
+      const result = await fetchCanvases(undefined, sessionId)
       if (cancelled) return
       if (result.ok) {
-        setState({ kind: result.files.length > 0 ? 'ok' : 'empty', files: result.files, project: result.project })
+        setState({
+          kind: result.files.length > 0 ? 'ok' : 'empty',
+          files: result.files,
+          project: result.project,
+          source: result.source,
+          fallbackReason: result.fallbackReason,
+        })
       } else if (result.missing === true) {
         setState({ kind: 'missing', files: [], reason: result.reason })
       } else {
@@ -231,6 +260,17 @@ export function CanvasList(props) {
     }
     void load()
     const timer = setInterval(() => { void load() }, POLL_MS)
+    // 文件系统监听 → SSE：新画布落盘即时重读；EventSource 不存在或连不上时
+    // 不影响 30 秒轮询兜底。
+    let events = null
+    if (typeof globalThis.EventSource === 'function') {
+      try {
+        events = new globalThis.EventSource(withSession(CANVAS_EVENTS_ROUTE, sessionId))
+        events.addEventListener('canvas', () => { void load() })
+      } catch {
+        events = null
+      }
+    }
     const onVisible = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'visible') void load()
     }
@@ -240,6 +280,7 @@ export function CanvasList(props) {
     return () => {
       cancelled = true
       clearInterval(timer)
+      try { events?.close?.() } catch { /* 已关闭 */ }
       if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('visibilitychange', onVisible)
       }

@@ -13,7 +13,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { listCanvases, parseCanvasHtml } from '../src/canvas/manifest.js'
-import { CANVAS_ROUTE_PATH, createCanvasRouteHandler, registerCanvasRoute } from '../src/canvas/route.js'
+import {
+  CANVAS_EVENTS_PATH, CANVAS_ROUTE_PATH, createCanvasEventsHandler, createCanvasRouteHandler, registerCanvasRoute,
+} from '../src/canvas/route.js'
+import { createCanvasWatchHub } from '../src/canvas/watch-hub.js'
+import { createSessionRootResolver } from '../src/canvas/session-root.js'
 
 let passed = 0
 const check = async (label, fn) => {
@@ -135,11 +139,13 @@ await check('9. 注册：有 webServer 时注册 exact 路由，默认要求已�
   }
   const result = registerCanvasRoute({ ctx, projectRoot: root })
   assert.equal(result.registered, true)
-  assert.equal(routes.length, 1)
-  assert.equal(routes[0].kind, 'exact')
-  assert.equal(routes[0].path, CANVAS_ROUTE_PATH)
-  assert.equal(routes[0].auth, 'required')
-  assert.equal(typeof routes[0].handler, 'function')
+  assert.equal(routes.length, 2, '清单 + 变更事件两条路由')
+  assert.deepEqual(routes.map(route => route.path).sort(), [CANVAS_ROUTE_PATH, CANVAS_EVENTS_PATH].sort())
+  for (const route of routes) {
+    assert.equal(route.kind, 'exact')
+    assert.equal(route.auth, 'required')
+    assert.equal(typeof route.handler, 'function')
+  }
   result.dispose()
   assert.equal(routes.length, 0)
 })
@@ -235,10 +241,101 @@ await check('15. manifest：.coderef/canvas 目录软链到项目外 → ok:fals
   }
 })
 
+await check('16. 会话根：请求带 session → 按 ctx.sessions 解析出的工作区列，来源标 session', async () => {
+  const sessionRoot = mkdtempSync(join(tmpdir(), 'coderef-canvas-session-'))
+  process.on('exit', () => rmSync(sessionRoot, { recursive: true, force: true }))
+  const sessionCanvas = join(sessionRoot, '.coderef', 'canvas')
+  mkdirSync(sessionCanvas, { recursive: true })
+  writeFileSync(join(sessionCanvas, 'from-session.html'), canvasHtml({ title: 'B 工作区' }))
+
+  const resolveRoot = id => (id === 'session-b'
+    ? { root: sessionRoot, source: 'session', sessionId: id }
+    : { root, source: 'config', sessionId: id, reason: `会话 ${id} 没有记录工作目录（header.cwd）` })
+  const handler = createCanvasRouteHandler({ projectRoot: root, sessionRoot: resolveRoot })
+
+  const fromSession = await callRoute(handler, 'GET', `${CANVAS_ROUTE_PATH}?session=session-b`)
+  assert.equal(fromSession.body.ok, true)
+  assert.equal(fromSession.body.source, 'session')
+  assert.equal(fromSession.body.project, sessionRoot.split(/[/\\]/).pop())
+  assert.deepEqual(fromSession.body.files.map(item => item.file), ['from-session.html'])
+
+  const fallback = await callRoute(handler, 'GET', `${CANVAS_ROUTE_PATH}?session=session-x`)
+  assert.equal(fallback.body.source, 'config')
+  assert.equal(fallback.body.project, root.split(/[/\\]/).pop())
+  assert.match(fallback.body.fallbackReason, /没有记录工作目录/)
+  assert.equal(fallback.body.files.some(item => item.file === 'from-session.html'), false, '不得混入别的工作区画布')
+
+  const noSession = await callRoute(handler, 'GET', CANVAS_ROUTE_PATH)
+  assert.equal(noSession.body.source, 'config')
+  assert.equal(noSession.body.session, undefined)
+})
+
+await check('17. 变更事件：新画布落盘推 canvas；boards.json 等无关写入不推', async () => {
+  const watchRoot = mkdtempSync(join(tmpdir(), 'coderef-canvas-sse-'))
+  process.on('exit', () => rmSync(watchRoot, { recursive: true, force: true }))
+  mkdirSync(join(watchRoot, '.coderef', 'canvas'), { recursive: true })
+  const hub = createCanvasWatchHub({ log: { debug() {}, warn() {} } })
+  const handler = createCanvasEventsHandler({ projectRoot: watchRoot, watchHub: hub, heartbeatMs: 60_000 })
+  const res = fakeStreamResponse()
+  await handler({ method: 'GET', url: CANVAS_EVENTS_PATH, on() {} }, res)
+  assert.equal(res.statusCode, 200)
+  assert.match(res.headers['content-type'], /text\/event-stream/)
+  assert.match(res.text(), /event: ready/)
+  assert.match(res.text(), /"source":"config"/)
+
+  // 无关写入：boards.json / .proposals 都不改变画布签名。
+  writeFileSync(join(watchRoot, '.coderef', 'canvas', 'boards.json'), '{}')
+  await delay(400)
+  assert.doesNotMatch(res.text(), /event: canvas/, 'boards.json 写入不得触发刷新（避免自触发循环）')
+
+  writeFileSync(join(watchRoot, '.coderef', 'canvas', 'fresh.html'), canvasHtml({ title: '新画布' }))
+  const seen = await waitFor(() => /event: canvas/.test(res.text()), 4000)
+  assert.equal(seen, true, `新画布应即时推送，实际收到：${res.text().slice(-300)}`)
+  assert.match(res.text(), /"revision":1/)
+  hub.close()
+})
+
+await check('18. 会话根解析器：读 ctx.sessions 的 header.cwd；缺失/失效退回配置根并带原因', () => {
+  const localRoot = mkdtempSync(join(tmpdir(), 'coderef-canvas-session-resolver-'))
+  process.on('exit', () => rmSync(localRoot, { recursive: true, force: true }))
+  const ctx = {
+    sessions: {
+      get(id) {
+        if (id === 'live') return { header: { cwd: localRoot } }
+        if (id === 'no-cwd') return { header: {} }
+        if (id === 'gone') return { header: { cwd: join(localRoot, 'removed-dir') } }
+        return undefined
+      },
+    },
+  }
+  const resolve = createSessionRootResolver({ ctx, projectRoot: root })
+
+  const live = resolve('live')
+  assert.equal(live.source, 'session')
+  assert.equal(live.root, localRoot)
+
+  const noCwd = resolve('no-cwd')
+  assert.equal(noCwd.source, 'config')
+  assert.equal(noCwd.root, root)
+  assert.match(noCwd.reason, /没有记录工作目录/)
+
+  const gone = resolve('gone')
+  assert.equal(gone.source, 'config')
+  assert.match(gone.reason, /不存在/)
+
+  const unknown = resolve('not-live')
+  assert.equal(unknown.source, 'config')
+  assert.match(unknown.reason, /不在当前宿主/)
+
+  const noId = resolve('')
+  assert.equal(noId.source, 'config')
+  assert.match(noId.reason, /没有带会话 id/)
+})
+
 console.log(`\n${passed} checks passed`)
 
 /** 直接调用 handler，收集状态码/头/JSON 正文。 */
-async function callRoute(handler, method) {
+async function callRoute(handler, method, url = CANVAS_ROUTE_PATH) {
   const headers = {}
   let status = 0
   let text = ''
@@ -248,7 +345,7 @@ async function callRoute(handler, method) {
     setHeader(name, value) { headers[name.toLowerCase()] = value },
     end(body) { text = body ?? '' },
   }
-  await handler({ method }, res)
+  await handler({ method, url }, res)
   let body = null
   if (text.length > 0) {
     try {
@@ -259,4 +356,35 @@ async function callRoute(handler, method) {
     }
   }
   return { status, headers, body }
+}
+
+/** SSE 的假响应：只记录写入的文本与头，不真的建连接。 */
+function fakeStreamResponse() {
+  const chunks = []
+  const headers = {}
+  let status = 0
+  return {
+    set statusCode(value) { status = value },
+    get statusCode() { return status },
+    headers,
+    setHeader(name, value) { headers[name.toLowerCase()] = value },
+    write(chunk) { chunks.push(String(chunk)); return true },
+    end() {},
+    on() {},
+    text() { return chunks.join('') },
+  }
+}
+
+function delay(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+/** 轮询等待条件成立；超时返回 false（调用方用断言给出实际内容）。 */
+async function waitFor(predicate, timeoutMs = 3000) {
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    if (predicate()) return true
+    await delay(50)
+  }
+  return predicate()
 }

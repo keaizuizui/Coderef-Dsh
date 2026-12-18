@@ -1,9 +1,11 @@
 /**
  * 画布标注写回（`coderef_canvas_annotate`）—— **宿主侧**工具，不进内核表。
  *
- * R8 的两个动作：
+ * R8 的三个动作：
  *   propose：从最近一次画布产物（`.coderef/canvas/boards.json`）提一份草案，
  *            只提 `tech_roles`（板 + 目标模块），业务流留空；
+ *   ask    ：把草案交给**确认门**问一次人（交付物 + 三选一），把人的答复记成
+ *            一条绑定草案指纹的 stage；这是确认 id 的唯一来源；
  *   apply  ：把**人确认过**的草案写进 `.coderef/target_arch.json`。
  *
  * 三条刻意的边界：
@@ -25,6 +27,9 @@ import { withReportOutput, toReport } from './host-tool-output.js'
 
 const BOARD_JSON_SEGMENTS = ['.coderef', 'canvas', 'boards.json']
 
+/** 前台等人答复的上限，与确认门默认值一致：超时算未确认，不算通过。 */
+const ASK_TIMEOUT_MS = 120_000
+
 const nonEmpty = value => typeof value === 'string' && value.trim().length > 0
 
 /**
@@ -43,7 +48,7 @@ export function createCanvasAnnotateTool({ projectRoot, confirmation = null }) {
     name: 'coderef_canvas_annotate',
     description: [
       '把「未标注」推进成「标注」：先 propose 出草案（只提角色与目标模块，业务流留空），',
-      '等人确认后再 apply 写进 .coderef/target_arch.json。',
+      '再用 ask 把草案交给确认门问人，人确认后拿同一个 stage 做 apply 写进 .coderef/target_arch.json。',
       '草案落在 .coderef/canvas/.proposals/，AI 不得自确认：apply 只收 confirmation_id，',
       '确认人（answeredBy）与批准状态都从确认门记录读，模型填的 confirmed_by / approved 一概不采信。',
       'confirmation_id 是绑定了草案内容指纹的 stage（canvas-annotate:<指纹>）：草案一变，旧确认自动失效。',
@@ -54,8 +59,8 @@ export function createCanvasAnnotateTool({ projectRoot, confirmation = null }) {
       properties: {
         action: {
           type: 'string',
-          enum: ['propose', 'apply'],
-          description: 'propose=出草案（不改 target_arch）；apply=把已确认的草案写回。',
+          enum: ['propose', 'apply', 'ask'],
+          description: 'propose=出草案（不改 target_arch）；ask=把草案交给确认门问人（确认 id 的唯一来源）；apply=把已确认的草案写回。',
         },
         path: {
           type: 'string',
@@ -112,8 +117,71 @@ export function createCanvasAnnotateTool({ projectRoot, confirmation = null }) {
             `没有标注的模块 ${proposal.basis.unannotated ?? 0} 个，仍在「未标注」板里计数。`,
             '业务流（business_flows）留空：业务动作名、判断条件、结论需要人写，工具不代笔。',
             `确认 stage：${stage}`,
-            `下一步：把「${written.path}」给人看，确认后用 action=apply + confirmation_id=${stage} 写回。`,
+            `下一步：把「${written.path}」给人看，确认后用 action=ask（proposal_path=这份草案）过一次确认门；`,
+            `拿到确认后，用 action=apply + confirmation_id=${stage} 写回。`,
             `这个 stage 绑定了草案指纹 ${written.fingerprint}：草案内容一变，旧确认自动失效。`,
+          ].join('\n'),
+        })
+      }
+
+      if (action === 'ask') {
+        if (confirmation === null || typeof confirmation?.request !== 'function') {
+          return toReport({
+            ok: false,
+            reason: '确认门没有接上（缺 request）：本进程无法向人提问，也就拿不到可追溯的确认。',
+          })
+        }
+        if (!nonEmpty(args.proposal_path)) {
+          return toReport({ ok: false, reason: '缺少 proposal_path：ask 要问的是某一具体草案，不能用目录或空值代替。' })
+        }
+        const loaded = loadProposal({ projectRoot: root, proposalPath: args.proposal_path })
+        if (!loaded.ok) return toReport({ ok: false, reason: loaded.reason })
+
+        // 人可能直接改了原草案文件：文件名里的指纹只代表**生成那一刻**的内容。
+        // 按当前内容再落一份规范命名的副本，让确认的路径与指纹一致；原文件不动。
+        const canonical = writeProposal({ projectRoot: root, proposal: loaded.draft })
+        const deliverable = canonical.ok ? canonical.path : resolve(args.proposal_path)
+        const session = sessionKey(exec)
+        let record
+        try {
+          record = await confirmation.request({
+            sessionId: session,
+            stage: loaded.stage,
+            title: '画布标注写回',
+            summary: `草案 ${loaded.fingerprint}：角色 ${loaded.draft.tech_roles.length} 个，业务流 ${loaded.draft.business_flows.length} 条；apply 后写回 .coderef/target_arch.json。`,
+            deliverablePaths: [deliverable],
+            // 传当前执行体里的 agent：askTimed 只接受本会话的活实例。
+            ...(exec?.agent !== undefined ? { agent: exec.agent } : {}),
+            timeoutMs: ASK_TIMEOUT_MS,
+          })
+        } catch (error) {
+          return toReport({
+            ok: false,
+            reason: `确认门提问失败：${String(error?.message ?? error)}。没有人的答复，不能继续 apply。`,
+          })
+        }
+        if (record?.confirmed === true && nonEmpty(record.answeredBy)) {
+          return toReport({
+            ok: true,
+            summary: [
+              '确认门已记录人的确认（来源：userQuestions.askTimed）。',
+              `confirmation_id：${loaded.stage}`,
+              `确认人：${record.answeredBy}`,
+              `草案：${deliverable}`,
+              ...(deliverable !== resolve(args.proposal_path)
+                ? [`（原文件 ${resolve(args.proposal_path)} 的内容已变；按当前指纹另存了上面这份副本，原文件未改）`]
+                : []),
+              `下一步：action=apply，proposal_path 与 confirmation_id 都传上面这两个值。`,
+            ].join('\n'),
+          })
+        }
+        const reason = nonEmpty(record?.reason) ? record.reason : '确认门没有给出可用的确认记录'
+        return toReport({
+          ok: false,
+          reason: [
+            `确认门未确认（state=${String(record?.state ?? 'unknown')}）：${reason}`,
+            '  依据：跳过、超时、无从提问都不等于确认；没有 confirmed + answeredBy 就不能 apply。',
+            '  出路：先把草案给人看，等人在对话里答复「确认继续」后重跑 action=ask。',
           ].join('\n'),
         })
       }
@@ -209,7 +277,7 @@ export function createCanvasAnnotateTool({ projectRoot, confirmation = null }) {
         })
       }
 
-      return toReport({ ok: false, reason: 'action 必须是 propose / apply' })
+      return toReport({ ok: false, reason: 'action 必须是 propose / ask / apply' })
     },
   }
   return withReportOutput(definition)
