@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.5.1** ｜ 判定层 CodeRef 6.5.1 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.5.2** ｜ 判定层 CodeRef 6.5.2 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.5.1。**
+> **当前版本 6.5.2。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -35,7 +35,7 @@
 | 梦是一个工具（要人 `run`） | 梦是常驻观察者，写文件就叫醒它 | `src/resident/dream.js` + `src/skill/dream-protocol.js` |
 | 结论是给人看的 HTML 文档 | 结论是**注入四段 + 侧栏四态卡片 + 人话报告** | `src/context/` + `src/report/` |
 | 意图靠模型的记性 | 意图写成**可编译规则**，能编译的进 guard | `src/intent/compile.js` + `src/guards/` |
-| 工具面 59 个，模型自己挑 | 模型可见 **63 条**（58 条内核声明 + 5 条宿主侧工具），治理阶段门开启时 64 条 | `src/tools/registry.js` |
+| 工具面 59 个，模型自己挑 | 模型可见 **66 条**（60 条内核声明 + 6 条宿主侧工具），治理阶段门开启时 67 条 | `src/tools/registry.js` |
 
 > 5.X 已验证的审计口径、图谱模型与治理语义作为 6.X 的设计输入**原样保留**；
 > MCP 接口层不再作为交付形态。
@@ -52,7 +52,7 @@
 │                   侧栏「项目助理」：四态卡片 / 流程 / 环境标记  │
 ├───────────────────────────────────────────────────────────────┤
 │  coderef-dsh      Host 侧插件（coderef-dsh）                   │
-│   工具面   58 条内核声明（src/tools/declarations/）             │
+│   工具面   60 条内核声明（src/tools/declarations/）             │
 │   守卫     8 处（src/guards/：change / deny / deniable /        │
 │                  gov-confirm / imports / patch / shell / index）│
 │   常驻     两条线（scan-probe 保底 / report-probe 人话报告）    │
@@ -74,9 +74,9 @@ CodeRef 反过来——**审计、图谱、架构诊断、流程验证、变更�
 
 ---
 
-## 三条主线：63 个模型可见工具不是散件，是一条链
+## 三条主线：66 个模型可见工具不是散件，是一条链
 
-58 条内核声明（加 5 条宿主侧工具）虽多，但它们在**三条互不重叠的主线**上，每条线有自己的触发条件与出口。
+60 条内核声明（加 6 条宿主侧工具）虽多，但它们在**三条互不重叠的主线**上，每条线有自己的触发条件与出口。
 编排不靠模型自觉，靠 `src/resident/gates.js` 的门强制转场。
 
 ```
@@ -114,8 +114,8 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 
 | 主张 | 实测 | 怎么自己验 |
 |---|---|---|
-| **工具面已收敛** | **58 条内核声明 + 默认注册的 5 条宿主侧 = 模型可见 63 条**（5.X 的 59 − 仍移出 8 + 新增 4 + 回补只读入口 3；治理阶段门开启时 64 条） | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
-| **测试不是摆设** | **160 个测试文件**、**2738 项断言**（6.5.1 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
+| **工具面已收敛** | **60 条内核声明 + 默认注册的 6 条宿主侧 = 模型可见 66 条**（5.X 的 59 − 仍不原样暴露的 5 + 新增 6；治理阶段门开启时 67 条） | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
+| **测试不是摆设** | **160 个测试文件**、**2738 项断言**（6.5.2 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
@@ -555,38 +555,39 @@ fs.watch 监听文件变化
 
 ---
 
-## 63 条模型可见工具是怎么来的
+## 66 条模型可见工具是怎么来的
 
-算式：**5.X 的 59 − 仍不原样暴露的 8 + 6.X 新增的 4 + 回补的只读入口 3 = 58 条内核声明**；
-**58 + 宿主侧 5 条 = 模型可见 63 条**（开启治理阶段门后 64 条）。
+算式：**5.X 的 59 − 仍不原样暴露的 5 + 6.X 新增的 6 = 60 条内核声明**；
+**60 + 宿主侧 6 条 = 模型可见 66 条**（开启治理阶段门后 67 条）。
 
 「收敛」不等于「删功能」。判断标准只有一条：**能被模型随意调用的工具，必须有能力对自己的答案负责**；
-负不起的，收回到调用方手里。收回去之后发现**入口也断了**的（图谱、语义记忆、梦的草稿与评估），
-本轮按「只读入口」补回：能力照旧，但不给模型留下改数据、跑 LLM 或自行推进的开关。
+负不起的，收回到调用方手里。早期一次收得过头（图谱、语义记忆、梦的草稿与评估连只读入口都没了），
+后来按「只读入口」补回：`query` / `memory` / `dream` 三个与 5.X 同名，但只剩只读动作（`dream` 不含
+`run` / `seed`），能力照旧，不给模型留下改数据、跑 LLM 或自行推进的开关；它们仍计入 60 条内核声明，
+因此不在下面的「不再原样暴露」清单里。
 
-### 不再原样暴露的 8 个（其中 3 个已回补只读入口）
+### 不再原样暴露的 5 个
 
 | 5.X 工具 | 6.X 怎么处理 | 为什么 | 落点 |
 |---|---|---|---|
 | `coderef_architecture` | 不暴露。能力由 arch 家族覆盖（那 9 个 5.X 已有） | 一站式老入口，一个答案混四件事，模型没法只取一件 | `arch_audit/canvas/gap/verify` + `flow_canvas/verify` + `target_arch_get/set` + `target_adopt` |
 | `coderef_change_guard` | **变成护栏**，不再是工具 | 职责是「拦住不该发生的改动」，那是**拒绝**不是**回答** | `src/guards/change.js` |
-| `coderef_query` | **回补只读入口**（9 类图谱查询） | 后台自检只数图谱多大，但模型侧不该没有「谁调用/影响谁」的查询入口 | `src/tools/declarations/query.js` |
-| `coderef_memory` | **回补只读入口**（query / quality） | 同步仍归后台；语义检索与记忆体检是模型可用的只读能力 | `src/tools/declarations/memory.js` |
-| `coderef_dream` | **回补只读入口**（status / read / drafts / evals） | 补梦由常驻层决定；草稿与评估回放必须能被模型读到，但 `run`/`seed` 不开放 | `src/tools/declarations/dream.js` |
 | `coderef_version` | 不暴露 | 只读探针，插件自己的健康检查 | `src/resident/allowlist.js:38` |
 | `coderef_gov_board` | 不暴露 | 空数据会给「很健康」的正面结论 | `src/resident/allowlist.js:33` |
 | `coderef_gov_pipeline` | 不暴露 | 批量自动化超出模型可见工具职责；默认 `confirm=auto` 本就不拦单步推进 | — |
 
-### 新增（4 个，5.X 没有）
+### 新增（6 个，5.X 没有）
 
 | 工具 | 为什么加 | 落点 |
 |---|---|---|
 | `coderef_probe` | 七步探查链的模型入口：查进度、推进、转 L2；链状态由宿主真实持有 | `src/tools/declarations/probe.js` + `src/skill/probe.js` |
+| `coderef_arch_identity` | 架构身份文件产出：只把有 CALLS 证据的副本标成活跃真身，其余写未知；确定性、显式触发 | `src/tools/declarations/arch-identity.js` |
 | `coderef_intent_bind` | 把「这句话对应哪条意图」显式绑起来；5.X 靠模型自觉，6.X 要求可追溯 | `src/intent/binding.js` |
 | `coderef_intent_card` | 同一件事的卡片化投影，供侧栏渲染 | `src/intent/` |
 | `coderef_task_list` | 任务队列按优先级渲染成人话 | `src/skill/task-queue.js` |
+| `coderef_canvas_board` | 业务画布：板 = 角色 / 卡 = 业务动作 / 箭头 = 交接（不是调用），数据取自 target_arch → 业务语义 → `flow_verify` | `src/tools/declarations/canvas-board.js` |
 
-### 宿主侧工具（5 条，不进内核表）
+### 宿主侧工具（6 条，不进内核表）
 
 | 工具 | 为什么是宿主侧 | 落点 |
 |---|---|---|
@@ -594,10 +595,11 @@ fs.watch 监听文件变化
 | `coderef_metrics_snapshot` | 只读查询 + 显式写入度量快照 | `src/metrics/snapshot.js` |
 | `coderef_retrofit_sign` | 专项改造的「人签字」，签字是人的动作 | `src/tools/declarations/retrofit-sign.js` |
 | `coderef_gov_confirm` | 治理结论的「人签字」，同上 | `src/tools/declarations/gov-confirm-tool.js` |
+| `coderef_canvas_annotate` | 画布标注写回：草案 → 人确认 → 写 `target_arch`，AI 不得自确认 | `src/tools/declarations/canvas-annotate.js` |
 | `coderef_asset_chain` | 资产链接口，登记/评估是宿主侧流程 | `src/tools/declarations/asset-chain-tool.js` |
 
-> `coderef_stage`（治理阶段门）只在 `governance: true` 时注册，所以默认 63 条、
-> 开启治理阶段门后 64 条。三处口径要分开读：**内核声明 58 / 宿主侧 5 / 阶段门 1**。
+> `coderef_stage`（治理阶段门）只在 `governance: true` 时注册，所以默认 66 条、
+> 开启治理阶段门后 67 条。三处口径要分开读：**内核声明 60 / 宿主侧 6 / 阶段门 1**。
 
 ### 工具面按引擎分（速查）
 
@@ -679,7 +681,7 @@ fs.watch 监听文件变化
 │   │   ├── resident/    常驻链（10 个文件，含 gates / allowlist）
 │   │   ├── roles/       角色与权限（4 个文件）
 │   │   ├── skill/       阶段 / 资产 / 梦协议 / 任务队列（10 个文件）
-│   │   └── tools/       58 条内核声明 + registry（declarations/ 共 62 个文件）
+│   │   └── tools/       60 条内核声明 + registry（declarations/ 共 65 个文件）
 │   ├── intent/          意图规则 JSON（L0/L1/L2 分层，人写的）
 │   └── test/            160 个测试文件（含诚实门）
 ├── coderef-ui/          Client 侧插件（侧栏）
@@ -710,7 +712,7 @@ fs.watch 监听文件变化
 
 **全量基线**：`node test/run-all.mjs` → **160 个测试文件、2738 项断言**（末行给出实时统计，以当次输出为准）。
 装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）、未设 `DSH_ROOT` 时，正常应为 **PASS 159 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`：缺真实 harness checkout）。本仓未内置 dsh 宿主，`DSH_ROOT` 指向普通仓库目录仍会如实 SKIP，不会伪装 PASS。
-6.5.1 发版实测（`coderef-ui` 依赖已装）：PASS 159 / FAIL 0 / SKIP 1，`audit-real.mjs` 的真内核段本轮完成、PASS 5 项（内核 6.5.1），`ui-suite.mjs` PASS 148 项。
+6.5.2 发版实测（`coderef-ui` 依赖已装）：PASS 159 / FAIL 0 / SKIP 1，`audit-real.mjs` 的真内核段本轮完成、PASS 5 项（内核 6.5.2），`ui-suite.mjs` PASS 148 项。
 判定层同轮实测 `pytest`：**966 passed / 21 skipped / 0 failed**（另有 84 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。
 超时不伪装 PASS：慢机上 `audit-real.mjs` 若超过 60s 仍记 FAIL，单次失败也不扩写成稳定结论。
 两个此前靠 SKIP 略过的文件现在都有明确归属：`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言；
@@ -753,6 +755,12 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.5.2 更新（文档收口）
+
+- **只改文档，无代码变更**：收掉 README 里过期的工具条数（58 条内核 / 59 / 63 / 64 的旧口径），统一改为实际口径「60 条内核声明 + 6 条宿主侧 = 模型可见 66 条，治理阶段门开启 67 条」。涉及对照表的地方按实际工具集合重算：5.X 的 59 − 仍不原样暴露的 5 + 6.X 新增的 6 = 60，宿主侧表补上漏记的 `coderef_canvas_annotate`。判定层与插件代码零改动，测试数字与 6.5.1 一致。
+
+---
 
 ## 6.5.1 更新（相对 6.5.0）
 
