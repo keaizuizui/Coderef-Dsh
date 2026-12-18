@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.5.0** ｜ 判定层 CodeRef 6.5.0 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.5.1** ｜ 判定层 CodeRef 6.5.1 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.5.0。**
+> **当前版本 6.5.1。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -115,7 +115,7 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 | 主张 | 实测 | 怎么自己验 |
 |---|---|---|
 | **工具面已收敛** | **58 条内核声明 + 默认注册的 5 条宿主侧 = 模型可见 63 条**（5.X 的 59 − 仍移出 8 + 新增 4 + 回补只读入口 3；治理阶段门开启时 64 条） | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
-| **测试不是摆设** | **160 个测试文件**、**2721 项断言**（6.5.0 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
+| **测试不是摆设** | **160 个测试文件**、**2738 项断言**（6.5.1 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
@@ -708,10 +708,10 @@ fs.watch 监听文件变化
 | **运行时行为层** | 真内核 stdio 实调：合法/非法参数、降级路径、落盘契约 | `test/kernel-bridge.mjs`、`*-real.mjs` |
 | **端到端闭环层** | 真实项目上跑审计 + 图谱 + 报告，断言产物形状 | `test/resident.mjs`、`graph-keeper.mjs` |
 
-**全量基线**：`node test/run-all.mjs` → **160 个测试文件、2721 项断言**（末行给出实时统计，以当次输出为准）。
+**全量基线**：`node test/run-all.mjs` → **160 个测试文件、2738 项断言**（末行给出实时统计，以当次输出为准）。
 装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）、未设 `DSH_ROOT` 时，正常应为 **PASS 159 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`：缺真实 harness checkout）。本仓未内置 dsh 宿主，`DSH_ROOT` 指向普通仓库目录仍会如实 SKIP，不会伪装 PASS。
-6.5.0 发版实测（`coderef-ui` 依赖已装）：PASS 159 / FAIL 0 / SKIP 1，`audit-real.mjs` 的真内核段本轮完成、PASS 5 项（内核 6.5.0），`ui-suite.mjs` PASS 148 项。
-判定层同轮实测 `pytest`：**898 passed / 21 skipped / 0 failed**（另有 84 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。
+6.5.1 发版实测（`coderef-ui` 依赖已装）：PASS 159 / FAIL 0 / SKIP 1，`audit-real.mjs` 的真内核段本轮完成、PASS 5 项（内核 6.5.1），`ui-suite.mjs` PASS 148 项。
+判定层同轮实测 `pytest`：**966 passed / 21 skipped / 0 failed**（另有 84 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。
 超时不伪装 PASS：慢机上 `audit-real.mjs` 若超过 60s 仍记 FAIL，单次失败也不扩写成稳定结论。
 两个此前靠 SKIP 略过的文件现在都有明确归属：`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言；
 `pipeline.mjs` 需要宿主管线，只缺 `DSH_ROOT` 时该文件 SKIP，不算失败。
@@ -754,6 +754,24 @@ fs.watch 监听文件变化
 ---
 
 
+## 6.5.1 更新（相对 6.5.0）
+
+- **scan 大结果解包**：`assertScan` / `renderScan` 先 `unwrapSpill` 再判定；落盘读不回时 fail-closed 并明说「已落盘但读不回」，不再把落盘结果报成扫描失败，也不报成 0 条发现。
+- **audit 的 `blocked` 透传真实原因与下一步**：`assertAuditResult` 先解包再判，识别内核前置闸门的 `status=blocked`，原因取 `envelope.blocked_by[].human` / `reason`，并附 `owner_actions.consumer` 的下一步；`shape()` 新增 blocked 分支，报告体兜底改成「本次无报告，不可评」，同时认 `report_path` / `summary.findings` / `spill_file_path` / `spill_chars`。闸门拒绝不再被渲染成「结果较大已落盘」。
+- **审计明细定位统一口径**：`locateFindings` 内部解包，且不重复解包已解包的载荷；`shapeFindingsPage` 的 spill 分支不再要求模型去读原始落盘文件。
+- **`__future__` / `TYPE_CHECKING` 死导入**：DEAD-IMPORT 跳过 `from __future__ import …` 与 `if TYPE_CHECKING:` 块内导入（外部实测 447 次误报的最大噪声源）。
+- **依赖清单递归子目录**：requirements 分支接入 `_PACKAGE_IMPORT_MAP`，递归识别子目录 / 子项目的 `requirements*.txt` 与 `pyproject.toml`；`missing` / `unused` 按成员包目录子树判定，不再互相掩盖。
+- **手写重试识别**：按 AST 形状识别手写重试循环（有界计数 + `try/except` 条件重入），已存在重试的代码不再报「缺少重试」。
+- **DEAD-COMMENT 降噪**：工具指令、标记词、英文惯用语，以及没有代码结构证据的说明性注释不再上报。
+- **语言分派纠错**：`IRON-SEC-06` 的 `eval` / `exec` / `marshal` 按 `CodeFile.language` 分派为 Python 专属——Go / Java / JS 的 `Exec(` 不再误报，正则排除 `def eval(` / `def exec(` 定义行；`AGENT-SEC-23` 移除 `json.loads(...ensure_ascii=…)` 误判。
+- **同实体同位置规则合并**：`pipeline_runner` 新增 `_dedup_same_entity_rules`，同一函数名、同一 `file:line` 的长函数 / 圈复杂度 / 超 100 行合并为 1 条，`detail` 保留全部规则名、`count` 求和；不同位置、不同实体、非同类规则不合并。
+- **函数内延迟导入不建依赖边**：`AstCodeImport` 增 `lazy` 标记（只标函数 / 方法体内的 `import`），图谱只对模块级 import 建 `IMPORTS` 边，模块节点 props 标 `deferred_imports`，架构分层不再被运行时依赖污染。
+- **归档 / 证据目录默认不扫**：`CodeAnalyzer.IGNORE_DIRS` 补 `docs` / `legacy` / `archive` / `evidence` 等归档与证据目录，审计范围说明首屏声明扫描边界；`CODEREF_SCAN_IGNORE_DIRS`（逗号 / 分号分隔，设空串＝不忽略）可覆盖。
+- **SCA 区分「未覆盖 / 无法比较」与「未发现漏洞」**：新增 `unverified_deps` 与三态版本比较，范围约束、未装 `packaging`、版本未知、离线未收录时改说「未覆盖 / 无法比较」，`pr_stages` 的汇总文案同步；复现 `0.0.9`（`>=`）不命中 / `0.0.18`（`==`）命中，根因是范围约束跳过了 OSV 精确查询。
+- **`Finding` 补 `rule` 字段**：从 `title` 的 `[XXX]` 前缀回填，`findings.json` 序列化往返保留，下游 `_rule_id_of` 改为按字段读取，不再从标题字符串反解规则名。
+
+**验证**：`CODEREF_HOME` 指向仓库内 `coderef-ai` 跑全量 `run-all`：**160 个文件 / 2738 项断言，PASS 159 / FAIL 0 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`，本环境无真实 harness checkout，缺 `DSH_ROOT`）；`ui-suite.mjs` PASS 148 项；`pytest` **966 passed / 21 skipped / 0 failed**（另有 84 subtests passed）；`version-consistency` 11 项仍守住内核真源、两个 package.json、CLIENT_INFO 与 README 声明一致。
+
 ## 6.5.0 更新（相对 6.4.4）
 
 - **TS 箭头函数进图，调用边按词法作用域归属**：`export const foo = () => …`、对象属性箭头 `const api = { ping: () => … }`、`export default () => …` 都建独立函数节点；`useFoo()` 连到 `foo`，`api.ping()` 按宿主对象连到属性箭头；同名声明用起始行后缀区分，局部命名箭头带父作用域限定（`outer.inner`），闭包内引用可解析；跨模块 import 的导出箭头也能连边。匿名回调（`[1].map(x => x)`）不进图。
@@ -775,6 +793,9 @@ fs.watch 监听文件变化
 - 跨模块污点只覆盖模块级函数，方法调用点不建摘要。
 - JS/TS 路径污点是行级轻量分析，不做跨文件解析。
 - 爆发合并后的 `locations` 只留代表项，完整数量看 `count` 与 detail。
+- `docs` 默认进忽略集：把 Sphinx 扩展（`docs/conf.py`、`docs/_ext/*.py`）当产品代码的项目，这部分默认不扫；用 `CODEREF_SCAN_IGNORE_DIRS` 覆盖忽略集即可纳入。
+- 范围约束的依赖会进「未覆盖」清单：`>=1.2`、`~=1.4` 这类无法精确比较的版本只报「未覆盖 / 无法比较」，不查 OSV，**不等于**该依赖没有已知漏洞。
+- 同源去重依赖能取到函数名：同实体合并要求「同函数名 + 同 `file:line`」，取不到函数名时（模块级代码、匿名块）相邻的同类规则仍按多条计数。
 
 ---
 
