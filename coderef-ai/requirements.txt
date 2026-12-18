@@ -2,7 +2,9 @@
 # 依赖清单（v4.9.2 收敛：移除 pandas/tqdm/pathspec/ollama 四个死依赖）
 
 # LLM集成（openai 客户端走官方 SDK；Ollama 走本地 HTTP API，无需 python ollama 包）
-openai>=1.10.0
+# 上限钉在 2：openai 3.x 的客户端在建实例时拒绝 httpx.Timeout（内核传的就是它），
+# 报 `Invalid timeout … got httpx.Timeout`。1.109.1 实测可用，故取 >=1.10.0,<2。
+openai>=1.10.0,<2
 
 # 数据/网络
 requests>=2.31.0        # Ollama Embedding / SCA OSV 在线查询等 HTTP 调用

@@ -1,5 +1,8 @@
 -r requirements.txt
 
+# openai 的 <2 上限随上面一行继承（>=1.10.0,<2）；测试环境也不要另装 3.x，
+# 否则内核 LLMIntegration 初始化会报 `Invalid timeout … got httpx.Timeout`。
+#
 # 真内核测试环境（Linux/WSL 与 Windows 都按这一份装）。
 pytest>=8.0
 # tests/external/test_v5143_regression.py 的子进程要跑 `--cov=core`：

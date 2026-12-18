@@ -66,6 +66,23 @@ await check('1. 从工具文本里取路径 / 计数 / 回放 / 口径，取不�
   assert.equal(parseCanvasReport('别的东西'), null)
 })
 
+await check('1b. 「内容未变化」也解析出沿用产物的路径，不丢入口', () => {
+  const unchanged = TEXT.replace(
+    '业务画布已生成：/proj/.coderef/canvas/boards.html',
+    '业务画布内容未变化，本次未重写（沿用已有产物）：/proj/.coderef/canvas/boards.html',
+  )
+  assert.equal(parseCanvasReport(unchanged).path, '/proj/.coderef/canvas/boards.html')
+  assert.equal(parseCanvasReport(unchanged).boards, 3)
+})
+
+await check('1c. 占位符不是路径：按「没有路径」处理，不把占位符当文件打开', () => {
+  const noPath = TEXT.replace(
+    '业务画布已生成：/proj/.coderef/canvas/boards.html',
+    '业务画布内容未变化，本次未重写（沿用已有产物）：（内核未回产物路径）',
+  )
+  assert.equal(parseCanvasReport(noPath).path, '')
+})
+
 await check('2. 正常结果：摘要带计数，并给出卡片 + 侧栏两个入口', () => {
   const element = CanvasCard({
     content: [{ type: 'text', text: TEXT }], isError: false, t: key => key,
@@ -80,6 +97,44 @@ await check('2. 正常结果：摘要带计数，并给出卡片 + 侧栏两个�
     '有路径且宿主给了 openFile 时必须画出「打开画布」')
   assert.equal(buttons.some(node => /canvas\.open/.test(textOf(node))), false,
     '按钮文案不能是 COPY key 原文')
+})
+
+await check('2b. 第二次生成「内容未变化」：仍有「打开画布」，正文承诺与实际一致', () => {
+  const unchanged = TEXT.replace(
+    '业务画布已生成：/proj/.coderef/canvas/boards.html',
+    '业务画布内容未变化，本次未重写（沿用已有产物）：/proj/.coderef/canvas/boards.html',
+  )
+  const element = CanvasCard({
+    phase: 'result',
+    block: { content: [{ type: 'text', text: unchanged }], isError: false },
+    t: key => key,
+    openFile: async () => ({ ok: true }),
+  })
+  const text = textOf(element)
+  assert.match(text, /内容未变化/)
+  assert.match(text, /板 3 块 · 卡 9 张/)
+  assert.match(text, /项目助理 → 画布/)
+  assert.match(text, /点下方「打开画布」/, '有路径时正文可以指向卡片按钮')
+  const buttons = findAll(element, node => node?.type === 'button')
+  assert.equal(buttons.some(node => textOf(node) === '打开画布'), true,
+    '「内容未变化」也必须保留「打开画布」')
+})
+
+await check('2c. 真没有路径：隐藏按钮，并删掉「点下方打开画布」那句正文', () => {
+  const noPath = TEXT.replace(
+    '业务画布已生成：/proj/.coderef/canvas/boards.html',
+    '业务画布内容未变化，本次未重写（沿用已有产物）：（内核未回产物路径）',
+  )
+  const element = CanvasCard({
+    phase: 'result',
+    block: { content: [{ type: 'text', text: noPath }], isError: false },
+    t: key => key,
+    openFile: async () => ({ ok: true }),
+  })
+  const text = textOf(element)
+  assert.equal(findAll(element, node => node?.type === 'button').length, 0, '没有路径就不画按钮')
+  assert.doesNotMatch(text, /点下方「打开画布」/, '没有按钮却还叫人点下方按钮')
+  assert.match(text, /项目助理 → 画布/, '侧栏常驻入口必须仍然写明')
 })
 
 await check('3. 卡片不依赖 openFile：没注入就不画打开入口（不画点不到的按钮）', () => {

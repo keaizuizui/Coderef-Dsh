@@ -246,11 +246,17 @@ export function renderCanvasBoard(result) {
   }
   const notes = Array.isArray(result.notes) ? result.notes : []
   const unchanged = result.written === false
+  // 空串与缺字段同义：没有可打开的产物路径，正文就别指向一个画不出来的按钮。
+  const resultPath = typeof result.result_path === 'string' ? result.result_path.trim() : ''
+  const pathText = resultPath.length > 0 ? resultPath : '（内核未回产物路径）'
   const lines = [
     unchanged
-      ? `业务画布内容未变化，本次未重写（沿用已有产物）：${result.result_path ?? '（内核未回产物路径）'}`
-      : `业务画布已生成：${result.result_path ?? '（内核未回产物路径）'}`,
-    '打开方式：点这张卡片的「打开画布」，或在右侧「项目助理 → 画布」列表里点文件名打开。',
+      ? `业务画布内容未变化，本次未重写（沿用已有产物）：${pathText}`
+      : `业务画布已生成：${pathText}`,
+    // 卡片被宿主折叠时，侧栏「项目助理 → 画布」仍是常驻入口；有路径才提卡片按钮。
+    resultPath.length > 0
+      ? '打开方式：点这张卡片的「打开画布」，或在右侧「项目助理 → 画布」列表里点文件名打开；卡片被回合折叠时也从侧栏进。'
+      : '打开方式：这次没拿到产物路径，卡片不画「打开画布」；右侧「项目助理 → 画布」列表里可按文件名打开。',
     `业务口径：${result.mode === 'declared'
       ? '人写的 .coderef/target_arch.json（板 = 角色，卡 = 业务动作）'
       : '启发式（没有 target_arch：板来自 business_semantics 的 actor，不是业务方确认）'}`,

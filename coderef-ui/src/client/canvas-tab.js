@@ -6,11 +6,22 @@
  *   2. 右侧「项目助理 → 画布」列表（常驻、可刷新，作为第二入口保留）。
  *
  * dsh 0.3 的紧凑工具视图会把这张卡盖在助手消息下面：DOM 在、`data-state=ok`，
- * 但所在工具组默认折叠，用户看不到也点不到。卡片因此在挂载时把所在工具组
- * 展开一次（含切到「轨迹」再切回「对话」后的重挂），让卡片本身可见。
+ * 但所在工具组与回合行默认折叠，用户看不到也点不到。卡片因此在挂载后从自己
+ * 向上逐层展开（含切到「轨迹」再切回「对话」后的重挂），每展开一层重新检查
+ * 可见性，直到卡片真的可见或层数用尽。
+ *
+ * dsh 0.3 的折叠分两层，事件也分两种（读宿主 ChatGroupSeat / ChatNodeSeat 得到）：
+ *   1. 回合/节点行用 `hidden="until-found"`，宿主在元素上监听 `beforematch`
+ *      （浏览器的「页内查找可命中隐藏内容」通路）来调用 reveal，把这一层展开；
+ *      只点工具组 header 不会解除这一层，这就是旧版 header.click() 最终仍不可见的原因。
+ *   2. 工具组自己的 `button[aria-expanded]` 只负责组内展开/收起。
+ * 所以这里先对含本卡的 process 祖先派发 `beforematch`，再按需点开 header。
  *
  * 纪律：
+ *   - 不硬抢宿主的回合折叠：展开只做有限几层；宿主回合结束后仍折叠时，
+ *     侧栏「项目助理 → 画布」是常驻可见入口（卡片摘要与工具结果正文都写明）；
  *   - 打不开的入口不画：没有 openFile 或没有路径就不画「打开画布」；
+ *   - 没有路径时也不写「点下方打开画布」——不指向一个不存在的按钮；
  *   - 缺文案不回退 key 原文：COPY 里没有的 key 一律当空串，按钮随之隐藏；
  *   - 没有回放就写「未跑路径」，不写「正常」；
  *   - 文案走 t()，未翻译时回退到内置中文。
@@ -25,7 +36,8 @@ const COPY = {
   'canvas.ok': '画布已生成。',
   'canvas.open': '打开画布',
   'canvas.openFailed': '没能打开画布：',
-  'canvas.whereToOpen': '也可以点下方「打开画布」，或在右侧「项目助理 → 画布」列表里按文件名打开。',
+  'canvas.openHere': '也可以点下方「打开画布」。',
+  'canvas.whereToOpen': '右侧「项目助理 → 画布」列表是常驻入口：这张卡随回合折叠后，仍可从那里按文件名打开。',
   'canvas.heuristic': '这个项目还没有业务定义（target_arch）：板来自启发式，不是业务方确认。',
   'canvas.noReplay': '这次没跑路径：卡片都标「未跑路径」，不是「正常」。',
   'canvas.failed': '这次画布没生成，先看原因再重试。',
@@ -51,19 +63,37 @@ export const makeCanvasT = (rawT) => (key, values) => {
 }
 
 /**
+ * 工具文本里的产物路径。两种正文都要认：
+ *   第一次生成     `业务画布已生成：/…/boards.html`
+ *   内容未变化     `业务画布内容未变化，本次未重写（沿用已有产物）：/…/boards.html`
+ * 只回一个路径不带「已生成」，内容没变时仍要能打开沿用下来的文件。
+ * @param {string} text
+ * @returns {string}
+ */
+export function canvasPathFromText(text) {
+  if (typeof text !== 'string' || text.length === 0) return ''
+  const generated = /业务画布已生成[：:]\s*([^\n]+)/.exec(text)
+  const unchanged = /业务画布内容未变化[^\n]*?[：:]\s*([^\n]+)/.exec(text)
+  const raw = (generated?.[1] ?? unchanged?.[1] ?? '').trim()
+  // 内核可能回占位符而不是路径：那不是可打开的文件，按「没有路径」处理。
+  if (raw.length === 0 || raw.startsWith('（内核未回产物路径）')) return ''
+  return raw
+}
+
+/**
  * 从工具渲染文本里取结构化事实。取不到就返回 null（摘要退回原文第一行），不猜。
  * @param {string} text
  */
 export function parseCanvasReport(text) {
   if (typeof text !== 'string' || text.length === 0) return null
-  const path = text.match(/业务画布已生成：(.+)/)
+  const path = canvasPathFromText(text)
   const counts = text.match(/板 (\d+) 块 · 卡 (\d+) 张 · 板间方向 (\d+) 个 · 冲突 (\d+) 条/)
   const replay = text.match(/回放：(\d+) 步/)
   const heuristic = /业务口径：启发式/.test(text)
   const noReplay = /回放：本次没跑路径/.test(text)
-  if (!path && !counts) return null
+  if (path.length === 0 && !counts) return null
   return {
-    path: path ? path[1].trim() : '',
+    path,
     boards: counts ? Number(counts[1]) : null,
     cards: counts ? Number(counts[2]) : null,
     arrows: counts ? Number(counts[3]) : null,
@@ -72,6 +102,198 @@ export function parseCanvasReport(text) {
     heuristic,
     noReplay,
   }
+}
+
+/**
+ * 卡片是否真的能被用户看到。
+ *
+ * 宿主折叠用 `hidden="until-found"`（不是 display:none），所以以属性为主判据；
+ * 再兜底计算样式。jsdom 没有布局，不拿 getBoundingClientRect 当判据。
+ * @param {any} node
+ * @returns {boolean}
+ */
+export function isCardVisible(node) {
+  if (node === null || node === undefined || node.isConnected === false) return false
+  let element = node
+  while (element !== null && element !== undefined && element.nodeType === 1) {
+    if (element.hasAttribute?.('hidden')) return false
+    if (element.getAttribute?.('aria-hidden') === 'true') return false
+    const view = element.ownerDocument?.defaultView
+    if (view !== null && view !== undefined && typeof view.getComputedStyle === 'function') {
+      let style = null
+      try { style = view.getComputedStyle(element) } catch { style = null }
+      if (style !== null && (style.display === 'none' || style.visibility === 'hidden')) return false
+    }
+    element = element.parentElement
+  }
+  return true
+}
+
+/** 最近的 `hidden` 祖先（含自身）。 */
+function nearestHiddenAncestor(node) {
+  let element = node
+  while (element !== null && element !== undefined && element.nodeType === 1) {
+    if (element.hasAttribute?.('hidden')) return element
+    element = element.parentElement
+  }
+  return null
+}
+
+/**
+ * dsh 的 process 层：回合行 `data-turn-process-member`、工具组 `data-step-process`。
+ * 这两层都通过 `hidden="until-found"` + `beforematch` 提供「显示这一层」的通路。
+ * @param {any} node
+ * @returns {Element[]} 由内到外
+ */
+function hostProcessLayers(node) {
+  const layers = []
+  let element = node?.parentElement ?? null
+  while (element !== null && element !== undefined && element.nodeType === 1) {
+    if (element.hasAttribute?.('data-step-process') || element.hasAttribute?.('data-turn-process-member')) {
+      layers.push(element)
+    }
+    element = element.parentElement
+  }
+  return layers
+}
+
+/**
+ * 从卡片往上找最近的、控制本卡所在子树的折叠控件。
+ * 认两种：`button[aria-expanded="false"]`（宿主工具组 header）与未展开的 `details > summary`。
+ * @param {any} node
+ * @returns {Element|null}
+ */
+function nearestCollapsedControl(node) {
+  let element = node?.parentElement ?? null
+  while (element !== null && element !== undefined && element.nodeType === 1) {
+    const candidates = element.querySelectorAll?.('button[aria-expanded="false"], [role="button"][aria-expanded="false"]') ?? []
+    for (const candidate of candidates) {
+      if (node.contains(candidate)) continue
+      const controls = candidate.getAttribute('aria-controls')
+      if (controls !== null && controls.length > 0) {
+        const target = candidate.ownerDocument?.getElementById?.(controls)
+        if (target !== null && target !== undefined && target.contains(node)) return candidate
+        continue
+      }
+      // 没有 aria-controls 的宿主只可能是本层的组头：限定在工具组容器里。
+      if (element.hasAttribute('data-step-process')) return candidate
+    }
+    const details = element.querySelectorAll?.('details:not([open])') ?? []
+    for (const item of details) {
+      if (!item.contains(node)) continue
+      const summary = item.querySelector('summary')
+      if (summary !== null) return summary
+    }
+    element = element.parentElement
+  }
+  return null
+}
+
+/**
+ * 完整的指针/鼠标事件序列。宿主有的控件只监听 pointerdown，`element.click()`
+ * 不会经过那条路径；序列带 bubbles / cancelable / composed，且逐类派发。
+ * @param {any} element
+ */
+function pressSequence(element) {
+  const view = element.ownerDocument?.defaultView
+  const MouseEventCtor = view?.MouseEvent ?? (typeof MouseEvent === 'function' ? MouseEvent : null)
+  if (MouseEventCtor === null) return
+  const init = { bubbles: true, cancelable: true, composed: true, view, button: 0 }
+  let pointer = null
+  if (typeof view?.PointerEvent === 'function') {
+    try {
+      pointer = new view.PointerEvent('pointerdown', {
+        ...init, pointerId: 1, pointerType: 'mouse', isPrimary: true, buttons: 1,
+      })
+    } catch { pointer = null }
+  }
+  element.dispatchEvent(pointer ?? new MouseEventCtor('pointerdown', { ...init, buttons: 1 }))
+  element.dispatchEvent(new MouseEventCtor('mousedown', { ...init, buttons: 1, detail: 1 }))
+  element.dispatchEvent(new MouseEventCtor('mouseup', { ...init, buttons: 0, detail: 1 }))
+  element.dispatchEvent(new MouseEventCtor('click', { ...init, buttons: 0, detail: 1 }))
+}
+
+/**
+ * 派发 beforematch。事件必须用元素所在窗口的构造器：jsdom/多 realm 下
+ * 全局 Event 与 element.ownerDocument 的 Event 不是同一个类，构造出来的
+ * 事件会被 dispatchEvent 拒绝（宿主监听器永远收不到）。
+ * @param {any} element
+ */
+function dispatchBeforeMatch(element) {
+  const view = element?.ownerDocument?.defaultView
+  const EventCtor = view?.Event ?? (typeof Event === 'function' ? Event : null)
+  if (EventCtor === null) return
+  element.dispatchEvent(new EventCtor('beforematch', { bubbles: false, cancelable: true }))
+}
+
+/** 等 React 提交：一帧 + 一个宏任务，覆盖宿主 effect 挂监听与状态更新。 */
+function waitForCommit() {
+  return new Promise((resolve) => {
+    const view = typeof document !== 'undefined' ? document.defaultView : null
+    const raf = view?.requestAnimationFrame
+    if (typeof raf === 'function') {
+      raf(() => { raf(() => setTimeout(resolve, 0)) })
+      return
+    }
+    setTimeout(resolve, 0)
+  })
+}
+
+/**
+ * 从卡片向上逐层展开，直到可见或层数用尽。
+ *
+ * 顺序：先让宿主的 process 层走自己的 reveal（beforematch），再处理任何
+ * `hidden` 祖先，最后点展开控件；每步之后都重新检查可见性。
+ * 只做有限层、只做一次：宿主回合结束后若仍折叠，不回抢（常驻入口在侧栏）。
+ *
+ * @param {any} root 卡片根节点
+ * @param {{ maxLayers?: number, wait?: () => Promise<void>, alive?: () => boolean }} [options]
+ * @returns {Promise<boolean>} 结束时卡片是否可见
+ */
+export async function revealCard(root, options = {}) {
+  if (root === null || root === undefined) return false
+  const maxLayers = Number.isFinite(options.maxLayers) ? options.maxLayers : 8
+  const wait = typeof options.wait === 'function' ? options.wait : waitForCommit
+  const alive = typeof options.alive === 'function' ? options.alive : () => true
+  const attempted = new Set()
+  let hostRevealed = false
+  for (let layer = 0; layer < maxLayers; layer += 1) {
+    if (!alive()) return false
+    if (!hostRevealed) {
+      hostRevealed = true
+      const layers = hostProcessLayers(root)
+      for (const element of layers) {
+        if (!attempted.has(element)) {
+          attempted.add(element)
+          try {
+            // 宿主在元素上直接监听 beforematch（页内查找可命中隐藏内容）。
+            dispatchBeforeMatch(element)
+          } catch { /* 宿主结构变了也不能让这张卡崩 */ }
+        }
+      }
+      if (layers.length > 0) {
+        await wait()
+        continue
+      }
+    }
+    if (isCardVisible(root)) return true
+    const hidden = nearestHiddenAncestor(root)
+    if (hidden !== null && !attempted.has(hidden)) {
+      attempted.add(hidden)
+      try { dispatchBeforeMatch(hidden) } catch { /* 同上 */ }
+      await wait()
+      continue
+    }
+    const control = nearestCollapsedControl(root)
+    if (control !== null && !attempted.has(control)) {
+      attempted.add(control)
+      try { pressSequence(control) } catch { /* 同上 */ }
+      await wait()
+      continue
+    }
+    break
+  }
+  return isCardVisible(root)
 }
 
 /**
@@ -87,17 +309,21 @@ export function CanvasCard(props) {
   const [openError, setOpenError] = useCardState('')
   const rootRef = useCardRef(null)
 
-  // dsh 的工具组用组件内 useDisclosure（ChatGroupSeat），切到「轨迹」再切回
-  // 「对话」会整棵重挂、回到折叠态，这张卡就被压到滚动区下面。画布结果卡
-  // 一挂载就把所在工具组展开一次；用户随后手动折叠不会触发重跑（依赖是路径）。
+  // dsh 0.3 的折叠有两层：回合/节点行的 `hidden=until-found`（beforematch 才展开）
+  // 与工具组自己的 `button[aria-expanded]`。mount 后从卡片向上逐层展开；
+  // 切到「轨迹」再回「对话」整棵重挂时同样生效。用户随后手动折叠不会触发重跑
+  // （依赖是路径），回合结束后宿主仍折叠也不回抢——侧栏是常驻入口。
   useCardEffect(() => {
     const node = rootRef.current
-    if (node === null || typeof node.closest !== 'function') return
-    const group = node.closest('[data-step-process]')
-    if (group === null) return
-    const header = group.querySelector('button[aria-expanded]')
-    if (header !== null && header.getAttribute('aria-expanded') === 'false') {
-      try { header.click() } catch { /* 宿主结构变了也不能让这张卡崩 */ }
+    if (node === null || node === undefined) return undefined
+    let alive = true
+    // 推到宏任务：宿主的 hidden 属性与 beforematch 监听都还没在这次提交里落好。
+    const timer = setTimeout(() => {
+      void revealCard(node, { alive: () => alive })
+    }, 0)
+    return () => {
+      alive = false
+      clearTimeout(timer)
     }
   }, [path])
 
@@ -129,7 +355,9 @@ export function CanvasCard(props) {
     if (parsed.heuristic) summaryBits.push(t('canvas.heuristic'))
     if (parsed.noReplay) summaryBits.push(t('canvas.noReplay'))
     if (parsed.replaySteps !== null) summaryBits.push(`回放 ${parsed.replaySteps} 步`)
-    // 两个入口都指路：卡片按钮是第一入口，右栏列表是常驻的第二入口。
+    // 有路径才有「点下方打开画布」；没路径不指向一个不存在（也不画）的按钮。
+    // 侧栏「项目助理 → 画布」是常驻入口，无论有没有路径都写。
+    if (path.length > 0) summaryBits.push(t('canvas.openHere'))
     summaryBits.push(t('canvas.whereToOpen'))
   }
 

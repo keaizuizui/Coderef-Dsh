@@ -18,7 +18,8 @@ authors = [{ name = "CodeRef Team" }]
 keywords = ["code-audit", "llm", "static-analysis", "audit", "mcp"]
 requires-python = ">=3.10"
 dependencies = [
-    "openai>=1.10.0",
+    # 与 requirements.txt 同一约束：openai 3.x 会在 LLMIntegration 初始化时拒绝 httpx.Timeout。
+    "openai>=1.10.0,<2",
     "requests>=2.31.0",
     "numpy>=1.26.0",
     "pyyaml>=6.0.1",

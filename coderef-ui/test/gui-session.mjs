@@ -1,16 +1,17 @@
 /**
- * 可复现的会话夹具（6.4.3 的 5 个 UI 失败模式）。
+ * 可复现的会话夹具（dsh 0.3 折叠行为下的画布卡可发现性）。
  *
  * 不调模型、不启动宿主：按 dsh 0.3 的真实接缝把 Client 插件挂一次——
- * `apply(ctx)` 注册 toolview、注入 openFile，宿主侧用 `[data-step-process]`
- * 复刻工具组（含 `button[aria-expanded]`），右侧栏用 iframe 复刻 openResource。
+ * `apply(ctx)` 注册 toolview、注入 openFile；宿主侧按 `ChatGroupSeat` /
+ * `ChatNodeSeat` 的形状复刻两层折叠：
+ *   - 回合/节点行：`hidden="until-found"` + 元素上的 `beforematch` reveal；
+ *   - 工具组：`button[aria-expanded]` + 组体自己的 `hidden`。
+ * 只点 header 不会解除第一层，这正是旧版 `header.click()` 在真 GUI 上
+ * 「看起来点了、卡片仍不可见」的原因。
  *
- * 断言的失败模式都是确定性的：
- *   1. 缺 COPY key 时按钮文案不能是 `card.inspect`；
- *   2. 卡片必须有「打开画布」，点开真的落到右栏 iframe；
- *   3. 切到「轨迹」再回来（卸载重挂）工具组要重新展开、卡片还在；
- *   4. 画布结果落地后侧栏列表自动重读，不需要手点「刷新」；
- *   5. 右栏 tab 的最小宽度规则真的注入了。
+ * 另有两条不依赖 React 的确定性用例：`revealCard` 必须派发完整
+ * pointerdown/mousedown/mouseup/click 序列，并在每层后重新检查可见性；
+ * 宿主拒绝 reveal 时必须有限次退出，不无限重试。
  *
  * 运行：node test/gui-session.mjs
  */
@@ -34,6 +35,7 @@ const { createRoot } = await import('react-dom/client')
 const { apply, ASSISTANT_CSS } = await import('../src/client/index.js')
 const store = await import('../src/client/store.js')
 const { CanvasList } = await import('../src/client/canvas-list.js')
+const { CanvasCard, isCardVisible, revealCard } = await import('../src/client/canvas-tab.js')
 
 after(() => {
   dom.window.close()
@@ -103,25 +105,72 @@ function makeHost() {
   return { ctx, slots, rightCalls, tabTypes, rightPane }
 }
 
-/** 宿主工具组：默认折叠，点 header 才展开。 */
-function Group({ collapsed, children }) {
+/**
+ * dsh 0.3 的可折叠行：`hidden="until-found"`，元素自己监听 beforematch 展开。
+ * `reveal` 由调用方给（回合行给外层展开，组体给 setOpen(true)）。
+ */
+function FoldRow({ folded, reveal, attrs = {}, children }) {
+  const ref = React.useRef(null)
+  const revealRef = React.useRef(reveal)
+  revealRef.current = reveal
+  React.useEffect(() => {
+    const node = ref.current
+    if (node === null) return undefined
+    if (folded) node.setAttribute('hidden', 'until-found')
+    else node.removeAttribute('hidden')
+    return undefined
+  }, [folded])
+  React.useEffect(() => {
+    const node = ref.current
+    if (node === null) return undefined
+    const onReveal = () => { if (typeof revealRef.current === 'function') revealRef.current() }
+    node.addEventListener('beforematch', onReveal)
+    return () => node.removeEventListener('beforematch', onReveal)
+  }, [])
+  return React.createElement('div', { ref, ...attrs }, children)
+}
+
+/**
+ * 宿主两层折叠的最小复刻：
+ *   [data-step-process] 回合行（hidden=until-found，beforematch 展开）
+ *     └─ button[aria-expanded] 工具组 header
+ *     └─ 组体（折叠时 hidden，beforematch 或点 header 展开）
+ *          └─ [data-turn-process-member] 节点行（hidden=until-found，beforematch 展开）
+ *               └─ 卡片
+ */
+function Group({ collapsed, folded, children }) {
   const [open, setOpen] = React.useState(!collapsed)
-  return React.createElement('div', { 'data-step-process': '' },
+  const [turnFolded, setTurnFolded] = React.useState(folded)
+  return React.createElement(FoldRow, {
+    folded: turnFolded,
+    reveal: () => setTurnFolded(false),
+    attrs: { 'data-step-process': '' },
+  },
     React.createElement('button', {
       type: 'button',
       'aria-expanded': open ? 'true' : 'false',
+      'aria-controls': 'group-body',
       onClick: () => setOpen(value => !value),
     }, '已调用工具'),
-    React.createElement('div', null, children))
+    React.createElement(FoldRow, {
+      folded: !open,
+      reveal: () => setOpen(true),
+      attrs: { id: 'group-body', 'data-step-process-body': '' },
+    },
+      React.createElement(FoldRow, {
+        folded: turnFolded,
+        reveal: () => setTurnFolded(false),
+        attrs: { 'data-turn-process-member': '' },
+      }, children)))
 }
 
 /** 挂载一次会话；返回 root 与状态读取口。 */
-async function mount({ container, inject, card, collapsed = true }) {
+async function mount({ container, inject, card, collapsed = true, folded = true, text = TEXT }) {
   let inspected = 0
   let view = 'conversation'
   const props = {
     phase: 'result',
-    block: { content: [{ type: 'text', text: TEXT }], isError: false },
+    block: { content: [{ type: 'text', text }], isError: false },
     t: key => key,
     callId: 'call-canvas',
     inspect: () => { inspected += 1; view = 'trajectory' },
@@ -129,9 +178,10 @@ async function mount({ container, inject, card, collapsed = true }) {
   }
   const root = createRoot(container)
   await React.act(async () => {
-    root.render(React.createElement(Group, { collapsed }, React.createElement(card, props)))
+    root.render(React.createElement(Group, { collapsed, folded }, React.createElement(card, props)))
   })
-  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+  // 逐层展开是异步的（每层等一次提交）：留够 8 层的余量。
+  await React.act(async () => { await new Promise(resolve => setTimeout(resolve, 400)) })
   return { root, stats: () => ({ inspected, view }) }
 }
 
@@ -170,9 +220,13 @@ test('卡片可见、文案是「看依据」、两个入口都在', async () =>
   const group = container.querySelector('[data-step-process]')
   const header = group.querySelector('button[aria-expanded]')
   assert.equal(header.getAttribute('aria-expanded'), 'true', '含画布结果的工具组没有被展开，卡片看不见')
+  assert.equal(group.hasAttribute('hidden'), false, '回合行仍然 hidden=until-found，卡片被盖住')
+  assert.equal(container.querySelector('[data-turn-process-member]').hasAttribute('hidden'), false,
+    '节点行仍然 hidden=until-found，卡片被盖住')
 
   const card = container.querySelector('[data-call-id="call-canvas"]')
   assert.ok(card, '画布卡不在 DOM 里（默认可见性失败）')
+  assert.equal(isCardVisible(card), true, '逐层展开后卡片仍然不可见')
   const text = card.textContent
   assert.match(text, /这次的业务画布/)
   assert.match(text, /板 3 块 · 卡 9 张/)
@@ -184,6 +238,101 @@ test('卡片可见、文案是「看依据」、两个入口都在', async () =>
   assert.deepEqual(stats(), { inspected: 1, view: 'trajectory' })
   await unmount(root)
   container.remove()
+})
+
+test('第二次「内容未变化」：卡片仍可见、仍有「打开画布」', async () => {
+  store.__reset()
+  const host = makeHost()
+  const registration = canvasRegistration(host.slots)
+  const inject = registration.inject('sess-unchanged')
+  const unchanged = TEXT.replace(
+    '业务画布已生成：/proj/.coderef/canvas/boards.html',
+    '业务画布内容未变化，本次未重写（沿用已有产物）：/proj/.coderef/canvas/boards.html',
+  )
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const { root } = await mount({ container, inject, card: registration.component, text: unchanged })
+  const card = container.querySelector('[data-call-id="call-canvas"]')
+  assert.equal(isCardVisible(card), true)
+  assert.match(card.textContent, /内容未变化/)
+  assert.ok(buttonByText(card, '打开画布'), '「内容未变化」丢了「打开画布」')
+  await unmount(root)
+  container.remove()
+})
+
+test('真没有路径：不画「打开画布」，也不写「点下方打开画布」', async () => {
+  store.__reset()
+  const host = makeHost()
+  const registration = canvasRegistration(host.slots)
+  const inject = registration.inject('sess-nopath')
+  const noPath = TEXT.replace(
+    '业务画布已生成：/proj/.coderef/canvas/boards.html',
+    '业务画布内容未变化，本次未重写（沿用已有产物）：（内核未回产物路径）',
+  )
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const { root } = await mount({ container, inject, card: registration.component, text: noPath })
+  const card = container.querySelector('[data-call-id="call-canvas"]')
+  assert.equal(buttonByText(card, '打开画布'), undefined, '没有路径却画了「打开画布」')
+  assert.doesNotMatch(card.textContent, /点下方「打开画布」/, '正文指向一个不存在的按钮')
+  assert.match(card.textContent, /项目助理 → 画布/, '侧栏常驻入口必须写明')
+  await unmount(root)
+  container.remove()
+})
+
+test('revealCard 派发完整指针序列，每层后重新检查可见性', async () => {
+  // 三层折叠：两个 hidden=until-found + 一个只认 pointerdown 的 aria-expanded 控件。
+  // 旧实现用 header.click()：pointerdown-only 控件不动，且 hidden 层也不会解除。
+  const host = document.createElement('div')
+  host.innerHTML = `
+    <div data-step-process hidden="until-found">
+      <button type="button" aria-expanded="false" aria-controls="b1" id="cta">展开</button>
+      <div id="b1" hidden="until-found">
+        <div data-turn-process-member hidden="until-found">
+          <div id="card">canvas</div>
+        </div>
+      </div>
+    </div>`
+  document.body.appendChild(host)
+  const steps = []
+  let expanded = false
+  const cta = host.querySelector('#cta')
+  const body = host.querySelector('#b1')
+  const card = host.querySelector('#card')
+  const turn = host.querySelector('[data-turn-process-member]')
+  const outer = host.querySelector('[data-step-process]')
+  for (const [element, name] of [[outer, 'outer'], [turn, 'turn']]) {
+    element.addEventListener('beforematch', () => {
+      steps.push(`${name}:beforematch`)
+      element.removeAttribute('hidden')
+    })
+  }
+  cta.addEventListener('pointerdown', () => {
+    steps.push('cta:pointerdown')
+    expanded = true
+    cta.setAttribute('aria-expanded', 'true')
+    body.removeAttribute('hidden')
+  })
+  const visible = await revealCard(card, { wait: async () => {} })
+  assert.equal(visible, true)
+  assert.equal(isCardVisible(card), true)
+  assert.deepEqual(steps, ['turn:beforematch', 'outer:beforematch', 'cta:pointerdown'],
+    '必须从卡片往上逐层处理：先解 hidden 层，再用完整指针序列点展开控件')
+  assert.equal(expanded, true)
+
+  // 宿主拒绝 reveal（没有 beforematch 监听、点击也不动）：有限次退出，不无限重试。
+  const stuck = document.createElement('div')
+  stuck.innerHTML = '<div data-step-process hidden="until-found"><div id="x">x</div></div>'
+  document.body.appendChild(stuck)
+  let dispatches = 0
+  stuck.querySelector('[data-step-process]').addEventListener('beforematch', () => { dispatches += 1 })
+  const visibleStuck = await revealCard(stuck.querySelector('#x'), {
+    wait: async () => {}, maxLayers: 4,
+  })
+  assert.equal(visibleStuck, false)
+  assert.equal(dispatches, 1, '同一层只尝试一次，不无限抢')
+  host.remove()
+  stuck.remove()
 })
 
 test('「打开画布」走宿主 openFile，文件在右栏 iframe 打开', async () => {
@@ -232,6 +381,8 @@ test('切到「轨迹」再回「对话」（卸载重挂）：工具组重新�
   assert.equal(group.querySelector('button[aria-expanded]').getAttribute('aria-expanded'), 'true',
     '切回对话后工具组又折叠了，画布卡消失')
   assert.ok(second.querySelector('[data-call-id="call-canvas"]'), '切回对话后画布卡不在 DOM 里')
+  assert.equal(isCardVisible(second.querySelector('[data-call-id="call-canvas"]')), true,
+    '切回对话后卡片仍被 hidden 层盖住')
   assert.ok(store.snapshotFor('sess-switch').at >= before, '快照时间戳回退')
   await unmount(again.root)
   second.remove()

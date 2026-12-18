@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.4.3** ｜ 判定层 CodeRef 6.4.3 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.4.4** ｜ 判定层 CodeRef 6.4.4 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.4.3。**
+> **当前版本 6.4.4。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -115,7 +115,7 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 | 主张 | 实测 | 怎么自己验 |
 |---|---|---|
 | **工具面已收敛** | **58 条内核声明 + 默认注册的 5 条宿主侧 = 模型可见 63 条**（5.X 的 59 − 仍移出 8 + 新增 4 + 回补只读入口 3；治理阶段门开启时 64 条） | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
-| **测试不是摆设** | **157 个测试文件**、**2664 项断言**（6.4.3 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
+| **测试不是摆设** | **158 个测试文件**、**2677 项断言**（6.4.4 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
@@ -708,9 +708,9 @@ fs.watch 监听文件变化
 | **运行时行为层** | 真内核 stdio 实调：合法/非法参数、降级路径、落盘契约 | `test/kernel-bridge.mjs`、`*-real.mjs` |
 | **端到端闭环层** | 真实项目上跑审计 + 图谱 + 报告，断言产物形状 | `test/resident.mjs`、`graph-keeper.mjs` |
 
-**全量基线**：`node test/run-all.mjs` → **157 个测试文件、2664 项断言**（末行给出实时统计，以当次输出为准）。
-装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）、未设 `DSH_ROOT` 时，正常应为 **PASS 156 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`：缺真实 harness checkout）。本仓未内置 dsh 宿主，`DSH_ROOT` 指向普通仓库目录仍会如实 SKIP，不会伪装 PASS。
-6.4.3 发版实测（`coderef-ui` 依赖已装）：PASS 156 / FAIL 0 / SKIP 1，`audit-real.mjs` 的内核 `initialize` 本轮 14s 完成、PASS 5 项（内核 6.4.3），`ui-suite.mjs` PASS 132 项。
+**全量基线**：`node test/run-all.mjs` → **158 个测试文件、2677 项断言**（末行给出实时统计，以当次输出为准）。
+装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）、未设 `DSH_ROOT` 时，正常应为 **PASS 157 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`：缺真实 harness checkout）。本仓未内置 dsh 宿主，`DSH_ROOT` 指向普通仓库目录仍会如实 SKIP，不会伪装 PASS。
+6.4.4 发版实测（`coderef-ui` 依赖已装）：PASS 157 / FAIL 0 / SKIP 1，`audit-real.mjs` 的内核 `initialize` 本轮 14s 完成、PASS 5 项（内核 6.4.4），`ui-suite.mjs` PASS 139 项。
 判定层同轮实测 `pytest`：**850 passed / 21 skipped / 0 failed**（另有 75 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。
 超时不伪装 PASS：慢机上 `audit-real.mjs` 若超过 60s 仍记 FAIL，单次失败也不扩写成稳定结论。
 两个此前靠 SKIP 略过的文件现在都有明确归属：`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言；
@@ -753,6 +753,16 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.4.4 更新（相对 6.4.3）
+
+- **画布卡从自己向上逐层展开（dsh 0.3 真实折叠）**：真 GUI 复验发现 0.3 的完成回合会把 process 包成 `hidden="until-found"`，节点行再包一层；旧实现只对工具组 header 调 `header.click()`，既解不开这两层，`useDisclosure` 还会在回合结束时复位。现在 `revealCard` 从卡片往上逐层处理：先对每层 process 祖先派发宿主自己监听的 `beforematch`（浏览器「页内查找可命中隐藏内容」的 reveal 通路），再对仍未展开的 `button[aria-expanded]` / `details > summary` 派发完整 `pointerdown → mousedown → mouseup → click`（均 `bubbles/cancelable/composed`），每层之后重新检查可见性，最多 8 层后停止。**不硬抢宿主回合折叠**：回合结束后宿主仍折叠时不再反复重开，常驻入口是侧栏「项目助理 → 画布」，工具结果正文与卡片摘要都写明这条。
+- **「内容未变化」不再丢「打开画布」**：第二次生成返回 `业务画布内容未变化，本次未重写（沿用已有产物）：…`，旧解析只认 `业务画布已生成：`，路径为空导致卡片只剩「看依据」而正文仍叫用户点下方按钮。现在 `canvasPathFromText` 同时解析两种正文；真没有路径（含内核占位符）时隐藏按钮，并删掉「点下方打开画布」那句，只保留侧栏入口。
+- **openai 加 `<2` 上限**：`openai>=1.10.0` 无上限会装到 3.x，内核 `LLMIntegration` 初始化报 `Invalid timeout … got httpx.Timeout`（`dream-draft-e2e` 已实证）。`requirements.txt`、`requirements-test.txt` 与 `pyproject.toml` 统一为 `openai>=1.10.0,<2`（实测 1.109.1 可用），新增 `test/dependency-bounds.mjs` 静态断言三处声明一致且不跨大版本。
+
+**验证**：真实 dsh 0.3.0-rc.3 + Chromium 157 复验。完成回合重载后，含画布卡的回合 `aria-expanded=true`、`hidden` 已解除，卡片 `getBoundingClientRect().height=160.5`，两个按钮都在；同一会话里没有画布的回合仍保持 `aria-expanded=false` / `hidden=until-found`（证明不是把所有回合无脑展开）。第二次「内容未变化」在真 GUI 上仍画出「打开画布」；侧栏「画布」列表在生成后从 1 份即时变成 2 份（未点刷新）。新生成回合被宿主折叠时，卡片 `hidden=until-found`，点可见的「已完成，用时 2 秒」可展开该回合，卡片恢复可见且两个按钮都在。jsdom 夹具同步复刻两层 `hidden=until-found` 与 beforematch，锁定「逐层后重新检查」「宿主拒绝时有限次退出」。UI 用例从 132 项增至 139 项；全量 `run-all` **158 文件 / 2677 断言（PASS 157 / FAIL 0 / SKIP 1）**，`pytest` **850 passed / 21 skipped / 0 failed（75 subtests passed）**。
+
+---
 
 ## 6.4.3 更新（相对 6.4.2）
 
@@ -859,6 +869,7 @@ CodeRef 从「一份看得懂的项目简报」出发，一步步长出静态审
 | **6.4.1** | 复测收口：TS 同名声明按 kind/行号独立成节点、入口搜索确定性排序并剔除测试/示例符号、`packages/docs` 纳入文档覆盖、`missing_module` 认 pyproject 依赖组、eval 同行只报一条且已知误报不计高危 |
 | **6.4.2** | 判定事实收口：TS 方法重载按声明行独立成节点、审计摘要的已知误报单列并从高危汇总剔除、`missing_module` 的 typeshed / docs / 测试现场生成三类降级为 low |
 | **6.4.3** | 画布 UI 收口：缺 COPY key 不再显示 key 原文、恢复「打开画布」入口、切 tab 回来工具组重新展开、画布结果落地后侧栏列表即时刷新、右栏文件名不再被截断 |
+| **6.4.4** | dsh 0.3 真机收口：画布卡从卡片向上逐层展开（beforematch + 完整指针序列）、「内容未变化」也保留「打开画布」、openai 依赖加上限 `<2` 并加声明断言 |
 
 > **名字**：本项目现名 **CodeRef**。仓库初版曾以 **PersuadeAI** 名义开发；
 > 代码与历史提交中若出现 `PersuadeAI Team`，指本项目早期署名，不是另一个产品。
