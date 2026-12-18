@@ -114,6 +114,9 @@ def _ast_func_to_dict(f) -> dict:
         "docstring": f.docstring, "code": f.code,
         "decorators": list(f.decorators), "is_async": f.is_async,
         "is_method": f.is_method, "parent_class": f.parent_class,
+        "exported": bool(getattr(f, "exported", False)),
+        "object_host": getattr(f, "object_host", ""),
+        "registrations": list(getattr(f, "registrations", [])),
     }
 
 
@@ -204,6 +207,9 @@ def _ast_from_dict(d: dict):
             is_async=fd.get("is_async", False),
             is_method=fd.get("is_method", False),
             parent_class=fd.get("parent_class"),
+            exported=fd.get("exported", False),
+            object_host=fd.get("object_host", ""),
+            registrations=list(fd.get("registrations", [])),
         )
 
     def _class(cd):

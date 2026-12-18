@@ -362,17 +362,29 @@ def _kg_module_node(cf, rel: str, module_key: str, module_name: str) -> KGNode:
         file_path=rel, props={"language": getattr(cf, "language", "")})
 
 
-def _kg_function_node(rel: str, module_key: str, func) -> KGNode:
+def _kg_function_node(rel: str, module_key: str, func, fid: str = "") -> KGNode:
     """构造函数节点（func:<相对路径>:<函数名>）"""
-    fid = f"func:{module_key}:{func.name}"
+    fid = fid or f"func:{module_key}:{func.name}"
+    props = {"params": getattr(func, "parameters", []),
+             "doc": (getattr(func, "docstring", "") or "")[:200],
+             "return_type": getattr(func, "return_type", "") or ""}
+    decorators = list(getattr(func, "decorators", []) or [])
+    if decorators:
+        props["decorators"] = decorators
+    if getattr(func, "exported", False):
+        props["exported"] = True
+    host = getattr(func, "object_host", "") or ""
+    if host:
+        props["object_host"] = host
+    registrations = list(getattr(func, "registrations", []) or [])
+    if registrations:
+        props["registrations"] = registrations
     return KGNode(
         id=fid, type="function", name=func.name,
         file_path=rel,
         start_line=getattr(func, "start_line", 0),
         end_line=getattr(func, "end_line", 0),
-        props={"params": getattr(func, "parameters", []),
-               "doc": (getattr(func, "docstring", "") or "")[:200],
-               "return_type": getattr(func, "return_type", "") or ""})
+        props=props)
 
 
 def _kg_class_node(rel: str, module_key: str, cls, cid: str = "") -> KGNode:
@@ -382,14 +394,18 @@ def _kg_class_node(rel: str, module_key: str, cls, cid: str = "") -> KGNode:
     默认 id，保持结构分析（Python）路径的既有口径不变。
     """
     cid = cid or f"class:{module_key}:{cls.name}"
+    props = {"bases": getattr(cls, "base_classes", []),
+             "kind": getattr(cls, "kind", "class") or "class",
+             "doc": (getattr(cls, "docstring", "") or "")[:200]}
+    decorators = list(getattr(cls, "decorators", []) or [])
+    if decorators:
+        props["decorators"] = decorators
     return KGNode(
         id=cid, type="class", name=cls.name,
         file_path=rel,
         start_line=getattr(cls, "start_line", 0),
         end_line=getattr(cls, "end_line", 0),
-        props={"bases": getattr(cls, "base_classes", []),
-               "kind": getattr(cls, "kind", "class") or "class",
-               "doc": (getattr(cls, "docstring", "") or "")[:200]})
+        props=props)
 
 
 def _kg_method_node(rel: str, module_key: str, cls, m,
@@ -401,14 +417,21 @@ def _kg_method_node(rel: str, module_key: str, cls, m,
     （见 _ast_method_ids）；不传时沿用默认 id。
     """
     mid = mid or f"method:{module_key}:{owner or cls.name}.{m.name}"
+    props = {"params": getattr(m, "parameters", []),
+             "return_type": getattr(m, "return_type", "") or "",
+             "doc": (getattr(m, "docstring", "") or "")[:200]}
+    decorators = list(getattr(m, "decorators", []) or [])
+    if decorators:
+        props["decorators"] = decorators
+    registrations = list(getattr(m, "registrations", []) or [])
+    if registrations:
+        props["registrations"] = registrations
     return KGNode(
         id=mid, type="method", name=f"{cls.name}.{m.name}",
         file_path=rel,
         start_line=getattr(m, "start_line", 0),
         end_line=getattr(m, "end_line", 0),
-        props={"params": getattr(m, "parameters", []),
-               "return_type": getattr(m, "return_type", "") or "",
-               "doc": (getattr(m, "docstring", "") or "")[:200]})
+        props=props)
 
 
 def _ast_class_ids(module_key: str, classes) -> Dict[int, str]:
@@ -474,6 +497,38 @@ def _ast_method_ids(module_key: str, owner: str, methods) -> Dict[int, str]:
         used.add(mid)
         ids[id(m)] = mid
     return ids
+
+
+def _ast_function_ids(module_key: str, functions,
+                      dedupe: bool = True) -> Dict[int, str]:
+    """为一批顶层函数分配唯一节点 id（按对象身份返回映射）。
+
+    默认 id 仍是 `func:<模块key>:<函数名>`，与结构分析路径、调用解析口径一致。
+    TS 里 `function foo` 与 `const foo = () => ...` 并存、对象属性同名等会让
+    一个模块出现多个同名声明，因此 dedupe=True 时追加 `#@<起始行>` 区分，
+    避免 INSERT OR REPLACE 把多份声明吞成一个节点；行号仍相同再补 `~序号`，
+    保证顺序确定。Python 路径沿用原口径（dedupe=False）：同名重定义仍合并，
+    不改变既有图谱数量。
+    """
+    valid = [f for f in (functions or ())
+             if getattr(f, "name", "") and f.name != "<anonymous>"]
+    name_counts = Counter(f.name for f in valid)
+    ids: Dict[int, str] = {}
+    used: set = set()
+    for func in valid:
+        base = f"func:{module_key}:{func.name}"
+        if dedupe and name_counts[func.name] > 1:
+            line = int(getattr(func, "start_line", 0) or 0)
+            base = f"{base}#@{line}"
+        fid, seq = base, 2
+        if dedupe:
+            while fid in used:
+                fid = f"{base}~{seq}"
+                seq += 1
+        used.add(fid)
+        ids[id(func)] = fid
+    return ids
+
 
 
 def _resolve_import_target(imp: str, mod_ids: set) -> str:
@@ -1041,7 +1096,32 @@ class CodeKnowledgeGraph:
         # _build_from_go 同口径：先把所有文件的符号注册完，再建边，避免
         # 跨文件调用因遍历顺序漏建（被调方在后面的文件里）。
         n += self._register_ast_symbols(ast_results, only_files)
+        # 结构分析先建了 Python 函数/方法节点，但它不保存装饰器；AST 路径知道
+        # @app.route / @click.command 等注册语义。这里把 AST 侧的事实合并进
+        # 已存在的节点 props（只加不删），供候选入口识别读取。
+        self._enrich_ast_symbol_props(ast_results, only_files)
         stats["edges"] += self._link_ast_structure_edges(ast_results, only_files)
+        # 对象字面量属性箭头的宿主索引：{(模块 key, 宿主变量名, 属性名) → 函数 id}。
+        # 供 `obj.foo()` / 跨模块 `import { obj }` 后的 `obj.foo()` 精确命中，
+        # 不按裸名 attr 全局匹配（宁可漏边，不可把同名属性吸到别的对象上）。
+        function_hosts: Dict[Tuple[str, str, str], str] = {}
+        for file_path, ar in ast_results.items():
+            if only_files is not None and self._norm_path(file_path) not in only_files:
+                continue
+            if self._is_excluded(file_path):
+                continue
+            module_key = _module_key(self.project_path, file_path)
+            functions = list(getattr(ar, "functions", None) or ())
+            fids = _ast_function_ids(
+                module_key, functions,
+                dedupe=str(getattr(ar, "language", "")).lower() != "python")
+            for func in functions:
+                host = getattr(func, "object_host", "") or ""
+                if not host or getattr(func, "is_method", False):
+                    continue
+                fid = fids.get(id(func)) or f"func:{module_key}:{func.name}"
+                if self._node_exists(fid):
+                    function_hosts[(module_key, host, func.name)] = fid
         for file_path, ar in ast_results.items():
             if only_files is not None and self._norm_path(file_path) not in only_files:
                 continue
@@ -1099,7 +1179,7 @@ class CodeKnowledgeGraph:
                     callee_id = self._resolve_instance_call(call, var_host, caller_id)
                 if not callee_id:
                     callee_id = self._resolve_scoped_call(
-                        call.func_name, module_key, import_scope)
+                        call.func_name, module_key, import_scope, function_hosts)
                 if callee_id and not self._node_exists(callee_id):
                     callee_id = None  # 悬空防御：不存在的 callee 不建边
                 if callee_id:
@@ -1175,17 +1255,96 @@ class CodeKnowledgeGraph:
                     self._upsert_node(_kg_method_node(
                         file_path, module_key, cls, m, owner=owner, mid=mid))
                     n += 1
-            for func in getattr(ar, "functions", None) or ():
+            functions = list(getattr(ar, "functions", None) or ())
+            function_ids = _ast_function_ids(
+                module_key, functions,
+                dedupe=str(getattr(ar, "language", "")).lower() != "python")
+            for func in functions:
                 if getattr(func, "is_method", False):
                     continue
                 name = getattr(func, "name", "")
                 if not name or name == "<anonymous>":
                     continue
-                if self._node_exists(f"func:{module_key}:{name}"):
+                fid = function_ids.get(id(func)) or f"func:{module_key}:{name}"
+                if self._node_exists(fid):
                     continue
-                self._upsert_node(_kg_function_node(file_path, module_key, func))
+                self._upsert_node(_kg_function_node(
+                    file_path, module_key, func, fid=fid))
                 n += 1
         return n
+
+    @staticmethod
+    def _symbol_extra_props(func) -> Dict[str, Any]:
+        """AST 符号上值得并入图谱 props 的注册事实（空值不写，避免噪声）。"""
+        extra: Dict[str, Any] = {}
+        decorators = list(getattr(func, "decorators", []) or [])
+        if decorators:
+            extra["decorators"] = decorators
+        if getattr(func, "exported", False):
+            extra["exported"] = True
+        host = getattr(func, "object_host", "") or ""
+        if host:
+            extra["object_host"] = host
+        registrations = list(getattr(func, "registrations", []) or [])
+        if registrations:
+            extra["registrations"] = registrations
+        return extra
+
+    def _merge_node_props(self, node_id: str, extra: Dict[str, Any]) -> None:
+        """把 extra 合并进已有节点 props（只加/改 extra 的键，不动其它字段）。"""
+        if not extra:
+            return
+        row = self._conn.execute(
+            "SELECT props FROM nodes WHERE id=?", (node_id,)).fetchone()
+        if row is None:
+            return
+        props = json.loads(row["props"] or "{}")
+        changed = False
+        for key, value in extra.items():
+            if props.get(key) != value:
+                props[key] = value
+                changed = True
+        if changed:
+            self._conn.execute(
+                "UPDATE nodes SET props=? WHERE id=?",
+                (json.dumps(props, ensure_ascii=False), node_id))
+
+    def _enrich_ast_symbol_props(self, ast_results: dict, only_files=None) -> None:
+        """把 AST 侧的装饰器/导出/注册事实并入已存在的结构分析节点。"""
+        for file_path, ar in ast_results.items():
+            if only_files is not None and self._norm_path(file_path) not in only_files:
+                continue
+            if self._is_excluded(file_path):
+                continue
+            module_key = _module_key(self.project_path, file_path)
+
+            def _apply(kind: str, name: str, start_line: int, func) -> None:
+                if not name or name == "<anonymous>":
+                    return
+                rows = self._conn.execute(
+                    "SELECT id FROM nodes WHERE type=? AND name=? AND start_line=? "
+                    "AND file_path=? ORDER BY id ASC",
+                    (kind, name, int(start_line or 0), file_path)).fetchall()
+                for row in rows:
+                    self._merge_node_props(row["id"], self._symbol_extra_props(func))
+                # AST 建出的去歧义 id（name#@行号）也要合并到（若结构分析没建）。
+                fid = (f"func:{module_key}:{name}" if kind == "function"
+                       else f"method:{module_key}:{name}")
+                self._merge_node_props(fid, self._symbol_extra_props(func))
+
+            for func in list(getattr(ar, "functions", None) or ()):
+                if getattr(func, "is_method", False):
+                    continue
+                _apply("function", getattr(func, "name", ""),
+                       getattr(func, "start_line", 0), func)
+            for cls in list(getattr(ar, "classes", None) or ()):
+                cname = getattr(cls, "name", "")
+                cid = f"class:{module_key}:{cname}"
+                if cname and cname != "<anonymous>":
+                    self._merge_node_props(cid, self._symbol_extra_props(cls))
+                for m in getattr(cls, "methods", None) or ():
+                    _apply("method", f"{cname}.{m.name}",
+                           getattr(m, "start_line", 0), m)
 
     def _link_ast_structure_edges(self, ast_results: dict, only_files=None) -> int:
         """为 AST 符号补 CONTAINS / INHERITS / IMPORTS 结构边。
@@ -1288,13 +1447,17 @@ class CodeKnowledgeGraph:
                     if self._node_exists(mid):
                         e += add_edge(cid, mid, "CONTAINS")
 
-            for func in getattr(ar, "functions", None) or ():
+            functions = list(getattr(ar, "functions", None) or ())
+            function_ids = _ast_function_ids(
+                module_key, functions,
+                dedupe=str(getattr(ar, "language", "")).lower() != "python")
+            for func in functions:
                 if getattr(func, "is_method", False):
                     continue
                 name = getattr(func, "name", "")
                 if not name or name == "<anonymous>":
                     continue
-                fid = f"func:{module_key}:{name}"
+                fid = function_ids.get(id(func)) or f"func:{module_key}:{name}"
                 if not self._node_exists(fid):
                     continue
                 if has_module:
@@ -1590,28 +1753,49 @@ class CodeKnowledgeGraph:
         return suffix[0] if len(suffix) == 1 else None
 
     def _resolve_scoped_call(self, name: str, module_key: str,
-                             import_scope: Dict[str, set]) -> Optional[str]:
+                             import_scope: Dict[str, set],
+                             function_hosts: Optional[Dict[Tuple[str, str, str], str]] = None
+                             ) -> Optional[str]:
         """按 import 作用域解析调用目标；无法证明来源时返回 None（宁漏不假）。"""
         name = (name or "").strip()
         if not name:
             return None
         if "." not in name:
             cand = f"func:{module_key}:{name}"
-            if self._node_exists(cand):
-                return cand
+            hit = self._resolve_function_variant(cand)
+            if hit:
+                return hit
             for mk, sym in import_scope.get(name, ()):
                 cand = f"func:{mk}:{sym or name}"
-                if self._node_exists(cand):
-                    return cand
+                hit = self._resolve_function_variant(cand)
+                if hit:
+                    return hit
             return None
         parts = name.split(".")
         first, attr = parts[0], parts[-1]
+        # 对象字面量属性箭头（`const api = { foo: () => ... }`）：精确到宿主对象，
+        # 避免 `obj.foo()` 被同名顶层函数误吸。
+        if function_hosts:
+            local = function_hosts.get((module_key, first, attr))
+            if local and self._node_exists(local):
+                return local
         # 本模块内的类方法（MyClass.method）优先；重载方法按变体解析。
         cand = self._resolve_method_variant(f"method:{module_key}:{first}.{attr}")
         if cand:
             return cand
+        if function_hosts:
+            direct = function_hosts.get((module_key, "", attr))
+            if direct and self._node_exists(direct) and first == "module":
+                return direct
         for mk, sym in import_scope.get(first, ()):
             # sym=None：first 是导入的模块；sym 非空：first 是导入的类/函数
+            if function_hosts:
+                for host in (first, sym):
+                    if not host:
+                        continue
+                    hit = function_hosts.get((mk, host, attr))
+                    if hit and self._node_exists(hit):
+                        return hit
             candidates = [f"func:{mk}:{attr}"]
             if sym:
                 candidates.append(f"method:{mk}:{sym}.{attr}")
@@ -1620,9 +1804,28 @@ class CodeKnowledgeGraph:
                     hit = self._resolve_method_variant(cand)
                     if hit:
                         return hit
-                elif self._node_exists(cand):
-                    return cand
+                else:
+                    hit = self._resolve_function_variant(cand)
+                    if hit:
+                        return hit
         return None
+
+    def _resolve_function_variant(self, fid: str) -> Optional[str]:
+        """把 `func:<mod>:<名>` 解析到已注册的同名函数节点（含去歧义后缀）。
+
+        同名声明（函数声明与对象属性箭头同名等）的 id 带 `#@<起始行>` 后缀，
+        按名字构造的 id 不再精确命中。这里按前缀取行号最小的变体，顺序确定；
+        找不到返回 None，调用方据此放弃建边而不是造悬空边。
+        """
+        if not fid:
+            return None
+        if self._node_exists(fid):
+            return fid
+        row = self._conn.execute(
+            "SELECT id FROM nodes WHERE id LIKE ? ESCAPE '\\' "
+            "ORDER BY start_line ASC, id ASC LIMIT 1",
+            (f"{self._escape_like(fid)}#@%",)).fetchone()
+        return row["id"] if row else None
 
     def _find_node_by_name(self, name: str) -> Optional[str]:
         """按符号名解析目标节点：精确优先，其次点号边界后缀，禁止任意子串。

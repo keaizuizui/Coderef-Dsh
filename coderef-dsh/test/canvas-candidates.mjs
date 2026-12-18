@@ -78,7 +78,7 @@ await check('3. 有图谱但没有入口名：候选为空并写原因（不是�
   const result = await collectCandidates({ projectRoot: '/tmp/fixture', backend: makeFakeBackend({ query }) })
   assert.equal(result.ok, true)
   assert.deepEqual(result.candidates, [])
-  assert.match(result.reason, /没有找到名称像入口/)
+  assert.match(result.reason, /没有找到入口/)
   assert.ok(result.notes.some(note => note.includes('不等于项目没有业务动作')))
 })
 
@@ -149,6 +149,31 @@ await check('6. 渲染：候选独立成板、徽标「待确认」、首屏横�
   assert.match(html, /card\[data-kind="candidate"\]/)
   assert.match(html, /不是业务方确认的动作名，也没有写入 target_arch/)
   assert.match(html, /来自入口/)
+})
+
+await check('7. 入口广度：路由/命令/装饰器/导出 API 都能成为入口，测试目录仍剔除', async () => {
+  const nodes = [
+    { id: 'func:app/api:listUsers', type: 'function', name: 'listUsers', file_path: '/tmp/fixture/app/api.py', start_line: 10, props: { exported: true, doc: 'List users.' } },
+    { id: 'func:app/routes:show', type: 'function', name: 'show', file_path: '/tmp/fixture/app/routes.py', start_line: 20, props: { decorators: ["app.route('/show')"] } },
+    { id: 'func:app/cli:build', type: 'function', name: 'build', file_path: '/tmp/fixture/app/cli.py', start_line: 30, props: { decorators: ["click.command('build')"] } },
+    { id: 'func:app/web:createUser', type: 'function', name: 'createUser', file_path: '/tmp/fixture/app/web.py', start_line: 40, props: { registrations: ['route'] } },
+    { id: 'func:app/util:helper', type: 'function', name: 'helper', file_path: '/tmp/fixture/app/util.py', start_line: 50, props: {} },
+    { id: 'func:tests/test_api:testMain', type: 'function', name: 'testMain', file_path: '/tmp/fixture/tests/test_api.py', start_line: 60, props: { exported: true } },
+  ]
+  const query = makeFakeGraphQuery({ nodes, edges: [] })
+  const first = await collectCandidates({ projectRoot: '/tmp/fixture', backend: makeFakeBackend({ query }) })
+  assert.equal(first.ok, true, first.reason)
+  assert.equal(first.entries.length, 4, `入口数不符：${JSON.stringify(first.entries)}`)
+  assert.deepEqual(first.stats.entrySources, { command: 1, export: 1, route: 2 })
+  assert.equal(first.candidates.length, 4)
+  for (const candidate of first.candidates) {
+    assert.ok(['route', 'command', 'export'].includes(candidate.entrySource))
+    assert.match(candidate.anchor, /^.+\.py#L\d+$/)
+  }
+  assert.ok(first.stats.skippedTests >= 1, 'tests 目录里的入口必须剔除')
+  assert.equal(first.candidates.some(candidate => candidate.symbol === 'helper'), false)
+  const second = await collectCandidates({ projectRoot: '/tmp/fixture', backend: makeFakeBackend({ query }) })
+  assert.deepEqual(second, first, '同一份图谱两次收集必须一致')
 })
 
 console.log(`\n${passed} checks passed`)

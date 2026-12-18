@@ -216,7 +216,8 @@ export function makeFakeGraphQuery(options = {}) {
       return {
         nodes: nodes.filter(node => {
           const doc = String(node?.props?.doc ?? '').toLowerCase()
-          return node.name.toLowerCase().includes(keyword) || doc.includes(keyword)
+          const props = JSON.stringify(node?.props ?? {}).toLowerCase()
+          return node.name.toLowerCase().includes(keyword) || doc.includes(keyword) || props.includes(keyword)
         }).slice(0, limit),
         total: nodes.length,
       }

@@ -52,6 +52,12 @@ class AstCodeFunction:
     is_async: bool = False
     is_method: bool = False
     parent_class: Optional[str] = None
+    # JS/TS 专用：是否 `export` 导出、是否对象字面量属性（宿主变量名）、
+    # 以及注册式调用（app.get('/x', handler) / program.command(...)）的标记。
+    # Python 路径保持默认值，不影响既有口径。
+    exported: bool = False
+    object_host: str = ""
+    registrations: List[str] = field(default_factory=list)
 
 
 @dataclass

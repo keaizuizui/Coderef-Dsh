@@ -7,6 +7,7 @@
 本文件锁住：类 / 抽象类 / 接口 / 类型别名 / 方法都必须进图，且匿名声明不得混入。
 """
 
+import json
 import os
 import shutil
 import tempfile
@@ -43,6 +44,24 @@ _ANON_TS = """\
 const Anonymous = class {
   hidden() { return 0 }
 }
+"""
+
+_ARROW_TS = """\
+export const foo = () => 1
+const api = { ping: () => 2 }
+export default () => 3
+const arr = [1].map(x => x)
+export function useFoo() { return foo() }
+export function usePing() { return api.ping() }
+"""
+
+_ARROW_EXPORT = """\
+export const shared = () => 1
+"""
+
+_ARROW_IMPORT = """\
+import { shared } from "./shared"
+export function viaImport() { return shared() }
 """
 
 
@@ -148,6 +167,71 @@ class TSGraphSymbolNodesTest(_TSGraphBase):
         self.assertNotIn("<anonymous>", names)
         ids = {nid for nid, _name, _props in self._nodes()}
         self.assertTrue(all("<anonymous>" not in nid for nid in ids))
+
+
+class TSArrowFunctionTest(_TSGraphBase):
+    """顶层箭头函数：有名进图、匿名回调不进图、调用边连得上（P0 事实）。"""
+
+    def test_named_arrows_are_parsed_and_anonymous_callbacks_are_not(self):
+        """正例：声明名/对象属性/default 兜底；反例：map 匿名回调不冒充函数实体。"""
+        self._write("src/arrow.ts", _ARROW_TS)
+        ar = AstParser(project_root=self.proj).parse(
+            os.path.join(self.proj, "src", "arrow.ts"))
+        self.assertIsNotNone(ar)
+        funcs = {f.name: f for f in ar.functions}
+        self.assertEqual(
+            sorted(funcs), ["default", "foo", "ping", "useFoo", "usePing"],
+            f"顶层箭头函数名单不符：{sorted(funcs)}")
+        self.assertNotIn("arr", funcs, "arr.map(x => x) 的匿名回调不得借外层变量名入图")
+        self.assertEqual(funcs["ping"].object_host, "api")
+        self.assertTrue(funcs["foo"].exported)
+        self.assertTrue(funcs["default"].exported)
+
+    def test_named_arrows_enter_graph_and_calls_resolve(self):
+        self._write("src/arrow.ts", _ARROW_TS)
+        self._build()
+        ids = {nid for nid, _name, _props in self._nodes()}
+        for nid in ("func:src/arrow:foo", "func:src/arrow:ping",
+                    "func:src/arrow:default"):
+            self.assertIn(nid, ids)
+        self.assertNotIn("<anonymous>", [name for _nid, name, _p in self._nodes()])
+        calls = set(self._edges("CALLS"))
+        self.assertIn(("func:src/arrow:useFoo", "func:src/arrow:foo"), calls)
+        self.assertIn(("func:src/arrow:usePing", "func:src/arrow:ping"), calls,
+                      "obj.foo() 必须按宿主对象连到对象属性箭头")
+
+    def test_exported_arrow_resolves_across_modules(self):
+        self._write("src/shared.ts", _ARROW_EXPORT)
+        self._write("src/importer.ts", _ARROW_IMPORT)
+        self._build()
+        calls = set(self._edges("CALLS"))
+        self.assertIn(("func:src/importer:viaImport", "func:src/shared:shared"),
+                      calls, "export 后的跨模块调用要连到箭头函数实体")
+
+    def test_arrow_graph_has_no_dangling_edges(self):
+        self._write("src/arrow.ts", _ARROW_TS)
+        self._write("src/shared.ts", _ARROW_EXPORT)
+        self._write("src/importer.ts", _ARROW_IMPORT)
+        self._build()
+        node_ids = {nid for nid, _name, _props in self._nodes()}
+        for etype in ("IMPORTS", "CONTAINS", "INHERITS", "CALLS"):
+            for src, tgt in self._edges(etype):
+                self.assertIn(src, node_ids, f"{etype} 源节点不存在: {src}")
+                self.assertIn(tgt, node_ids, f"{etype} 目标节点不存在: {tgt}")
+
+    def test_registration_and_export_props_enter_graph(self):
+        """路由注册 / 导出 API 的事实要落到节点 props，供候选入口识别读取。"""
+        self._write("src/api.ts", """\
+export const handler = () => 1
+app.get("/x", handler)
+""")
+        self._build()
+        rows = [tuple(r) for r in self.kg._conn.execute(
+            "SELECT props FROM nodes WHERE id='func:src/api:handler'").fetchall()]
+        self.assertEqual(len(rows), 1, "注册式处理函数必须进图")
+        props = json.loads(rows[0][0])
+        self.assertEqual(props.get("registrations"), ["route"])
+        self.assertTrue(props.get("exported"))
 
 
 class TSEdgeTest(_TSGraphBase):
