@@ -138,6 +138,9 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
     busy,
     unknownBackoffMs = DEFAULT_UNKNOWN_BACKOFF_MS,
     maxUnknownAttempts = DEFAULT_MAX_UNKNOWN_ATTEMPTS,
+    // 事件出口（实验用，默认无）：每次「醒过」都发一条 dream.finished，
+    // 成功 / SKIP / 失败都算一次结局，外部消费者据此判断闭环走到哪一步。
+    onEvent,
   } = options ?? {}
 
   let runs = 0
@@ -312,13 +315,18 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
     // 自动醒要一眼看得出来：注入里的这一行会跟着 summary 进入下一轮。
     const tag = trigger === 'background' ? '[梦·自动]' : '[梦]'
     /** 一次醒只留一条记录：成功、SKIP、失败都算「醒过」，只是结果不同。 */
-    const note = (status, extra = {}) => record?.({
-      ts: new Date(now()).toISOString(),
-      trigger,
-      job,
-      status,
-      ...extra,
-    })
+    const note = (status, extra = {}) => {
+      const entry = {
+        ts: new Date(now()).toISOString(),
+        trigger,
+        job,
+        status,
+        ...extra,
+      }
+      record?.(entry)
+      // 事件与记录同源：同一份结局说给外部听，不另算一遍，避免两处口径不一致。
+      onEvent?.('dream.finished', { source: 'runner', ...entry })
+    }
     inFlight = true
     try {
       const availability = await due()

@@ -55,6 +55,9 @@ import { ensureBaseline } from './resident/baseline.js'
 import { createMetricsProbe } from './resident/metrics.js'
 import { createScanProbe } from './resident/scan-probe.js'
 import { createResident } from './resident/index.js'
+import { createTriggerActions } from './resident/trigger-actions.js'
+import { createTriggerWatch } from './resident/trigger-watch.js'
+import { createEventBus } from './events/bus.js'
 import { createTrace } from './observation/trace.js'
 import {
   assertSubagentPrerequisites,
@@ -428,6 +431,27 @@ export async function apply(ctx, config = {}) {
   for (const warning of cfg.warnings) log.warn?.(`coderef-dsh 配置：${warning}`)
   log.info?.(`coderef-dsh: confirm=${confirmMode}（${describePolicy(confirmMode)}）`)
   log.info?.(`coderef-dsh: auditAuto=${auditAutoMode}（${describeAuditPolicy(auditAutoMode)}）`)
+
+  // 事件出口（实验开关，默认关闭）。两个环境变量各自独立：
+  //   CODEREF_EVENTS=1            → 落盘 `.coderef/dsh/events.jsonl`
+  //   CODEREF_EVENT_WEBHOOK=<url> → 额外 POST 同一份事件（3 秒超时）
+  // 只设 webhook 也算要事件：没有落盘只投递是很别扭的组合，且无法复盘。
+  // 不读配置文件、不新增模型可见能力——它只是把已经发生的事实说出去。
+  const eventWebhook = typeof process.env.CODEREF_EVENT_WEBHOOK === 'string'
+    ? process.env.CODEREF_EVENT_WEBHOOK.trim()
+    : ''
+  const eventsEnabled = process.env.CODEREF_EVENTS === '1' || eventWebhook.length > 0
+  const events = eventsEnabled
+    ? createEventBus({ dir: join(projectRoot, '.coderef', 'dsh'), webhook: eventWebhook, log })
+    : null
+  /** 没有开事件出口时是空操作，调用点不必到处判空。 */
+  const emitEvent = (type, payload, meta) => events?.emit(type, payload, meta)
+  if (events !== null) {
+    log.info?.(`coderef-dsh: 事件出口已开（落盘 events.jsonl${eventWebhook.length > 0 ? ' + webhook' : ''}）`)
+  }
+  // 触发入口（实验开关，默认关闭）：外部把卡片写进 triggers/，插件 1 秒一拍取走执行。
+  const triggersEnabled = process.env.CODEREF_TRIGGERS === '1'
+
   // The two switches are read once from the real options. Every status line and
   // every degradation below is derived from these, so an off switch cannot be
   // reported as on.
@@ -775,7 +799,7 @@ export async function apply(ctx, config = {}) {
   // governance ledger was never opened.
   const governanceDigest = backend === null
     ? null
-    : createGovernanceProbe({ backend, projectRoot: () => projectRoot, log, digest: govIssuesDigest, askHuman })
+    : createGovernanceProbe({ backend, projectRoot: () => projectRoot, log, digest: govIssuesDigest, askHuman, onEvent: emitEvent })
   if (governanceDigest !== null) void governanceDigest.refresh('startup')
 
   // Incremental scan: only newly-seen high findings are injected, and a wrong
@@ -805,6 +829,46 @@ export async function apply(ctx, config = {}) {
   const kernelVersion = kernelHome.cwd === undefined
     ? { version: '', known: false, reason: 'kernel not installed' }
     : readKernelVersion(kernelHome.cwd)
+
+  // 常驻已就绪：这是外部消费者最需要的第一个事实（「插件真的在这个进程里」）。
+  // 只在常驻线确实建起来时发；内核缺失时发 ready 会让消费者以为闭环可用。
+  if (resident !== null) {
+    emitEvent('resident.ready', {
+      version: pluginVersion,
+      kernel: {
+        version: kernelVersion.version ?? '',
+        known: kernelVersion.known === true,
+        source: kernelHome.source,
+        home: kernelHome.cwd ?? '',
+      },
+      projectRoot,
+      confirm: confirmMode,
+      auditAuto: auditAutoMode,
+      events: events !== null,
+      triggers: triggersEnabled,
+    })
+  }
+
+  // 外部触发：读 `.coderef/dsh/triggers/*.json`，动作固定四种（audit/governance/
+  // dream/recover），按 id 去重，处理完移进 done/ 或 failed/。
+  // 默认关闭：它允许项目目录里的一个文件叫内核干活，这是能力面扩大，
+  // 必须显式开（CODEREF_TRIGGERS=1），不能被「装了个插件」默认带进来。
+  //
+  // 放在 resident.ready 之后：轮询一启动就会立刻取走待处理卡，若排在前面，
+  // 外部看到的第一条事件会是 trigger.accepted，而「插件已就绪」反而晚到。
+  const triggerWatch = backend === null || !triggersEnabled
+    ? null
+    : createTriggerWatch({
+      dir: join(projectRoot, '.coderef', 'dsh', 'triggers'),
+      log,
+      emit: emitEvent,
+      run: createTriggerActions({ backend, projectRoot: () => projectRoot, log, emit: emitEvent }),
+    })
+  if (triggerWatch !== null) {
+    triggerWatch.start()
+    log.info?.(`coderef-dsh: 触发入口已开（${join(projectRoot, '.coderef', 'dsh', 'triggers')}）`)
+    if (typeof ctx.effect === 'function') ctx.effect(() => () => { triggerWatch.close() })
+  }
 
   /**
    * 梦的忙碌门：宿主有别的重活时不发内核请求。
@@ -838,6 +902,8 @@ export async function apply(ctx, config = {}) {
         // 仍然是 opt-in（要 dreamAutoRun 才走到这里），不替用户半夜花钱。
         background: true,
         busy: dreamBusyReason,
+        // 每次「醒过」（成功 / SKIP / 失败）都发一条，事件消费者据此知道梦的结局。
+        onEvent: emitEvent,
       },
     })
   if (dreamRunner !== null) {
@@ -961,11 +1027,14 @@ export async function apply(ctx, config = {}) {
         void watchAutoAuditTask(taskId)
       } else if (started?.ok === true) {
         log.debug?.('coderef-dsh: 自动审计同步完成，产物已更新')
+        emitEvent('audit.finished', { source: 'auto', ok: true, taskId: null, reason: '' })
         reportProbe.refresh()
         // 审计刚落盘，记分卡还是上一轮的：同步链路里顺手补一次（内部仍有新旧判断）。
         void scorecardRefresher?.refresh?.()
       } else {
-        log.debug?.(`coderef-dsh: 自动审计没跑成：${String(started?.error ?? started?.status ?? '未知')}`)
+        const reason = String(started?.error ?? started?.status ?? '未知')
+        log.debug?.(`coderef-dsh: 自动审计没跑成：${reason}`)
+        emitEvent('audit.finished', { source: 'auto', ok: false, taskId: null, reason })
       }
     } catch (error) {
       log.debug?.(`coderef-dsh: 自动审计失败：${String(error?.message ?? error)}`)
@@ -1543,10 +1612,12 @@ export async function apply(ctx, config = {}) {
         if (outcome === 'running') continue
         if (outcome !== 'completed') {
           log.debug?.(`coderef-dsh: 自动审计任务 ${outcome}（${taskId}），不刷新记分卡`)
+          emitEvent('audit.finished', { source: 'auto', ok: false, taskId, reason: `任务状态 ${outcome}` })
           return
         }
         // 任务完成后才认新产物：早读会把上一轮 scan_ts 当成这一轮的。
         reportProbe.refresh()
+        emitEvent('audit.finished', { source: 'auto', ok: true, taskId, reason: '' })
         const result = await scorecardRefresher?.refresh?.()
         if (result?.status === 'refreshed') {
           log.info?.(`coderef-dsh: 自动审计完成，记分卡已刷新（${result.generatedAt}）`)
@@ -1997,7 +2068,7 @@ export async function apply(ctx, config = {}) {
       },
       readMemory: backend === null || options.memory === false
         ? undefined
-        : createMemoryDigest({ backend, projectRoot: () => projectRoot }),
+        : createMemoryDigest({ backend, projectRoot: () => projectRoot, onEvent: emitEvent }),
     }),
     { prepend: true },
   )

@@ -50,12 +50,15 @@ const STATUS_WORDS = Object.freeze({
  * @param {number} [options.intervalMs]
  * @param {number} [options.deadlineMs]
  * @param {boolean} [options.askHuman] 推进治理是否要人点头（confirm 策略）；默认 true = 沿用旧文案
+ * @param {(type: string, payload?: any) => any} [options.onEvent] 事件出口；默认无
  */
-export function createGovernanceProbe({ backend, projectRoot, log, digest, intervalMs = DEFAULT_INTERVAL_MS, deadlineMs = DEFAULT_DEADLINE_MS, askHuman = true }) {
+export function createGovernanceProbe({ backend, projectRoot, log, digest, intervalMs = DEFAULT_INTERVAL_MS, deadlineMs = DEFAULT_DEADLINE_MS, askHuman = true, onEvent }) {
   let lastLine = ''
   let lastAt = 0
   let lastError = ''
   let running = false
+  /** 上一次已经发过事件的「待确认」签名：同一件事只发一次，不当心跳。 */
+  let lastPendingKey = ''
   /** @type {'idle' | 'not_started' | 'clear' | 'pending' | 'failed'} */
   let kind = 'idle'
   /** @type {{ open: number | null, confirmed: number | null, total: number | null, counts: Record<string, number> | null }} */
@@ -185,6 +188,20 @@ export function createGovernanceProbe({ backend, projectRoot, log, digest, inter
       lastError = verdict.kind === 'failed' ? verdict.reason : ''
       stale = false
       log?.debug?.(`coderef-dsh: 治理摘要已刷新（${trigger}）${lastLine ? ` — ${lastLine}` : '（无可注入内容）'}`)
+      // 「有 N 件待你确认」是新事实；同一个 N 重复读到只是同一件事。
+      // 事件按签名去重，否则 120 秒一次的心跳会把消费者刷满。
+      const pendingKey = kind === 'pending' ? `pending:${facts.open}` : ''
+      if (pendingKey.length > 0 && pendingKey !== lastPendingKey) {
+        lastPendingKey = pendingKey
+        onEvent?.('governance.pending', {
+          source: 'probe',
+          open: facts.open,
+          total: facts.total,
+          counts: facts.counts === null ? null : { ...facts.counts },
+        })
+      } else if (pendingKey.length === 0) {
+        lastPendingKey = ''
+      }
     } catch (error) {
       lastError = String(error?.message ?? error)
       // A transient read failure keeps the previous conclusion rather than

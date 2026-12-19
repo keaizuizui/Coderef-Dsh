@@ -33,9 +33,10 @@ const METADATA = new Set(['source', 'side_dirs', 'recovered_from', 'updated_at']
  * @param {any} [options.episodeStore] 注入的 episode 存储（单测用；缺省按项目根建）
  * @param {any} [options.log]
  * @param {number} [options.maxAgeMs] 事实多久没被复核就标「需复核」
+ * @param {(type: string, payload?: any) => any} [options.onEvent] 事件出口（默认无）
  * @returns {() => Promise<string>}
  */
-export function createMemoryDigest({ backend, projectRoot, ttlMs = 600_000, episodeStore, log, maxAgeMs = DEFAULT_MAX_AGE_MS }) {
+export function createMemoryDigest({ backend, projectRoot, ttlMs = 600_000, episodeStore, log, maxAgeMs = DEFAULT_MAX_AGE_MS, onEvent }) {
   let cached = ''
   let at = 0
   let inFlight = null
@@ -82,6 +83,13 @@ export function createMemoryDigest({ backend, projectRoot, ttlMs = 600_000, epis
           { timeoutMs: 30_000 },
         )
         const items = itemsOf(response)
+        // 事件说的是「recover 真的回来了」这件事，不是「记忆有内容」：
+        // 0 项也是答案（空环境），外部据此判断链路走通即可。
+        onEvent?.('recover.finished', {
+          source: 'digest',
+          items: items.length,
+          status: typeof response?.status === 'string' ? response.status : '',
+        })
         if (items.length > 0) {
           // episode 先落，再渲染：渲染读的是「当前仍然有效的事实」，
           // 不是这一轮的原始返回——被推翻的旧事实不该再出现在注入里。
