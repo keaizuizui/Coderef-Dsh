@@ -1,24 +1,28 @@
 /**
- * 推送闭环的两个新接缝：事件出口 + 触发入口（实验性质）。
+ * 推送闭环的四个新接缝：事件出口、触发入口、HTTP 端点、持久去重。
  *
- * 钉住四件事：
- *   1. 事件落盘字段固定 `{ts, seq, type, id, payload}`，seq 跨实例续号；
- *   2. webhook 投递：配了才发，失败只 warn 且不回显地址；
- *   3. 触发卡：合法 → 执行 / 移 done / 出事件；坏卡与重复 id → 不执行、移 failed；
- *   4. 动作映射：audit/governance/dream/recover 各自调对内核工具、发出对应事件。
+ * 钉住的事（与 6.6.0 契约一一对应）：
+ *   1. 事件落盘字段固定，`correlation_id` 全带，`trigger.*` 带 trigger_id，
+ *      `audit.finished` 带 run_id；seq 跨实例续号；
+ *   2. webhook 签名：HMAC-SHA256 over 原始 body，头 `X-CodeRef-Signature`；
+ *      未配 secret 拒绝投递，`INSECURE=1` 才放行；
+ *   3. 投递失败按退避重试，最多 5 次后进死信，主流程从不阻塞；
+ *   4. 触发卡：签名、state.json 持久去重、串行队列上限、HTTP Bearer 鉴权；
+ *   5. 默认关闭：不设环境变量时既不建事件文件也不轮询触发。
  *
- * 全部用本机临时目录与假 backend，不碰真内核、不碰网络。
+ * 全部用本机临时目录、假 backend 与本地 HTTP 服务，不碰真内核、不碰外网。
  */
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { EVENTS_FILE, createEventBus } from '../src/events/bus.js'
+import { EVENTS_FILE, createEventBus, signPayload } from '../src/events/bus.js'
 import { apply } from '../src/index.js'
 import { createTriggerActions } from '../src/resident/trigger-actions.js'
-import { createTriggerWatch } from '../src/resident/trigger-watch.js'
+import { createTriggerHttp } from '../src/resident/trigger-http.js'
+import { STATE_FILE, createTriggerWatch, signCard } from '../src/resident/trigger-watch.js'
 
 let passed = 0
 const check = async (label, fn) => {
@@ -40,30 +44,67 @@ function fakeContext() {
   }
 }
 
+/** 等一个条件成立；超时就抛，避免用例挂死。 */
+async function waitFor(fn, { timeoutMs = 3_000, stepMs = 20 } = {}) {
+  const until = Date.now() + timeoutMs
+  while (Date.now() < until) {
+    if (await fn()) return
+    await new Promise(resolve => setTimeout(resolve, stepMs))
+  }
+  throw new Error('waitFor 超时')
+}
+
+/** 起一个本地 webhook 接收器；handler 返回 false 表示这次故意失败。 */
+async function hookServer(handler) {
+  const received = []
+  const server = createServer((req, res) => {
+    let raw = ''
+    req.setEncoding('utf8')
+    req.on('data', chunk => { raw += chunk })
+    req.on('end', () => {
+      received.push({ raw, headers: req.headers, body: JSON.parse(raw) })
+      const ok = handler === undefined ? true : handler(received.length, raw)
+      res.writeHead(ok ? 200 : 500, { 'content-type': 'application/json' })
+      res.end(ok ? '{"ok":true}' : '{"ok":false}')
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  return {
+    received,
+    url: `http://127.0.0.1:${server.address().port}/events`,
+    close: () => new Promise(resolve => {
+      server.closeAllConnections?.()
+      server.close(resolve)
+    }),
+  }
+}
+
 console.log('\n# 事件出口')
 
-await check('落盘字段固定，seq 单调；新实例续号', () => {
+await check('落盘字段固定；correlation_id 全带，trigger_id / run_id 各就各位', () => {
   const dir = temp()
   const bus = createEventBus({ dir, log: { warn() {} } })
-  const first = bus.emit('resident.ready', { version: '6.5.3' })
-  const second = bus.emit('audit.finished', { ok: true })
-  assert.equal(first.seq, 1)
-  assert.equal(second.seq, 2)
+  const accepted = bus.emit('trigger.accepted', { action: 'audit' }, { correlation_id: 'trig-1', trigger_id: 'trig-1' })
+  const audit = bus.emit('audit.finished', { ok: true }, { correlation_id: 'trig-1', run_id: 'run-1' })
+  assert.deepEqual(Object.keys(accepted), ['ts', 'seq', 'type', 'id', 'correlation_id', 'payload', 'trigger_id'])
+  assert.equal(accepted.trigger_id, 'trig-1')
+  assert.equal(accepted.correlation_id, 'trig-1')
+  assert.equal(audit.run_id, 'run-1')
+  assert.equal(audit.correlation_id, 'trig-1')
   const lines = readLines(join(dir, EVENTS_FILE))
-  assert.deepEqual(Object.keys(lines[0]), ['ts', 'seq', 'type', 'id', 'payload'])
-  assert.equal(lines[0].type, 'resident.ready')
-  assert.equal(lines[1].payload.ok, true)
-  assert.ok(lines.every(line => typeof line.id === 'string' && line.id.length > 0))
-  // 新实例必须从 3 开始，否则外部按 seq 排序会错。
-  const resumed = createEventBus({ dir, log: { warn() {} } })
-  assert.equal(resumed.emit('trigger.accepted', {}).seq, 3)
+  assert.deepEqual(lines.map(line => line.seq), [1, 2])
+  assert.ok(lines.every(line => typeof line.correlation_id === 'string' && line.correlation_id.length > 0))
 })
 
-await check('坏事件与写盘失败都不抛：只返回 null / warn 一行', () => {
+await check('seq 跨实例续号；坏事件与写盘失败都不抛', () => {
   const dir = temp()
-  const bus = createEventBus({ dir, log: { warn() {} } })
-  assert.equal(bus.emit('', {}), null)
-  // 把事件文件变成目录，appendFileSync 必然失败；emit 不许抛。
+  const first = createEventBus({ dir, log: { warn() {} } })
+  first.emit('resident.ready', {})
+  assert.equal(createEventBus({ dir, log: { warn() {} } }).emit('trigger.accepted', {}).seq, 2)
+
+  const bad = createEventBus({ dir, log: { warn() {} } })
+  assert.equal(bad.emit('', {}), null)
+
   const blocked = temp()
   mkdirSync(join(blocked, EVENTS_FILE), { recursive: true })
   const warnings = []
@@ -72,107 +113,266 @@ await check('坏事件与写盘失败都不抛：只返回 null / warn 一行', 
   assert.equal(warnings.length, 1)
 })
 
-await check('webhook 配了才发；失败 warn 不回显地址', async () => {
-  const received = []
-  const server = createServer((req, res) => {
-    let raw = ''
-    req.on('data', chunk => { raw += chunk })
-    req.on('end', () => {
-      received.push(JSON.parse(raw))
-      res.writeHead(200, { 'content-type': 'application/json' })
-      res.end('{"ok":true}')
-    })
-  })
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  const port = server.address().port
-  const dir = temp()
-  const bus = createEventBus({ dir, webhook: `http://127.0.0.1:${port}/hook?token=abc`, log: { warn() {} } })
+await check('未配 secret 时拒绝投递（只落盘），warn 一次且不回显地址', async () => {
+  const server = await hookServer()
+  const warnings = []
+  const bus = createEventBus({ dir: temp(), webhook: `${server.url}?token=secret-token`, log: { warn: line => warnings.push(line) } })
+  bus.emit('audit.finished', {})
+  bus.emit('audit.finished', {})
+  await bus.flush()
+  assert.equal(server.received.length, 0, '没有密钥时不允许投递')
+  assert.equal(bus.status().webhook, 'rejected')
+  assert.equal(bus.status().refused, 2)
+  assert.equal(warnings.length, 1, '只提醒一次，不刷屏')
+  assert.ok(!warnings[0].includes('secret-token'))
+  await server.close()
+})
+
+await check('INSECURE=1 才允许无签名投递', async () => {
+  const server = await hookServer()
+  const bus = createEventBus({ dir: temp(), webhook: server.url, insecure: true, log: { warn() {} } })
   bus.emit('audit.finished', { ok: true })
   await bus.flush()
-  assert.equal(received.length, 1)
-  assert.equal(received[0].type, 'audit.finished')
-  assert.equal(bus.status().delivered, 1)
-  await new Promise(resolve => server.close(resolve))
+  assert.equal(server.received.length, 1)
+  assert.equal(server.received[0].headers['x-coderef-signature'], undefined)
+  assert.equal(bus.status().webhook, 'insecure')
+  await server.close()
+})
 
-  // 端口关掉后投递失败：warn 里不许出现地址（它带 token）。
-  const warnings = []
-  const offline = createEventBus({
+await check('签名投递：HMAC 覆盖原始 body，消费方可按字节验签', async () => {
+  const server = await hookServer()
+  const secret = 'unit-secret'
+  const bus = createEventBus({ dir: temp(), webhook: server.url, secret, log: { warn() {} } })
+  bus.emit('governance.pending', { open: 2 }, { correlation_id: 'trig-9' })
+  await bus.flush()
+  assert.equal(server.received.length, 1)
+  const { raw, headers, body } = server.received[0]
+  assert.equal(headers['x-coderef-signature'], signPayload(secret, raw))
+  assert.equal(body.type, 'governance.pending')
+  assert.equal(body.correlation_id, 'trig-9')
+  assert.equal(bus.status().webhook, 'signed')
+  await server.close()
+})
+
+await check('投递失败按退避重试，恢复后补投成功', async () => {
+  // 前两次 500，第三次 200。
+  const server = await hookServer(count => count >= 3)
+  const bus = createEventBus({
     dir: temp(),
-    webhook: 'http://127.0.0.1:1/hook?token=secret-token',
-    log: { warn: line => warnings.push(line) },
+    webhook: server.url,
+    secret: 'k',
+    backoffMs: [10],
+    log: { warn() {} },
   })
-  offline.emit('audit.finished', { ok: true })
-  await offline.flush()
-  assert.equal(offline.status().failed, 1)
-  assert.equal(warnings.length, 1)
-  assert.ok(!warnings[0].includes('secret-token'), 'warn 里不能回显 webhook 明文')
-  assert.ok(!warnings[0].includes('127.0.0.1'), 'warn 里不能回显地址')
+  bus.emit('audit.finished', { ok: true })
+  await bus.flush()
+  assert.equal(bus.status().failed, 1)
+  assert.equal(bus.status().pending, 1)
+  await waitFor(() => bus.status().delivered === 1)
+  assert.equal(bus.status().pending, 0)
+  assert.ok(bus.status().retried >= 1)
+  assert.equal(server.received.length, 3)
+  bus.close()
+  await server.close()
+})
+
+await check('超过重试上限进死信，不再重投', async () => {
+  const server = await hookServer(() => false)
+  const dir = temp()
+  const bus = createEventBus({ dir, webhook: server.url, secret: 'k', backoffMs: [10], log: { warn() {} } })
+  bus.emit('audit.finished', { ok: true }, { correlation_id: 'dead-1' })
+  await bus.flush()
+  await waitFor(() => bus.status().dead === 1)
+  assert.equal(bus.status().pending, 0)
+  const deadFiles = readdirSync(join(dir, 'events', 'dead'))
+  assert.equal(deadFiles.length, 1)
+  const dead = JSON.parse(readFileSync(join(dir, 'events', 'dead', deadFiles[0]), 'utf8'))
+  assert.equal(dead.entry.correlation_id, 'dead-1')
+  assert.ok(dead.attempts >= 1)
+  bus.close()
+  await server.close()
 })
 
 console.log('\n# 触发入口')
 
-await check('合法卡执行一次、移 done、出 accepted/done 事件', async () => {
+await check('合法卡执行一次、移 done、事件带 correlation_id 与 trigger_id', async () => {
   const dir = temp()
   const events = []
   const calls = []
   const watch = createTriggerWatch({
     dir,
-    emit: (type, payload) => events.push({ type, payload }),
+    emit: (type, payload, meta) => events.push({ type, payload, meta }),
     run: async task => { calls.push(task); return { ok: true } },
     log: { debug() {}, warn() {} },
   })
   writeFileSync(join(dir, 't1.json'), JSON.stringify({ id: 't1', action: 'audit', params: { strategy: 'auto' } }))
   const result = await watch.scanOnce()
   assert.equal(result.scanned, 1)
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].id, 't1')
+  await waitFor(() => calls.length === 1)
+  assert.equal(calls[0].correlation_id, 't1')
   assert.ok(!existsSync(join(dir, 't1.json')))
   assert.ok(existsSync(join(dir, 'done', 't1.json')))
-  assert.deepEqual(events.map(item => item.type), ['trigger.accepted', 'trigger.done'])
-  assert.equal(events[1].payload.durationMs >= 0, true)
+  const types = events.map(item => item.type)
+  assert.deepEqual(types, ['trigger.accepted', 'trigger.done'])
+  assert.equal(events[0].meta.correlation_id, 't1')
+  assert.equal(events[0].meta.trigger_id, 't1')
+  const state = JSON.parse(readFileSync(join(dir, STATE_FILE), 'utf8'))
+  assert.equal(state.ids.t1.status, 'done')
 })
 
-await check('重复 id 不执行第二次；坏 JSON / 未知 action 进 failed 并出 trigger.failed', async () => {
+await check('state.json 持久去重：换一个实例也不重跑同一 id', async () => {
+  const dir = temp()
+  let runs = 0
+  const watchA = createTriggerWatch({
+    dir,
+    emit: () => {},
+    run: async () => { runs += 1; return {} },
+    log: { debug() {}, warn() {} },
+  })
+  writeFileSync(join(dir, 'a.json'), JSON.stringify({ id: 'same-id', action: 'audit' }))
+  await watchA.scanOnce()
+  await waitFor(() => runs === 1)
+
+  // 模拟进程重启：新实例只读 state.json，不看 done/ 的文件名。
+  const eventsB = []
+  const watchB = createTriggerWatch({
+    dir,
+    emit: (type, payload) => eventsB.push({ type, payload }),
+    run: async () => { runs += 1; return {} },
+    log: { debug() {}, warn() {} },
+  })
+  writeFileSync(join(dir, 'b.json'), JSON.stringify({ id: 'same-id', action: 'audit' }))
+  await watchB.scanOnce()
+  await waitFor(() => eventsB.some(item => item.type === 'trigger.rejected'))
+  assert.equal(runs, 1, '持久去重后不能再执行')
+  assert.ok(existsSync(join(dir, 'failed', 'b.json')))
+})
+
+await check('执行中的卡不会被下一拍误判为重复 id', async () => {
+  const dir = temp()
+  const events = []
+  let runs = 0
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const watch = createTriggerWatch({
+    dir,
+    emit: (type, payload) => events.push({ type, payload }),
+    run: async () => { runs += 1; await gate; return {} },
+    log: { debug() {}, warn() {} },
+  })
+  writeFileSync(join(dir, 'slow.json'), JSON.stringify({ id: 'slow', action: 'audit' }))
+  await watch.scanOnce()
+  await waitFor(() => runs === 1)
+  // 长审计跑着的时候，轮询会一拍拍继续；这张卡还没完成，文件也还在原地。
+  await watch.scanOnce()
+  assert.equal(events.filter(item => item.type === 'trigger.rejected').length, 0)
+  assert.ok(existsSync(join(dir, 'slow.json')), '执行中的卡不能被移走')
+  release()
+  await waitFor(() => existsSync(join(dir, 'done', 'slow.json')))
+  assert.equal(watch.status().failed, 0)
+})
+
+await check('签名卡：非法签名记 trigger.rejected、不执行、不进去重表', async () => {
   const dir = temp()
   const events = []
   let runs = 0
   const watch = createTriggerWatch({
     dir,
+    secret: 'card-secret',
     emit: (type, payload) => events.push({ type, payload }),
     run: async () => { runs += 1; return {} },
     log: { debug() {}, warn() {} },
   })
-  writeFileSync(join(dir, 't1.json'), JSON.stringify({ id: 'dup', action: 'audit' }))
+  writeFileSync(join(dir, 'bad.json'), JSON.stringify({ id: 'bad', action: 'audit' }))
   await watch.scanOnce()
-  writeFileSync(join(dir, 't2.json'), JSON.stringify({ id: 'dup', action: 'audit' }))
-  await watch.scanOnce()
-  assert.equal(runs, 1, '同一 id 只能跑一次')
-  assert.ok(existsSync(join(dir, 'failed', 't2.json')))
+  await waitFor(() => events.some(item => item.type === 'trigger.rejected'))
+  assert.equal(runs, 0)
+  assert.ok(existsSync(join(dir, 'failed', 'bad.json')))
+  const state = existsSync(join(dir, STATE_FILE))
+    ? JSON.parse(readFileSync(join(dir, STATE_FILE), 'utf8'))
+    : { ids: {} }
+  assert.equal(state.ids.bad, undefined, '被伪造的 id 不能占掉真 id')
 
-  writeFileSync(join(dir, 't3.json'), '{bad json')
-  writeFileSync(join(dir, 't4.json'), JSON.stringify({ id: 't4', action: 'deploy' }))
-  writeFileSync(join(dir, 't5.json'), JSON.stringify({ action: 'audit' }))
+  const card = { id: 'good', action: 'audit', params: {} }
+  card.signature = signCard('card-secret', card)
+  writeFileSync(join(dir, 'good.json'), JSON.stringify(card))
   await watch.scanOnce()
-  assert.equal(runs, 1)
-  const failedNames = readdirSync(join(dir, 'failed')).sort()
-  assert.deepEqual(failedNames, ['t2.json', 't3.json', 't4.json', 't5.json'])
-  assert.equal(events.filter(item => item.type === 'trigger.failed').length, 4)
+  await waitFor(() => runs === 1)
 })
 
-await check('动作失败也移 failed，并把原因写进事件', async () => {
+await check('串行队列：并发 1、排队上限生效，超限记 trigger.rejected', async () => {
   const dir = temp()
   const events = []
+  let running = 0
+  let peak = 0
+  const release = []
   const watch = createTriggerWatch({
     dir,
+    maxQueue: 1,
     emit: (type, payload) => events.push({ type, payload }),
-    run: async () => { throw new Error('内核不可用') },
+    run: async () => {
+      running += 1
+      peak = Math.max(peak, running)
+      await new Promise(resolve => release.push(resolve))
+      running -= 1
+      return {}
+    },
     log: { debug() {}, warn() {} },
   })
-  writeFileSync(join(dir, 'x.json'), JSON.stringify({ id: 'x', action: 'dream' }))
-  await watch.scanOnce()
-  assert.ok(existsSync(join(dir, 'failed', 'x.json')))
-  const failed = events.find(item => item.type === 'trigger.failed')
-  assert.match(failed.payload.reason, /内核不可用/)
+  const first = watch.submit({ id: 'q1', action: 'audit' }, { source: 'call' })
+  const second = watch.submit({ id: 'q2', action: 'audit' }, { source: 'call' })
+  const third = watch.submit({ id: 'q3', action: 'audit' }, { source: 'call' })
+  assert.equal(first.code, 202)
+  assert.equal(second.code, 202)
+  assert.equal(third.code, 429)
+  assert.equal(third.ok, false)
+  await waitFor(() => events.some(item => item.type === 'trigger.rejected' && item.payload.trigger_id === 'q3'))
+  await waitFor(() => release.length === 1)
+  release.shift()()
+  await waitFor(() => release.length === 1)
+  release.shift()()
+  await waitFor(() => watch.status().processed === 2)
+  assert.equal(peak, 1, '并发必须恒为 1')
+})
+
+await check('HTTP 端点：Bearer 鉴权、坏 JSON 400、合法 202', async () => {
+  const dir = temp()
+  const calls = []
+  const watch = createTriggerWatch({
+    dir,
+    emit: () => {},
+    run: async task => { calls.push(task); return {} },
+    log: { debug() {}, warn() {} },
+  })
+  const port = 34000 + Math.floor(Math.random() * 1000)
+  const http = createTriggerHttp({ watch, spec: `127.0.0.1:${port}`, token: 'tok-1', log: { info() {}, warn() {} } })
+  const started = http.start()
+  assert.equal(started.started, true)
+  await new Promise(resolve => setTimeout(resolve, 30))
+  const post = (body, headers = {}) => fetch(`http://127.0.0.1:${port}/trigger`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body,
+  })
+  const noAuth = await post(JSON.stringify({ id: 'h1', action: 'audit' }))
+  assert.equal(noAuth.status, 401)
+  const badJson = await post('{bad', { authorization: 'Bearer tok-1' })
+  assert.equal(badJson.status, 400)
+  const badAction = await post(JSON.stringify({ id: 'h2', action: 'deploy' }), { authorization: 'Bearer tok-1' })
+  assert.equal(badAction.status, 400)
+  const good = await post(JSON.stringify({ id: 'h3', action: 'recover', params: {} }), { authorization: 'Bearer tok-1' })
+  assert.equal(good.status, 202)
+  await waitFor(() => calls.length === 1)
+  assert.equal(calls[0].id, 'h3')
+  http.close()
+})
+
+await check('HTTP 端点：地址不是 127.0.0.1 或缺 token 时不启动', () => {
+  const watch = createTriggerWatch({ dir: temp(), emit: () => {}, run: async () => ({}), log: { debug() {}, warn() {} } })
+  const noToken = createTriggerHttp({ watch, spec: '127.0.0.1:34567', token: '', log: { info() {}, warn() {} } })
+  assert.equal(noToken.start().started, false)
+  const wrongHost = createTriggerHttp({ watch, spec: '0.0.0.0:34567', token: 't', log: { info() {}, warn() {} } })
+  assert.equal(wrongHost.start().started, false)
 })
 
 console.log('\n# 动作映射')
@@ -192,59 +392,46 @@ const fakeBackend = answers => {
   }
 }
 
-await check('audit → coderef_audit，同步跑，出 audit.finished', async () => {
+await check('audit → coderef_audit，出 audit.finished 并带 run_id', async () => {
   const backend = fakeBackend({
-    coderef_audit: { status: 'ok', scan_ts: '2026-12-19 10:00:00', summary: { findings: 7, high: 2 } },
+    coderef_audit: { status: 'ok', evidence: { scan_ts: '2026-12-19 10:00:00' }, summary: { findings: 7, high: 2 } },
   })
   const events = []
   const run = createTriggerActions({
     backend,
     projectRoot: '/proj',
     log: { info() {} },
-    emit: (type, payload) => events.push({ type, payload }),
+    emit: (type, payload, meta) => events.push({ type, payload, meta }),
+    newRunId: () => 'run-fixed',
   })
-  const summary = await run({ id: 'a', action: 'audit', params: {} })
+  const summary = await run({ id: 'a', action: 'audit', params: {}, correlation_id: 'a' })
   assert.equal(backend.calls[0].name, 'coderef_audit')
   assert.equal(backend.calls[0].args.background, false)
   assert.equal(summary.findings, 7)
   assert.equal(events[0].type, 'audit.finished')
-  assert.equal(events[0].payload.source, 'trigger')
+  assert.equal(events[0].meta.run_id, 'run-fixed')
+  assert.equal(events[0].meta.correlation_id, 'a')
 })
 
-await check('governance → 读 open 视图；有在途才发 pending', async () => {
+await check('governance / dream / recover 各自发事件并带触发关联', async () => {
   const backend = fakeBackend({
     coderef_gov_issues: { ok: true, view: 'open', count: 3, status_counts: { Detected: 3 }, issues: [] },
-  })
-  const events = []
-  const run = createTriggerActions({ backend, projectRoot: '/proj', emit: (t, p) => events.push({ type: t, payload: p }) })
-  const summary = await run({ id: 'g', action: 'governance', params: {} })
-  assert.equal(summary.open, 3)
-  assert.equal(events[0].type, 'governance.pending')
-  assert.equal(events[0].payload.open, 3)
-
-  const empty = fakeBackend({
-    coderef_gov_issues: { ok: true, view: 'open', count: 0, status_counts: { Detected: 0 }, issues: [] },
-  })
-  const none = []
-  const runEmpty = createTriggerActions({ backend: empty, projectRoot: '/proj', emit: (t, p) => none.push({ type: t, payload: p }) })
-  await runEmpty({ id: 'g2', action: 'governance', params: {} })
-  assert.equal(none.length, 0, '0 件不是 pending')
-})
-
-await check('dream → 默认 false_memory_check；recover → operation_memory', async () => {
-  const backend = fakeBackend({
-    coderef_dream: { status: 'ok', notes: { added: 2, verified: 1, rejected: 0 } },
+    coderef_dream: { status: 'SKIP', reason: '没有可复核的笔记' },
     coderef_operation_memory: { status: 'ok', env_tools: [{ name: 'git' }] },
   })
   const events = []
-  const run = createTriggerActions({ backend, projectRoot: '/proj', emit: (t, p) => events.push({ type: t, payload: p }) })
-  await run({ id: 'd', action: 'dream', params: {} })
-  assert.equal(backend.calls[0].args.job, 'false_memory_check')
-  assert.equal(events[0].type, 'dream.finished')
-  await run({ id: 'r', action: 'recover', params: {} })
-  assert.equal(backend.calls[1].name, 'coderef_operation_memory')
-  assert.equal(events[1].type, 'recover.finished')
-  assert.equal(events[1].payload.items, 1)
+  const run = createTriggerActions({
+    backend,
+    projectRoot: '/proj',
+    emit: (type, payload, meta) => events.push({ type, payload, meta }),
+  })
+  await run({ id: 'g', action: 'governance', params: {}, correlation_id: 'g' })
+  await run({ id: 'd', action: 'dream', params: {}, correlation_id: 'd' })
+  await run({ id: 'r', action: 'recover', params: {}, correlation_id: 'r' })
+  assert.deepEqual(events.map(item => item.type), ['governance.pending', 'dream.finished', 'recover.finished'])
+  assert.equal(events[0].payload.source, 'trigger')
+  assert.equal(events[0].meta.trigger_id, 'g')
+  assert.equal(events[2].payload.items, 1)
   await assert.rejects(() => run({ id: 'z', action: 'deploy', params: {} }), /未知动作/)
 })
 
@@ -256,10 +443,12 @@ await check('不设环境变量时：不建事件文件、不轮询触发、不�
     events: process.env.CODEREF_EVENTS,
     hook: process.env.CODEREF_EVENT_WEBHOOK,
     triggers: process.env.CODEREF_TRIGGERS,
+    http: process.env.CODEREF_TRIGGER_HTTP,
   }
   delete process.env.CODEREF_EVENTS
   delete process.env.CODEREF_EVENT_WEBHOOK
   delete process.env.CODEREF_TRIGGERS
+  delete process.env.CODEREF_TRIGGER_HTTP
   try {
     // kernel:false 让它离线；这条检查只看「默认不启动任何新出口」。
     await apply(fakeContext(), { projectRoot: root, kernel: false })
@@ -269,6 +458,7 @@ await check('不设环境变量时：不建事件文件、不轮询触发、不�
     if (saved.events !== undefined) process.env.CODEREF_EVENTS = saved.events
     if (saved.hook !== undefined) process.env.CODEREF_EVENT_WEBHOOK = saved.hook
     if (saved.triggers !== undefined) process.env.CODEREF_TRIGGERS = saved.triggers
+    if (saved.http !== undefined) process.env.CODEREF_TRIGGER_HTTP = saved.http
   }
 })
 

@@ -11,7 +11,7 @@
  * Deliberately free of `@deepseek-ai/dsh-*` imports at runtime, so upstream
  * pre-stable churn cannot reach it. The kernel is reached over a pipe.
  */
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { watch, existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { join, resolve } from 'node:path'
@@ -56,6 +56,7 @@ import { createMetricsProbe } from './resident/metrics.js'
 import { createScanProbe } from './resident/scan-probe.js'
 import { createResident } from './resident/index.js'
 import { createTriggerActions } from './resident/trigger-actions.js'
+import { createTriggerHttp } from './resident/trigger-http.js'
 import { createTriggerWatch } from './resident/trigger-watch.js'
 import { createEventBus } from './events/bus.js'
 import { createTrace } from './observation/trace.js'
@@ -432,25 +433,53 @@ export async function apply(ctx, config = {}) {
   log.info?.(`coderef-dsh: confirm=${confirmMode}（${describePolicy(confirmMode)}）`)
   log.info?.(`coderef-dsh: auditAuto=${auditAutoMode}（${describeAuditPolicy(auditAutoMode)}）`)
 
-  // 事件出口（实验开关，默认关闭）。两个环境变量各自独立：
-  //   CODEREF_EVENTS=1            → 落盘 `.coderef/dsh/events.jsonl`
-  //   CODEREF_EVENT_WEBHOOK=<url> → 额外 POST 同一份事件（3 秒超时）
+  // 事件出口（默认关闭）。
+  //   CODEREF_EVENTS=1                    → 落盘 `.coderef/dsh/events.jsonl`
+  //   CODEREF_EVENT_WEBHOOK=<url>         → 额外 POST 同一份事件（3 秒超时，失败重试）
+  //   CODEREF_EVENT_WEBHOOK_SECRET=<key>  → HMAC-SHA256 签名（未配则拒绝投递）
+  //   CODEREF_EVENT_WEBHOOK_INSECURE=1    → 本地调试：无密钥也投递
   // 只设 webhook 也算要事件：没有落盘只投递是很别扭的组合，且无法复盘。
   // 不读配置文件、不新增模型可见能力——它只是把已经发生的事实说出去。
   const eventWebhook = typeof process.env.CODEREF_EVENT_WEBHOOK === 'string'
     ? process.env.CODEREF_EVENT_WEBHOOK.trim()
     : ''
+  const eventSecret = typeof process.env.CODEREF_EVENT_WEBHOOK_SECRET === 'string'
+    ? process.env.CODEREF_EVENT_WEBHOOK_SECRET.trim()
+    : ''
   const eventsEnabled = process.env.CODEREF_EVENTS === '1' || eventWebhook.length > 0
   const events = eventsEnabled
-    ? createEventBus({ dir: join(projectRoot, '.coderef', 'dsh'), webhook: eventWebhook, log })
+    ? createEventBus({
+      dir: join(projectRoot, '.coderef', 'dsh'),
+      webhook: eventWebhook,
+      secret: eventSecret,
+      insecure: process.env.CODEREF_EVENT_WEBHOOK_INSECURE === '1',
+      log,
+    })
     : null
+  /** 本进程的关联 id：非触发事件（启动、探针、后台梦/记忆）都挂在这条链上。 */
+  const bootCorrelation = `boot:${randomUUID()}`
   /** 没有开事件出口时是空操作，调用点不必到处判空。 */
-  const emitEvent = (type, payload, meta) => events?.emit(type, payload, meta)
+  const emitEvent = (type, payload, meta) => events?.emit(type, payload, {
+    correlation_id: bootCorrelation,
+    ...(meta ?? {}),
+  })
   if (events !== null) {
-    log.info?.(`coderef-dsh: 事件出口已开（落盘 events.jsonl${eventWebhook.length > 0 ? ' + webhook' : ''}）`)
+    const mode = events.status().webhook
+    log.info?.(`coderef-dsh: 事件出口已开（落盘 events.jsonl；webhook=${mode}）`)
+    if (mode === 'rejected') {
+      log.warn?.('coderef-dsh: webhook 已配置但缺少 CODEREF_EVENT_WEBHOOK_SECRET，投递被拒绝（仅落盘）')
+    }
+    // 重试定时器 unref 过，不会拦住退出；这里只是把它们收干净。
+    if (typeof ctx.effect === 'function') ctx.effect(() => () => { events.close() })
   }
-  // 触发入口（实验开关，默认关闭）：外部把卡片写进 triggers/，插件 1 秒一拍取走执行。
-  const triggersEnabled = process.env.CODEREF_TRIGGERS === '1'
+  // 触发入口（默认关闭）：文件卡片与可选 HTTP 端点共用同一条串行队列。
+  const triggerHttpSpec = typeof process.env.CODEREF_TRIGGER_HTTP === 'string'
+    ? process.env.CODEREF_TRIGGER_HTTP.trim()
+    : ''
+  const triggerSecret = typeof process.env.CODEREF_TRIGGER_SECRET === 'string'
+    ? process.env.CODEREF_TRIGGER_SECRET.trim()
+    : ''
+  const triggersEnabled = process.env.CODEREF_TRIGGERS === '1' || triggerHttpSpec.length > 0
 
   // The two switches are read once from the real options. Every status line and
   // every degradation below is derived from these, so an off switch cannot be
@@ -844,15 +873,16 @@ export async function apply(ctx, config = {}) {
       projectRoot,
       confirm: confirmMode,
       auditAuto: auditAutoMode,
-      events: events !== null,
+      events: events !== null ? events.status().webhook : 'off',
       triggers: triggersEnabled,
-    })
+      triggerHttp: triggerHttpSpec.length > 0,
+    }, { correlation_id: bootCorrelation })
   }
 
   // 外部触发：读 `.coderef/dsh/triggers/*.json`，动作固定四种（audit/governance/
-  // dream/recover），按 id 去重，处理完移进 done/ 或 failed/。
+  // dream/recover），按 id 去重（state.json 持久），处理完移进 done/ 或 failed/。
   // 默认关闭：它允许项目目录里的一个文件叫内核干活，这是能力面扩大，
-  // 必须显式开（CODEREF_TRIGGERS=1），不能被「装了个插件」默认带进来。
+  // 必须显式开（CODEREF_TRIGGERS=1）或配 CODEREF_TRIGGER_HTTP，不能被默认带进来。
   //
   // 放在 resident.ready 之后：轮询一启动就会立刻取走待处理卡，若排在前面，
   // 外部看到的第一条事件会是 trigger.accepted，而「插件已就绪」反而晚到。
@@ -862,12 +892,31 @@ export async function apply(ctx, config = {}) {
       dir: join(projectRoot, '.coderef', 'dsh', 'triggers'),
       log,
       emit: emitEvent,
+      secret: triggerSecret,
       run: createTriggerActions({ backend, projectRoot: () => projectRoot, log, emit: emitEvent }),
     })
   if (triggerWatch !== null) {
     triggerWatch.start()
-    log.info?.(`coderef-dsh: 触发入口已开（${join(projectRoot, '.coderef', 'dsh', 'triggers')}）`)
+    const signed = triggerSecret.length > 0 ? '，需签名' : ''
+    log.info?.(`coderef-dsh: 触发入口已开（${join(projectRoot, '.coderef', 'dsh', 'triggers')}${signed}）`)
     if (typeof ctx.effect === 'function') ctx.effect(() => () => { triggerWatch.close() })
+  }
+
+  // 可选 HTTP 触发端点：默认关闭；只绑 127.0.0.1，且必须有 Bearer token。
+  const triggerHttp = triggerWatch === null || triggerHttpSpec.length === 0
+    ? null
+    : createTriggerHttp({
+      watch: triggerWatch,
+      spec: triggerHttpSpec,
+      token: process.env.CODEREF_TRIGGER_TOKEN,
+      log,
+    })
+  if (triggerHttp !== null) {
+    const started = triggerHttp.start()
+    if (started.started !== true) {
+      log.warn?.(`coderef-dsh: HTTP 触发端点未启动：${String(started.reason ?? '未知原因')}`)
+    }
+    if (typeof ctx.effect === 'function') ctx.effect(() => () => { triggerHttp.close() })
   }
 
   /**
@@ -1027,14 +1076,14 @@ export async function apply(ctx, config = {}) {
         void watchAutoAuditTask(taskId)
       } else if (started?.ok === true) {
         log.debug?.('coderef-dsh: 自动审计同步完成，产物已更新')
-        emitEvent('audit.finished', { source: 'auto', ok: true, taskId: null, reason: '' })
+        emitEvent('audit.finished', { source: 'auto', ok: true, taskId: null, reason: '' }, { run_id: randomUUID() })
         reportProbe.refresh()
         // 审计刚落盘，记分卡还是上一轮的：同步链路里顺手补一次（内部仍有新旧判断）。
         void scorecardRefresher?.refresh?.()
       } else {
         const reason = String(started?.error ?? started?.status ?? '未知')
         log.debug?.(`coderef-dsh: 自动审计没跑成：${reason}`)
-        emitEvent('audit.finished', { source: 'auto', ok: false, taskId: null, reason })
+        emitEvent('audit.finished', { source: 'auto', ok: false, taskId: null, reason }, { run_id: randomUUID() })
       }
     } catch (error) {
       log.debug?.(`coderef-dsh: 自动审计失败：${String(error?.message ?? error)}`)
@@ -1612,12 +1661,12 @@ export async function apply(ctx, config = {}) {
         if (outcome === 'running') continue
         if (outcome !== 'completed') {
           log.debug?.(`coderef-dsh: 自动审计任务 ${outcome}（${taskId}），不刷新记分卡`)
-          emitEvent('audit.finished', { source: 'auto', ok: false, taskId, reason: `任务状态 ${outcome}` })
+          emitEvent('audit.finished', { source: 'auto', ok: false, taskId, reason: `任务状态 ${outcome}` }, { run_id: randomUUID() })
           return
         }
         // 任务完成后才认新产物：早读会把上一轮 scan_ts 当成这一轮的。
         reportProbe.refresh()
-        emitEvent('audit.finished', { source: 'auto', ok: true, taskId, reason: '' })
+        emitEvent('audit.finished', { source: 'auto', ok: true, taskId, reason: '' }, { run_id: randomUUID() })
         const result = await scorecardRefresher?.refresh?.()
         if (result?.status === 'refreshed') {
           log.info?.(`coderef-dsh: 自动审计完成，记分卡已刷新（${result.generatedAt}）`)

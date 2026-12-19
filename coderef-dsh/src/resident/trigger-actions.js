@@ -15,6 +15,8 @@
  * 不把「内核说 SKIP」当失败（没配 LLM Key 是配置事实，不是错误），
  * 也不把「空结果」当成功结论。
  */
+import { randomUUID } from 'node:crypto'
+
 import { unpackSpill } from '../tools/declarations/spill.js'
 
 /** 单次动作的内核超时。审计最重，其余都是本地读。 */
@@ -34,11 +36,12 @@ function isObject(value) {
  * @param {any} options.backend 内核桥
  * @param {string | (() => string)} options.projectRoot
  * @param {any} [options.log]
- * @param {(type: string, payload?: any) => any} [options.emit]
+ * @param {(type: string, payload?: any, meta?: any) => any} [options.emit]
  * @param {() => number} [options.now]
- * @returns {(task: { id: string, action: string, params: any }) => Promise<any>}
+ * @param {() => string} [options.newRunId] 审计 run_id 生成（测试注入）
+ * @returns {(task: { id: string, action: string, params: any, correlation_id?: string }) => Promise<any>}
  */
-export function createTriggerActions({ backend, projectRoot, log, emit, now = () => Date.now() } = {}) {
+export function createTriggerActions({ backend, projectRoot, log, emit, now = () => Date.now(), newRunId = () => randomUUID() } = {}) {
   const root = typeof projectRoot === 'function' ? projectRoot : () => String(projectRoot ?? '')
   const say = typeof emit === 'function' ? emit : () => {}
 
@@ -75,8 +78,13 @@ export function createTriggerActions({ backend, projectRoot, log, emit, now = ()
     }
   }
 
-  return async function run({ action, params = {} } = {}) {
+  return async function run({ id, action, params = {}, correlation_id } = {}) {
     const started = now()
+    // 与触发卡同一条关联链：外部拿 trigger_id 就能把这一串事件取回来。
+    const correlation = typeof correlation_id === 'string' && correlation_id.length > 0
+      ? correlation_id
+      : String(id ?? '')
+    const meta = { correlation_id: correlation, trigger_id: String(id ?? '') }
     if (action === 'audit') {
       const body = await call('coderef_audit', {
         project_path: root(),
@@ -92,16 +100,18 @@ export function createTriggerActions({ backend, projectRoot, log, emit, now = ()
         throw new Error(`审计被内核闸门拦下：${String(body.blocked_by ?? body.reason ?? '未知原因')}`)
       }
       const counts = auditCounts(body)
+      const runId = String(newRunId())
       const summary = {
         ok: true,
         source: 'trigger',
+        run_id: runId,
         findings: counts.findings,
         high: counts.high,
         scanTs: String(body?.evidence?.scan_ts ?? body?.scan_ts ?? ''),
         reportPath: String(body?.report_path ?? body?.file_path ?? ''),
         durationMs: now() - started,
       }
-      say('audit.finished', summary)
+      say('audit.finished', summary, { ...meta, run_id: runId })
       log?.info?.(`coderef-dsh: 触发审计完成（${counts.findings} 条发现，high ${counts.high}）`)
       return summary
     }
@@ -127,7 +137,7 @@ export function createTriggerActions({ backend, projectRoot, log, emit, now = ()
         durationMs: now() - started,
       }
       // 只在真有在途项时发 pending：0 件不是「待确认」，不能拿同一个事件名冒充。
-      if (open > 0) say('governance.pending', summary)
+      if (open > 0) say('governance.pending', summary, meta)
       log?.info?.(`coderef-dsh: 触发治理查询完成（在途 ${open} 件）`)
       return summary
     }
@@ -155,7 +165,7 @@ export function createTriggerActions({ backend, projectRoot, log, emit, now = ()
         rejected: Number(notes.rejected ?? 0),
         durationMs: now() - started,
       }
-      say('dream.finished', summary)
+      say('dream.finished', summary, meta)
       log?.info?.(`coderef-dsh: 触发梦完成（${job}，status=${summary.status}）`)
       return summary
     }
@@ -173,7 +183,7 @@ export function createTriggerActions({ backend, projectRoot, log, emit, now = ()
         status: String(body?.status ?? ''),
         durationMs: now() - started,
       }
-      say('recover.finished', summary)
+      say('recover.finished', summary, meta)
       log?.info?.(`coderef-dsh: 触发上下文恢复完成（${summary.items} 项环境事实）`)
       return summary
     }

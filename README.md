@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.5.3** ｜ 判定层 CodeRef 6.5.3 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.0** ｜ 判定层 CodeRef 6.5.3 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.5.3。**
+> **当前版本 6.6.0。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -115,7 +115,7 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 | 主张 | 实测 | 怎么自己验 |
 |---|---|---|
 | **工具面已收敛** | **60 条内核声明 + 默认注册的 6 条宿主侧 = 模型可见 66 条**（5.X 的 59 − 仍不原样暴露的 5 + 新增 6；治理阶段门开启时 67 条） | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
-| **测试不是摆设** | **161 个测试文件**、**2812 项断言**（6.5.3 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
+| **测试不是摆设** | **163 个测试文件**、**2836 项断言**（6.6.0 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
@@ -726,9 +726,9 @@ fs.watch 监听文件变化
 | **运行时行为层** | 真内核 stdio 实调：合法/非法参数、降级路径、落盘契约 | `test/kernel-bridge.mjs`、`*-real.mjs` |
 | **端到端闭环层** | 真实项目上跑审计 + 图谱 + 报告，断言产物形状 | `test/resident.mjs`、`graph-keeper.mjs` |
 
-**全量基线**：`node test/run-all.mjs` → **161 个测试文件、2812 项断言**（末行给出实时统计，以当次输出为准）。
+**全量基线**：`node test/run-all.mjs` → **163 个测试文件、2836 项断言**（末行给出实时统计，以当次输出为准）。
 装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）、未设 `DSH_ROOT` 时，正常应为 **PASS 160 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`：缺真实 harness checkout）。本仓未内置 dsh 宿主，`DSH_ROOT` 指向普通仓库目录仍会如实 SKIP，不会伪装 PASS。
-6.5.3 发版实测（`coderef-ui` 依赖已装）：PASS 160 / FAIL 0 / SKIP 1（唯一 SKIP 仍是 `pipeline.mjs`），`audit-real.mjs` 的真内核段本轮完成、PASS 8 项（内核 6.5.3），`ui-suite.mjs` PASS 152 项。
+6.6.0 发版实测（`coderef-ui` 依赖已装）：PASS 162 / FAIL 0 / SKIP 1（唯一 SKIP 仍是 `pipeline.mjs`），`audit-real.mjs` 的真内核段本轮完成、PASS 8 项（内核 6.5.3），`ui-suite.mjs` PASS 152 项。
 判定层同轮实测 `pytest`：**966 passed / 21 skipped / 0 failed**（另有 84 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。
 超时不伪装 PASS：慢机上 `audit-real.mjs` 若超过 60s 仍记 FAIL，单次失败也不扩写成稳定结论。
 两个此前靠 SKIP 略过的文件现在都有明确归属：`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言；
@@ -771,6 +771,21 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.0 更新（推送闭环硬化）
+
+6.5.3 里那条实验性的「事件 → 消费者 → 触发 → 再出事件」链路，这一版变成可交付接口，
+四项能力全部默认关闭（环境变量显式开启），详细契约见 [coderef-dsh/README.md](coderef-dsh/README.md) 的「事件出口与外部触发」一节。
+
+- **事件出口**：`.coderef/dsh/events.jsonl` 字段固定；所有事件带 `correlation_id`，`audit.finished` 带 `run_id`，`trigger.*` 带 `trigger_id`；`governance.pending` 保留 `source: probe|trigger`。
+- **签名**：webhook 用 HMAC-SHA256 over 原始 body，头 `X-CodeRef-Signature: sha256=…`；有地址无 `CODEREF_EVENT_WEBHOOK_SECRET` 时**拒绝投递**（`CODEREF_EVENT_WEBHOOK_INSECURE=1` 仅本地调试）。触发卡配 `CODEREF_TRIGGER_SECRET` 后必须带合法签名，非法记 `trigger.rejected`、不执行、不占去重表。
+- **重试与死信**：失败进 `events/pending/`，5s/30s/2m/10m/30m 退避，最多 5 次，仍失败进 `events/dead/`；重启接管未投完记录，主流程不等待。
+- **持久去重**：`triggers/state.json` 原子记录已处理 id 与状态，重启后同一 id 不再执行；`done/`、`failed/` 只归档。
+- **串行队列与 HTTP 端点**：并发 1、排队上限 32，超限记 `trigger.rejected`；可选 `POST /trigger`（Bearer、只绑 127.0.0.1、缺 token 不启动），202/401/400，队列满 429。
+- **测试**：新增 `test/events-push-loop.mjs` 与 `test/events-loop-integration.mjs`（两轮闭环）。
+- **未解决**：消费者侧没有持久队列与 mTLS；死信需要人工处理；平台如何把事件变成外部 AI 的动作仍未内置。
+
+---
 
 ## 6.5.3 更新（issue #5 实测反馈）
 

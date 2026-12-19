@@ -327,6 +327,106 @@ dsh plugin --profile web add "file:<此目录绝对路径>"
 | `shellGuard` | `true` | 关掉则不再检查 shell 命令 |
 | `maxDigestBytes` | `4000` | 每轮注入上限 |
 
+## 事件出口与外部触发（6.6.0，默认全关）
+
+插件原来只在宿主内部自转：外部程序无法知道「审计跑完了」，也无法叫醒一个正在
+运行的插件。6.6.0 补上这条**推送闭环**，四个出口都默认关闭，必须显式用环境变量
+开启——它们扩大的是能力面，不该随「装了个插件」自动生效。
+
+```
+触发卡（文件/HTTP） → trigger-watch（串行队列 + 持久去重 + 验签）
+                    → trigger-actions（调内核）
+                    → events/bus（events.jsonl + 签名 webhook）
+                    → 外部消费者 → 写下一次触发卡 → 闭环
+```
+
+### 事件
+
+落盘位置：`<projectRoot>/.coderef/dsh/events.jsonl`，一行一条，字段固定：
+
+```json
+{
+  "ts": "2026-12-19T06:29:15.645Z",
+  "seq": 4,
+  "type": "audit.finished",
+  "id": "audit.finished:4",
+  "correlation_id": "exp-audit-1-1797661697932",
+  "payload": { "ok": true, "source": "trigger", "findings": 19, "high": 1 },
+  "run_id": "b1e4…"
+}
+```
+
+| 事件 | 何时发 | 额外字段 |
+|---|---|---|
+| `resident.ready` | 插件在宿主里真正激活 | `correlation_id = boot:<uuid>`（本进程） |
+| `audit.finished` | 自动审计完成/失败、触发审计完成 | `run_id`（每次审计一个） |
+| `governance.pending` | 治理台账有在途项（探针读到 / 触发查到） | `payload.source = probe \| trigger` |
+| `dream.finished` | 梦的一次「醒」落下结局（成功 / SKIP / 失败） | `payload.status` |
+| `recover.finished` | 上下文恢复（`operation_memory`）返回 | `payload.items` |
+| `trigger.accepted` / `trigger.done` / `trigger.failed` / `trigger.rejected` | 触发生命周期 | `trigger_id` |
+| `correlation_id` | 所有事件都有 | `trigger.*` 用触发 id；非触发事件用 `boot:<uuid>` |
+
+投递：`CODEREF_EVENT_WEBHOOK` 配了才 POST。请求体就是上面那行 JSON 的**原始字节**，
+签名头 `X-CodeRef-Signature: sha256=<hex>`（HMAC-SHA256 / `CODEREF_EVENT_WEBHOOK_SECRET`）。
+**配了 webhook 却没配 secret 时拒绝投递**（只落盘并 warn 一次）；本地调试可显式
+`CODEREF_EVENT_WEBHOOK_INSECURE=1`。超时 3 秒，失败进入
+`.coderef/dsh/events/pending/`，按 **5s / 30s / 2m / 10m / 30m** 退避，最多 5 次
+重试；仍失败移入 `.coderef/dsh/events/dead/`（含原始事件、尝试次数、最后错误），
+主流程从不等待。进程重启会接管 `pending/` 继续重投。
+
+### 触发
+
+文件入口：把一张卡写进 `<projectRoot>/.coderef/dsh/triggers/<id>.json`，插件 1 秒
+一拍取走；成功后移入 `done/`，失败/非法移入 `failed/`（同名冲突加时间戳，不覆盖）。
+
+```json
+{
+  "id": "exp-governance-2-1797661755676",
+  "action": "governance",
+  "params": { "view": "open" },
+  "signature": "sha256=<hex>"
+}
+```
+
+- `action` 只有四个：`audit`（`strategy`/`timeoutMs`）、`governance`（`view`）、
+  `dream`（`job`，默认 `false_memory_check`）、`recover`（无参）。
+- 配了 `CODEREF_TRIGGER_SECRET` 就必须带合法 `signature`（HMAC-SHA256 over
+  `JSON.stringify({id, action, params})`，字段顺序固定），否则记 `trigger.rejected`、
+  不执行、也**不写进去重表**（伪造 id 不能占掉真 id）。
+- 去重：`.coderef/dsh/triggers/state.json` 记录每个已处理 id 的 `done`/`failed`
+  状态，原子写；重启后同一 id 不再执行。`done/`、`failed/` 只做归档。
+- 队列：并发恒为 1，最多 32 张等待；超限记 `trigger.rejected`，不排队。
+
+HTTP 入口：`CODEREF_TRIGGER_HTTP=127.0.0.1:<port>` + `CODEREF_TRIGGER_TOKEN`，
+`POST /trigger`，`Authorization: Bearer <token>`。只绑 127.0.0.1；地址不合法或
+缺 token 时端点**不启动**（不允许无鉴权端点）。若同时配了
+`CODEREF_TRIGGER_SECRET`，请求体里的卡同样要带合法 `signature`——Bearer 与卡片
+签名是两层，任何一层不过都不执行。
+
+| 状态码 | 含义 |
+|---|---|
+| `202` | 已入队（`duplicate: true` 表示该 id 已处理，幂等返回） |
+| `401` | 缺少/错误 Bearer |
+| `400` | JSON 不合法、字段不合法 |
+| `429` | 队列已满（同时记 `trigger.rejected`） |
+
+配置项一览（全部默认关闭，密钥只从环境变量读，不写进仓库）：
+
+| 环境变量 | 默认 | 作用 |
+|---|---|---|
+| `CODEREF_EVENTS` | 关 | `1` 落盘 `events.jsonl` |
+| `CODEREF_EVENT_WEBHOOK` | 关 | 事件 POST 地址（配了即隐式开落盘） |
+| `CODEREF_EVENT_WEBHOOK_SECRET` | 无 | HMAC 密钥；webhook 有地址无密钥时拒绝投递 |
+| `CODEREF_EVENT_WEBHOOK_INSECURE` | 关 | `1` 允许无密钥投递（仅本地调试） |
+| `CODEREF_TRIGGERS` | 关 | `1` 开启文件触发轮询 |
+| `CODEREF_TRIGGER_SECRET` | 无 | 触发卡验签密钥；配了则卡片必须带签名 |
+| `CODEREF_TRIGGER_HTTP` | 关 | `127.0.0.1:<port>`，开 HTTP 触发端点（等同开启触发系统） |
+| `CODEREF_TRIGGER_TOKEN` | 无 | Bearer token；缺失则 HTTP 端点不启动 |
+
+安全边界：日志与事件里不回显 webhook 地址、secret、token；触发拒绝不占去重表；
+HTTP 只绑回环；死信与 `pending/` 是运行时产物（`**/.coderef/` 已在 `.gitignore`）。
+示例消费者见 `scripts/event-consumer.mjs`（验签 + 写签名卡 + 跑满 2 轮停）。
+
 ## 测试
 
 ```sh
@@ -354,10 +454,12 @@ node test/resident.mjs           # 触发 / 去抖 / 限频 / 失败隔离 / 任
 node test/dream-runner.mjs       # due 判定 / 预算 / 防重入 / SKIP 语义
 node test/graph-keeper.mjs       # 增量刷新 / 忽略规则 / 去抖 / 降级
 node test/kernel-bridge.mjs      # 真跑 Python 内核（握手 / 版本 / 真实审计 / 常驻巩固 / 降级）
+node test/events-push-loop.mjs   # 签名 / 重试 / 死信 / 持久去重 / HTTP 鉴权 / 队列上限
+node test/events-loop-integration.mjs  # 两轮闭环（真模块 + 假内核，事件→消费者→触发→再出事件）
 ```
 
 每份测试的项数会随批次变化，**不要在文档里写死**——`run-all` 每跑一次就报一次真数。
-最近一次全量实测（装好内核 `CODEREF_PYTHON` + `CODEREF_HOME`，**未设 `DSH_ROOT`**）：**161 个测试文件、2812 项断言**，PASS 160 / FAIL 0 / SKIP 1，唯一 SKIP 是 `pipeline.mjs`（本环境无真实 harness checkout，设 `DSH_ROOT` 指向普通仓库目录仍会如实 SKIP）；`audit-real.mjs` 的真内核段本轮完成、PASS 8 项（内核 6.5.3），`ui-suite.mjs` 在装好 `coderef-ui` 依赖后 PASS 152 项——超时不伪装 PASS，也不把一次超时说成稳定失败。缺内核的裸环境会按缺件如实 SKIP/FAIL，不伪装 PASS；未装 `coderef-ui` 依赖时 `ui-suite.mjs` 会再 SKIP 一个。`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言（缺内核时会如实 FAIL）。`declarations-p0.mjs` 已按 5.X 语义收口：符号命中接受 `confirmed` / `partially_confirmed`，并要求「`file_exists_only` 不得判为 confirmed」。内核另有 pytest 套件（`coderef-ai/tests/`）：Linux 实测 **966 passed / 21 skipped / 0 failed**（另有 84 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。已注册 **60 条内核声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 65 个声明文件），另有默认注册的 **6 条宿主侧工具**，模型可见 **66 条**；开启治理阶段门后 67 条。全部经真 Host 的 `ctx.tools.getAll()` 验证注册成功（0.2 时代的 `definitions()` 已弃用；`test/metrics.mjs`、`test/pipeline.mjs` 两代都认）。其中一项是**自检**：独立扫描 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
+最近一次全量实测（装好内核 `CODEREF_PYTHON` + `CODEREF_HOME`，**未设 `DSH_ROOT`**）：**163 个测试文件、2836 项断言**，PASS 162 / FAIL 0 / SKIP 1，唯一 SKIP 是 `pipeline.mjs`（本环境无真实 harness checkout，设 `DSH_ROOT` 指向普通仓库目录仍会如实 SKIP）；`audit-real.mjs` 的真内核段本轮完成、PASS 8 项（内核 6.5.3），`ui-suite.mjs` 在装好 `coderef-ui` 依赖后 PASS 152 项——超时不伪装 PASS，也不把一次超时说成稳定失败。缺内核的裸环境会按缺件如实 SKIP/FAIL，不伪装 PASS；未装 `coderef-ui` 依赖时 `ui-suite.mjs` 会再 SKIP 一个。`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言（缺内核时会如实 FAIL）。`declarations-p0.mjs` 已按 5.X 语义收口：符号命中接受 `confirmed` / `partially_confirmed`，并要求「`file_exists_only` 不得判为 confirmed」。内核另有 pytest 套件（`coderef-ai/tests/`）：Linux 实测 **966 passed / 21 skipped / 0 failed**（另有 84 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。已注册 **60 条内核声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 65 个声明文件），另有默认注册的 **6 条宿主侧工具**，模型可见 **66 条**；开启治理阶段门后 67 条。全部经真 Host 的 `ctx.tools.getAll()` 验证注册成功（0.2 时代的 `definitions()` 已弃用；`test/metrics.mjs`、`test/pipeline.mjs` 两代都认）。其中一项是**自检**：独立扫描 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
 
 ### 为什么是 60 条内核声明：与 5.x 的 59 个相比收敛了什么
 
@@ -405,6 +507,18 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 - `node test/python-resolver.mjs` 自检内核解释器的可移植性：禁止测试里再写死作者机器的 Windows 解释器路径，并断言 env / `.venv` / `yilai pyenv` / PATH / 全部缺失五种解析场景的行为。
 - Linux CI 入口：`.github/workflows/ci-linux.yml`。它先安装 `coderef-ai/requirements-test.txt`，再跑 Node 全量与内核 pytest；`httpx` 与 tree-sitter 语法包由该文件统一提供，避免 Windows 本机依赖掩盖 Linux 缺件。tree-sitter 用 `>=0.25.2,<0.28` 区间：0.27.0 在真实 PyPI 存在（早前"0.27.0 装不上"是审计沙箱旧镜像造成的误判），上界只挡尚未验证的 0.28+。
 - `test/declarations-arch.mjs` 的真内核段要跑 8 次内核调用（含一次 `background:false` 全量 memory sync 与 scan）。**需要热缓存，首次冷缓存可能 >300s**；测试自身在末行输出耗时。可按维度分片：`ARCH_SHARD=audit|scan|verify node test/declarations-arch.mjs`（默认 `all`，全跑，断言一条不少）。
+
+## 6.6.0 更新（相对 6.5.3）
+
+把 6.5.3 的实验性推送闭环硬化成可交付接口，四项能力全部默认关闭：
+
+- **事件出口**：`events.jsonl` 字段固定并新增 `correlation_id`；`audit.finished` 带 `run_id`，`trigger.*` 带 `trigger_id`；`governance.pending` 保留 `source: probe|trigger` 区分背景事实与触发结果。
+- **签名与拒绝**：webhook 用 HMAC-SHA256 over 原始 body，头 `X-CodeRef-Signature: sha256=…`；有地址无密钥时**拒绝投递**（`CODEREF_EVENT_WEBHOOK_INSECURE=1` 仅限本地调试）。触发卡配 `CODEREF_TRIGGER_SECRET` 后必须带签名，非法记 `trigger.rejected` 且不占去重表。
+- **重试与死信**：失败进 `events/pending/`，5s/30s/2m/10m/30m 退避，最多 5 次，仍失败进 `events/dead/`；进程重启接管未投完的记录，主流程不等待。
+- **持久去重**：触发 id 与状态写 `triggers/state.json`（原子写），重启后同一 id 不再执行；`done/`、`failed/` 只归档。
+- **串行队列与 HTTP 端点**：并发 1、排队上限 32，超限 `trigger.rejected`；可选 `POST /trigger`（Bearer、只绑 127.0.0.1、缺 token 不启动），202/401/400，队列满 429。
+- **测试**：新增 `test/events-push-loop.mjs`（16 项）与 `test/events-loop-integration.mjs`（两轮闭环 3 项）。
+- **未解决**：消费者侧无持久队列、无 mTLS；死信需人工处理；平台如何把事件变成外部 AI 动作仍未内置。
 
 ## 6.5.0 更新（相对 6.4.4）
 
