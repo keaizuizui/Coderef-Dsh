@@ -292,6 +292,29 @@ function adjacency(edges) {
 }
 
 /**
+ * 合并多组关系边为并集：同一对 (from,to) 只保留一条，计数相加。
+ * 调用边优先保留 example，导入边补上没有调用证据的依赖。
+ * @param {Array<Array<{from:string,to:string,count:number,example?:any}>>} groups
+ * @returns {Array<{from:string,to:string,count:number,example?:any}>}
+ */
+function unionEdges(...groups) {
+  const merged = new Map()
+  for (const group of groups) {
+    for (const edge of group) {
+      const key = `${edge.from}\u0000${edge.to}`
+      const prev = merged.get(key)
+      if (prev) {
+        prev.count += edge.count
+        if (!prev.example && edge.example) prev.example = edge.example
+      } else {
+        merged.set(key, { ...edge })
+      }
+    }
+  }
+  return [...merged.values()]
+}
+
+/**
  * 人话架构图的核心：把 summary + 图谱关系算成一份「可渲染的事实」。
  *
  * @param {object} [input]
@@ -351,13 +374,15 @@ export function buildArchDigest(input = {}) {
   }
 
   const relation = calls.length > 0 ? calls : imports
-  const next = adjacency(relation)
+  // 环检测不能二选一：调用边与导入边都是真实依赖，任一单独成环都算绕圈。
+  const dependencyEdges = unionEdges(calls, imports)
+  const next = adjacency(dependencyEdges)
   const nodes = [...symbols.keys()]
   const comps = stronglyConnected(nodes, next)
   const cycleComps = comps.filter((c) => c.length >= 2)
 
   const callCount = new Map()
-  for (const e of relation) callCount.set(`${e.from}\u0000${e.to}`, e.count)
+  for (const e of dependencyEdges) callCount.set(`${e.from}\u0000${e.to}`, e.count)
 
   const pairs = []
   for (const comp of cycleComps) {
@@ -372,7 +397,7 @@ export function buildArchDigest(input = {}) {
         bName: shortModuleName(b),
         aToB: ab,
         bToA: ba,
-        example: exampleOf(relation, a, b),
+        example: exampleOf(dependencyEdges, a, b),
         isNoise: isNoisyModule(a) && isNoisyModule(b),
         isTest: isTestModule(a) || isTestModule(b),
       })
@@ -1084,6 +1109,7 @@ export function readKgGraph(dbPath, options = {}) {
       const from = moduleOf(edge.source)
       const to = moduleOf(edge.target)
       if (!from || !to || from === to) continue
+      if (isTopTest(from) || isTopTest(to)) continue
       const key = pairKey(from, to)
       importPairs.set(key, (importPairs.get(key) ?? 0) + 1)
     }

@@ -19,6 +19,9 @@ import { unwrapSpill } from './spill.js'
 /** 四类架构症状在返回体里的字段名。 */
 const SYMPTOM_FIELDS = ['cycles', 'god_modules', 'layer_violations', 'large_modules']
 
+/** 单条环最多直接列出的成员数，超出后提示去 cycle_details 读完整列表。 */
+const CYCLE_MEMBER_LIMIT = 10
+
 /**
  * 本工具自己的内核调用上限。
  *
@@ -40,12 +43,12 @@ export function archAuditToolSpec({ backend, projectRoot, timeoutMs = 300_000 })
     name: 'coderef_arch_audit',
     description: [
       '用户说「审查一下架构现状」「哪个模块是活跃真身、哪些是孤本」「只看诊断、不要替我决定」「这个项目架构现在健康吗」时调用本工具。',
-      '架构腐化诊断：基于知识图谱的 CALLS 边做模块级静态诊断，输出四类架构症状——',
-      '循环依赖（cycles）、上帝模块（god_modules）、分层违例（layer_violations）、异常规模模块（large_modules），',
+      '架构腐化诊断：基于知识图谱的 CALLS + IMPORTS 边做模块级静态诊断，输出四类架构症状——',
+      '循环依赖（cycles，含导入期环 import_cycles）、上帝模块（god_modules）、分层违例（layer_violations）、异常规模模块（large_modules），',
       '并聚合成 0–10 的架构健康度（summary.health）。纯静态、确定性，不调用模型，不替人做决定。',
       '',
-      '结果里的健康度只在该项目**确实存在调用边**时才有意义：零条调用边时内核仍会给出"优秀"，',
-      '那是建图失败的样子。本工具在零边时会拒绝输出结论，并在结论里写明依据了多少条调用边。',
+      '结果里的健康度只在该项目**确实存在依赖边**时才有意义：调用边与导入边都为 0 时内核仍会给出"优秀"，',
+      '那是建图失败的样子。本工具在零边时会拒绝输出结论，并在结论里写明依据了多少条调用边与导入边。',
       '同步等待诊断完成再返回；相对路径会按项目根解析。若内核报错/未执行，会把 status、task_id 与真实 error 一起透出。',
     ].join(''),
     parameters: {
@@ -129,18 +132,26 @@ export function assertArchAudit(result) {
       reason: '返回体缺少 graph_stats.calls_edges（调用边数），无法判断健康度由多少数据支撑',
     }
   }
-  if (edges === 0) {
+  // 导入边是新口径：旧内核没有该字段时按 0 处理，保持向后兼容。
+  const rawImportEdges = stats.imports_edges
+  const importEdges = typeof rawImportEdges === 'number' && Number.isFinite(rawImportEdges)
+    ? rawImportEdges
+    : 0
+  if (edges + importEdges === 0) {
     return {
       ok: false,
-      reason: '图谱零条边（calls_edges=0），架构健康度不可评：零边既可能是代码确实无跨模块调用，'
-        + '也可能是建图失败——内核在零边时仍会给满分，不能把它当成架构结论',
+      reason: `图谱零条边（calls_edges=${edges}、imports_edges=${importEdges}），架构健康度不可评：`
+        + '零边既可能是代码确实没有跨模块依赖，也可能是建图失败——内核在零边时仍会给满分，不能把它当成架构结论',
     }
   }
   const inGraph = stats.modules_in_call_graph
-  if (typeof inGraph === 'number' && inGraph === 0) {
+  const inImportGraph = typeof stats.modules_in_import_graph === 'number'
+    ? stats.modules_in_import_graph
+    : 0
+  if (typeof inGraph === 'number' && inGraph === 0 && inImportGraph === 0) {
     return {
       ok: false,
-      reason: '图谱零条边（modules_in_call_graph=0，模块未进入调用图），架构健康度不可评：'
+      reason: '图谱零条边（modules_in_call_graph=0、modules_in_import_graph=0，模块未进入依赖图），架构健康度不可评：'
         + '可能是建图失败，不是代码健康',
     }
   }
@@ -167,7 +178,7 @@ export function assertArchAudit(result) {
 
   return {
     ok: true,
-    summary: `架构健康度 ${summary.health}（${summary.health_label}），依据 ${edges} 条调用边`,
+    summary: `架构健康度 ${summary.health}（${summary.health_label}），依据 ${edges} 条调用边、${importEdges} 条导入边`,
   }
 }
 
@@ -188,22 +199,48 @@ export function renderArchAudit(result) {
   const summary = isObject(result?.summary) ? result.summary : {}
   const lines = []
 
+  const importCycles = typeof summary.import_cycles === 'number' ? summary.import_cycles : 0
+  if (importCycles > 0) {
+    lines.push(`导入期环 ${importCycles} 处（模块 import 关系互相成环，运行到导入阶段即可能死锁/循环加载）`)
+  }
   lines.push(`架构健康度 ${summary.health} / 10（${summary.health_label}）`)
+  const importEdges = typeof stats.imports_edges === 'number' ? stats.imports_edges : 0
   lines.push(
-    `依据：${stats.calls_edges ?? '?'} 条调用边，参与调用图的模块 ${stats.modules_in_call_graph ?? '?'} 个`
+    `依据：${stats.calls_edges ?? '?'} 条调用边、${importEdges} 条导入边，`
+    + `参与调用图的模块 ${stats.modules_in_call_graph ?? '?'} 个`
+    + `、参与导入图的模块 ${stats.modules_in_import_graph ?? '?'} 个`
     + `（图谱节点 ${stats.nodes ?? '?'} 个）`,
   )
   lines.push('')
   lines.push(
-    `循环依赖 ${countOf(summary.cycles, result.cycles)} · 上帝模块 ${countOf(summary.god_modules, result.god_modules)}`
+    `循环依赖 ${countOf(summary.cycles, result.cycles)} · 导入期环 ${importCycles}`
+    + ` · 调用环 ${countOf(summary.call_cycles, result.call_cycles)}`
+    + ` · 上帝模块 ${countOf(summary.god_modules, result.god_modules)}`
     + ` · 分层违例 ${countOf(summary.layer_violations, result.layer_violations)}`
     + ` · 大文件 ${countOf(summary.large_modules, result.large_modules)}`,
   )
 
   const details = []
-  for (const cycle of asArray(result.cycles)) {
-    details.push(`- 循环依赖：${asArray(cycle).join(' → ')}`)
-  }
+  const cycleDetails = asArray(result.cycle_details)
+  asArray(result.cycles).forEach((cycle, index) => {
+    const detail = isObject(cycleDetails[index]) ? cycleDetails[index] : {}
+    const members = asArray(detail.modules).length > 0 ? asArray(detail.modules) : asArray(cycle)
+    const size = typeof detail.size === 'number' ? detail.size : members.length
+    const kind = cycleKindLabel(detail.kind)
+    const shown = members.slice(0, CYCLE_MEMBER_LIMIT)
+    let line = `- 循环依赖[${kind}]（${size} 个模块）：${shown.join('、') || '未提供成员'}`
+    if (members.length > CYCLE_MEMBER_LIMIT) {
+      line += ` … 共 ${size} 个，完整列表见 cycle_details`
+    }
+    details.push(line)
+    const minCycle = asArray(detail.min_cycle)
+    if (minCycle.length >= 2) {
+      details.push(`  最小真环：${minCycle.join(' → ')}`)
+    }
+    if (detail.hint_large_scc === true) {
+      details.push('  提示：该环节点数较多，可能是整个子图被圈为强连通分量而非局部循环，请核对是否真需重构')
+    }
+  })
   for (const god of asArray(result.god_modules)) {
     details.push(`- 上帝模块：${god?.module ?? '?'}（扇出 ${god?.fan_out ?? '?'} / 扇入 ${god?.fan_in ?? '?'}）`)
   }
@@ -220,8 +257,16 @@ export function renderArchAudit(result) {
   }
 
   lines.push('')
-  lines.push('注：健康度由调用图驱动，上面标注的调用边数就是这个分数的样本量；样本太小则分数不可信。')
+  lines.push('注：健康度由调用图与导入图共同驱动，上面标注的边数就是这个分数的样本量；样本太小则分数不可信。')
   return [{ type: 'text', text: lines.join('\n') }]
+}
+
+/** 把 cycle_details.kind 翻成人能读的来源标签。 */
+function cycleKindLabel(kind) {
+  if (kind === 'import+call') return '导入+调用'
+  if (kind === 'import') return '导入'
+  if (kind === 'call') return '调用'
+  return '未标注'
 }
 
 /**

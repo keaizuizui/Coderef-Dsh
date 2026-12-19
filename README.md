@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.0** ｜ 判定层 CodeRef 6.5.3 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.1** ｜ 判定层 CodeRef 6.6.1 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.0。**
+> **当前版本 6.6.1。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -115,7 +115,7 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 | 主张 | 实测 | 怎么自己验 |
 |---|---|---|
 | **工具面已收敛** | **60 条内核声明 + 默认注册的 6 条宿主侧 = 模型可见 66 条**（5.X 的 59 − 仍不原样暴露的 5 + 新增 6；治理阶段门开启时 67 条） | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
-| **测试不是摆设** | **163 个测试文件**、**2836 项断言**（6.6.0 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
+| **测试不是摆设** | **163 个测试文件**、**2844 项断言**（6.6.1 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
@@ -726,10 +726,11 @@ fs.watch 监听文件变化
 | **运行时行为层** | 真内核 stdio 实调：合法/非法参数、降级路径、落盘契约 | `test/kernel-bridge.mjs`、`*-real.mjs` |
 | **端到端闭环层** | 真实项目上跑审计 + 图谱 + 报告，断言产物形状 | `test/resident.mjs`、`graph-keeper.mjs` |
 
-**全量基线**：`node test/run-all.mjs` → **163 个测试文件、2836 项断言**（末行给出实时统计，以当次输出为准）。
-装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）、未设 `DSH_ROOT` 时，正常应为 **PASS 160 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`：缺真实 harness checkout）。本仓未内置 dsh 宿主，`DSH_ROOT` 指向普通仓库目录仍会如实 SKIP，不会伪装 PASS。
-6.6.0 发版实测（`coderef-ui` 依赖已装）：PASS 162 / FAIL 0 / SKIP 1（唯一 SKIP 仍是 `pipeline.mjs`），`audit-real.mjs` 的真内核段本轮完成、PASS 8 项（内核 6.5.3），`ui-suite.mjs` PASS 152 项。
-判定层同轮实测 `pytest`：**966 passed / 21 skipped / 0 failed**（另有 84 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。
+**全量基线**：`node test/run-all.mjs` → **163 个测试文件、2844 项断言**（末行给出实时统计，以当次输出为准）。
+装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）、未设 `DSH_ROOT` 时，正常应为 **PASS 162 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`：缺真实 harness checkout）。本仓未内置 dsh 宿主，`DSH_ROOT` 指向普通仓库目录仍会如实 SKIP，不会伪装 PASS。
+6.6.1 实测（`coderef-ui` 依赖已装）：PASS 162 / FAIL 0 / SKIP 1（唯一 SKIP 仍是 `pipeline.mjs`），`ui-suite.mjs` PASS 152 项。
+6.6.0 发版实测：PASS 162 / FAIL 0 / SKIP 1（唯一 SKIP 仍是 `pipeline.mjs`），`audit-real.mjs` 的真内核段完成、PASS 8 项，`ui-suite.mjs` PASS 152 项。
+判定层同轮实测 `pytest`：**975 passed / 21 skipped / 0 failed**（另有 84 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。
 超时不伪装 PASS：慢机上 `audit-real.mjs` 若超过 60s 仍记 FAIL，单次失败也不扩写成稳定结论。
 两个此前靠 SKIP 略过的文件现在都有明确归属：`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言；
 `pipeline.mjs` 需要宿主管线，只缺 `DSH_ROOT` 时该文件 SKIP，不算失败。
@@ -771,6 +772,30 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.1 更新（issue #6：导入期环漏报）
+
+旧口径的环检测只读 `CALLS` 边：26 个模块纯 import 成环时调用图为空，`arch_audit`
+报 0 环、健康度 10.0「优秀」，整张导入图漏报，并继续传导到 `arch_gap`、对齐度和治理周期。
+6.6.1 把导入关系纳入同一套诊断：
+
+- **双图 SCC**：`arch_audit` 同时构造 `call_adj` 与 `import_adj`，分别求强连通分量；
+  `cycle_details.kind` 标注 `call` / `import` / `import+call`，同一成员集合去重。
+- **健康度**：导入环同样参与扣分，纯 import 环不再得到 10.0「优秀」；`summary`
+  新增 `import_cycles` / `call_cycles`，`graph_stats` 新增 `imports_edges` 与
+  `modules_in_import_graph`。
+- **完整成员与最小真环**：环成员始终完整保留，`min_cycle` 仍是最短真环，
+  大分量继续用 `hint_large_scc` 提示。
+- **延迟导入**：函数内延迟导入仍不建 `IMPORTS` 边，只在模块节点标注并通过
+  `deferred_import_refs` 输出；需要检测时显式传 `include_deferred=true`。
+  `TYPE_CHECKING` 下的类型导入默认不计；`test/` 与白名单目录排除沿用原口径；
+  `__init__` 纯再导出不虚增环。
+- **宿主渲染**：`arch-audit.js` 按环输出 kind / size / 成员（超限提示看
+  `cycle_details`），渲染最小真环与大分量提示，不再把成员拼成一条 `→` 假路径；
+  存在导入期环时首行提示。`arch-digest.js` 改为 `CALLS ∪ IMPORTS` 求 SCC，
+  并给 `IMPORTS` 侧补测试模块过滤。
+
+---
 
 ## 6.6.0 更新（推送闭环硬化）
 

@@ -42,6 +42,134 @@ def load_graph(db_path: str) -> Tuple[Dict[str, dict], Dict[str, List[str]]]:
     return nodes, adj
 
 
+def _is_test_module_name(module: str) -> bool:
+    """模块相对路径是否位于顶层 test/ 或 tests/（与 arch_audit 同口径）。"""
+    if not module:
+        return False
+    top = module.replace("\\", "/").split("/", 1)[0]
+    return top in ("test", "tests")
+
+
+def _resolve_module_ref(ref: str, importer: str, module_keys: Set[str]) -> str:
+    """把导入串（点分/相对）解析为图谱里的模块路径；解析不到返回空串。
+
+    只用于延迟导入标注的可选展开（include_deferred=true），不参与默认建边。
+    """
+    raw = (ref or "").strip()
+    if not raw:
+        return ""
+    if raw.startswith("."):
+        level = len(raw) - len(raw.lstrip("."))
+        rest = raw.lstrip(".")
+        base = importer.replace("\\", "/").split("/")[:-1]
+        keep = max(0, len(base) - (level - 1))
+        parts = base[:keep] + ([rest.replace(".", "/")] if rest else [])
+        key = "/".join(p for p in parts if p)
+    else:
+        key = raw.replace(".", "/")
+    if not key:
+        return ""
+    candidates = [key, key + "/__init__"]
+    for cand in candidates:
+        if cand in module_keys:
+            return cand
+    # 与 _resolve_import_target 同口径：逐段前缀缩减，命中项目内模块即止。
+    parts = key.split("/")
+    for i in range(len(parts), 0, -1):
+        cand = "/".join(parts[:i])
+        if cand in module_keys:
+            return cand
+        if cand + "/__init__" in module_keys:
+            return cand + "/__init__"
+    return ""
+
+
+def load_import_graph(db_path: str, project_path: str = "",
+                      exclude_dirs=None, include_deferred: bool = False):
+    """读取 IMPORTS 边并映射为模块级导入图。
+
+    Returns:
+        (import_adj, deferred_refs)
+        import_adj     {模块相对路径: [下游模块相对路径, ...]}（已排序去重）
+        deferred_refs  {模块相对路径: [函数内延迟导入串, ...]}
+
+    口径：
+    - 仅读 `edges.type='IMPORTS'`，`mod:*` 节点 id 映射为模块相对路径；
+    - 沿用 filter_excluded（whitelist/排除目录实时生效）与顶层 test/tests 排除；
+    - 函数内延迟导入默认只标注、不建边；`include_deferred=True` 才展开；
+    - `__init__` 纯再导出（模块内无函数/类符号）到自身子包的边不参与环检测，
+      避免「包再导出 + 子模块 import 包」被误报成导入期环。
+    """
+    nodes, _ = load_graph(db_path)
+    raw: Dict[str, List[str]] = defaultdict(list)
+    con = sqlite3.connect(db_path)
+    con.row_factory = sqlite3.Row
+    try:
+        for r in con.execute("SELECT source,target FROM edges WHERE type='IMPORTS'"):
+            raw[r["source"]].append(r["target"])
+    finally:
+        con.close()
+
+    if exclude_dirs:
+        nodes, raw = filter_excluded(nodes, raw, project_path, exclude_dirs)
+
+    id2mod = {nid: nid[4:] for nid in nodes if nid.startswith("mod:")}
+    module_keys = set(id2mod.values())
+    symbol_files = {
+        (n.get("file_path") or "").replace("\\", "/")
+        for n in nodes.values()
+        if n.get("type") in ("function", "method", "class")
+    }
+
+    def _is_pure_reexport_init(mod: str) -> bool:
+        if not (mod == "__init__" or mod.endswith("/__init__")):
+            return False
+        node = nodes.get(f"mod:{mod}") or {}
+        fp = (node.get("file_path") or "").replace("\\", "/")
+        return bool(fp) and fp not in symbol_files
+
+    def _own_package(mod: str) -> str:
+        return mod.rsplit("/", 1)[0] if "/" in mod else ""
+
+    adj: Dict[str, set] = defaultdict(set)
+    for src, targets in raw.items():
+        ms = id2mod.get(src)
+        if not ms or _is_test_module_name(ms):
+            continue
+        pure_init = _is_pure_reexport_init(ms)
+        pkg_prefix = (_own_package(ms) + "/") if _own_package(ms) else ""
+        for tgt in targets:
+            mt = id2mod.get(tgt)
+            if not mt or _is_test_module_name(mt) or mt == ms:
+                continue
+            # 纯再导出：忽略 __init__ 指向自身子包的导入期边（它只是把子模块
+            # 的名字提到包命名空间，不构成包与子模块互相依赖）。
+            if pure_init and mt.startswith(pkg_prefix):
+                continue
+            adj[ms].add(mt)
+
+    deferred_refs: Dict[str, List[str]] = {}
+    for nid, n in nodes.items():
+        if not nid.startswith("mod:"):
+            continue
+        refs = [str(x).strip() for x in
+                ((n.get("props") or {}).get("deferred_imports") or [])
+                if str(x).strip()]
+        if refs:
+            deferred_refs[nid[4:]] = sorted(set(refs))
+
+    if include_deferred:
+        for ms, refs in deferred_refs.items():
+            if _is_test_module_name(ms):
+                continue
+            for ref in refs:
+                mt = _resolve_module_ref(ref, ms, module_keys)
+                if mt and mt != ms and not _is_test_module_name(mt):
+                    adj[ms].add(mt)
+
+    return {m: sorted(t) for m, t in adj.items()}, deferred_refs
+
+
 def filter_excluded(nodes, adj, project_path, exclude_dirs):
     """过滤掉排除目录下的节点与相关 CALLS 边（whitelist dir 实时生效）。
 

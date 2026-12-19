@@ -146,10 +146,10 @@ def _flow_verify(a: dict) -> str:
 
 
 def _arch_audit(a: dict) -> str:
-    """架构腐化诊断（coderef_arch_audit）—— 复用知识图谱 CALLS 边做模块级静态诊断"""
+    """架构腐化诊断（coderef_arch_audit）—— 复用知识图谱 CALLS/IMPORTS 边做模块级静态诊断"""
     from core.arch_audit import audit as arch_audit
     pp = a["project_path"]
-    r = arch_audit(pp)
+    r = arch_audit(pp, include_deferred=bool(a.get("include_deferred", False)))
     r["tool"] = "coderef_arch_audit"
     r["project_path"] = pp
     return json.dumps(r, ensure_ascii=False)

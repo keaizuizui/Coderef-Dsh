@@ -85,8 +85,10 @@ const ARCH_AUDIT_ZERO_EDGES = {
     has_kg: true,
     nodes: 5,
     calls_edges: 0,
+    imports_edges: 0,
     modules: 0,
     modules_in_call_graph: 0,
+    modules_in_import_graph: 0,
     modules_total: 1,
     scope_note: 'modules_total=图谱中的模块节点总数',
   },
@@ -94,6 +96,8 @@ const ARCH_AUDIT_ZERO_EDGES = {
     health: 10,
     health_label: '优秀',
     cycles: 0,
+    import_cycles: 0,
+    call_cycles: 0,
     god_modules: 0,
     layer_violations: 0,
     large_modules: 0,
@@ -122,14 +126,18 @@ const ARCH_AUDIT_WITH_EDGES = {
     has_kg: true,
     nodes: 412,
     calls_edges: 132,
+    imports_edges: 64,
     modules: 96,
     modules_in_call_graph: 96,
+    modules_in_import_graph: 88,
     modules_total: 140,
   },
   summary: {
     health: 6.5,
     health_label: '中等',
     cycles: 1,
+    import_cycles: 1,
+    call_cycles: 1,
     god_modules: 2,
     layer_violations: 0,
     large_modules: 1,
@@ -138,7 +146,14 @@ const ARCH_AUDIT_WITH_EDGES = {
   },
   ok: true,
   cycles: [['core.a', 'core.b']],
-  cycle_details: [],
+  cycle_details: [{
+    modules: ['core.a', 'core.b'],
+    min_cycle: ['core.a', 'core.b', 'core.a'],
+    key_edges: [{ source: 'core.a', target: 'core.b', reverse: false }],
+    size: 2,
+    hint_large_scc: false,
+    kind: 'import+call',
+  }],
   package_cycles: [],
   self_loops: [],
   god_modules: [{ module: 'core.hub', fan_out: 41, fan_in: 12 }],
@@ -467,6 +482,8 @@ console.log('\n# declarations: arch_audit refuses the zero-edge "优秀"')
   })
   await check('the refusal names the zero-edge problem', () => {
     assert.match(textOf(outcome), /零条边/)
+    assert.match(textOf(outcome), /calls_edges=0/)
+    assert.match(textOf(outcome), /imports_edges=0/)
   })
   await check('the refusal says the health score is not evaluable', () => {
     assert.match(textOf(outcome), /不可评/)
@@ -503,6 +520,14 @@ console.log('\n# declarations: arch_audit refuses the zero-edge "优秀"')
   await check('the rendered text carries the edge count that produced the score', () => {
     assert.match(textOf(outcome), /132 条调用边/)
   })
+  await check('the rendered text also carries the import edge count', () => {
+    assert.match(textOf(outcome), /64 条导入边/)
+  })
+  await check('the rendered cycle names its kind, size and real min-cycle', () => {
+    const text = textOf(outcome)
+    assert.match(text, /循环依赖\[导入\+调用\]（2 个模块）/)
+    assert.match(text, /最小真环：core\.a → core\.b → core\.a/)
+  })
   await check('the rendered text carries the health score and its label', () => {
     assert.match(textOf(outcome), /6\.5/)
     assert.match(textOf(outcome), /中等/)
@@ -515,6 +540,65 @@ console.log('\n# declarations: arch_audit refuses the zero-edge "优秀"')
   })
   await check('the rendered text warns that the score depends on the sample size', () => {
     assert.match(textOf(outcome), /样本量/)
+  })
+}
+
+{
+  // 26 个模块纯 import 成环：调用边为 0，旧口径会直接判零边拒绝，环永远报不出来。
+  const ring = Array.from({ length: 26 }, (_, i) => `m${i}`)
+  const pureImport = {
+    ...ARCH_AUDIT_WITH_EDGES,
+    graph_stats: {
+      has_kg: true,
+      nodes: 52,
+      calls_edges: 0,
+      imports_edges: 26,
+      modules: 0,
+      modules_in_call_graph: 0,
+      modules_in_import_graph: 26,
+      modules_total: 26,
+    },
+    summary: {
+      ...ARCH_AUDIT_WITH_EDGES.summary,
+      health: 7,
+      health_label: '良好',
+      cycles: 1,
+      import_cycles: 1,
+      call_cycles: 0,
+      god_modules: 0,
+      large_modules: 0,
+    },
+    cycles: [ring],
+    cycle_details: [{
+      modules: ring,
+      min_cycle: [...ring, ring[0]],
+      key_edges: ring.map((name, i) => ({ source: name, target: ring[(i + 1) % ring.length], reverse: false })),
+      size: 26,
+      hint_large_scc: true,
+      kind: 'import',
+    }],
+    god_modules: [],
+    large_modules: [],
+  }
+  const { call } = tool(archAuditToolSpec, pureImport)
+  const outcome = await call({})
+
+  await check('纯导入环不再被零调用边误判为建图失败', () => {
+    assert.equal(outcome.isError, false, textOf(outcome))
+  })
+  await check('导入期环在首行提示', () => {
+    assert.match(textOf(outcome), /^导入期环 1 处/m)
+  })
+  await check('26 个成员不拼成假路径，超出上限时指向 cycle_details', () => {
+    const text = textOf(outcome)
+    assert.match(text, /循环依赖\[导入\]（26 个模块）：m0、m1、m2/)
+    assert.doesNotMatch(text, /循环依赖\[导入\]（26 个模块）：m0 → m1/)
+    assert.match(text, /共 26 个，完整列表见 cycle_details/)
+  })
+  await check('大分量提示与最小真环都渲染出来', () => {
+    const text = textOf(outcome)
+    assert.match(text, /整个子图被圈为强连通分量/)
+    assert.match(text, /最小真环：m0 → m1/)
   })
 }
 

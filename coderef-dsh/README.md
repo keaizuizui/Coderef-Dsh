@@ -13,7 +13,7 @@ dsh 插件（JS 薄壳，不 import 任何 @deepseek-ai/dsh-*）
   ├── agent/pre-step    每轮注入意图与梦   ← 5.x 靠模型自觉
   ├── tools/execute     观测真实执行       ← 5.x 完全看不见
   ├── resident          回合结束后自己跑     ← 5.x 要模型调用
-  └── 内嵌 stdio client ──▶ CodeRef 6.5.3（判定层）
+  └── 内嵌 stdio client ──▶ CodeRef 6.6.1（判定层）
                              audit / scan / architecture / flow_verify
                              dream（job 契约、五种证据核验、DREAM.md 六节）
                              memory_index / operation_memory
@@ -250,7 +250,7 @@ config:
 
 ## 内核补丁
 
-内核按 6.5.3 **原样使用**，例外是 5 个内核补丁（`coderef-dsh/patches/` 4 个 + `mods/patches/` 1 个）：
+内核按 6.6.1 **原样使用**，例外是 5 个内核补丁（`coderef-dsh/patches/` 4 个 + `mods/patches/` 1 个）：
 
 | 补丁 | 内容 | 为什么必须改 |
 |---|---|---|
@@ -459,7 +459,7 @@ node test/events-loop-integration.mjs  # 两轮闭环（真模块 + 假内核，
 ```
 
 每份测试的项数会随批次变化，**不要在文档里写死**——`run-all` 每跑一次就报一次真数。
-最近一次全量实测（装好内核 `CODEREF_PYTHON` + `CODEREF_HOME`，**未设 `DSH_ROOT`**）：**163 个测试文件、2836 项断言**，PASS 162 / FAIL 0 / SKIP 1，唯一 SKIP 是 `pipeline.mjs`（本环境无真实 harness checkout，设 `DSH_ROOT` 指向普通仓库目录仍会如实 SKIP）；`audit-real.mjs` 的真内核段本轮完成、PASS 8 项（内核 6.5.3），`ui-suite.mjs` 在装好 `coderef-ui` 依赖后 PASS 152 项——超时不伪装 PASS，也不把一次超时说成稳定失败。缺内核的裸环境会按缺件如实 SKIP/FAIL，不伪装 PASS；未装 `coderef-ui` 依赖时 `ui-suite.mjs` 会再 SKIP 一个。`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言（缺内核时会如实 FAIL）。`declarations-p0.mjs` 已按 5.X 语义收口：符号命中接受 `confirmed` / `partially_confirmed`，并要求「`file_exists_only` 不得判为 confirmed」。内核另有 pytest 套件（`coderef-ai/tests/`）：Linux 实测 **966 passed / 21 skipped / 0 failed**（另有 84 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。已注册 **60 条内核声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 65 个声明文件），另有默认注册的 **6 条宿主侧工具**，模型可见 **66 条**；开启治理阶段门后 67 条。全部经真 Host 的 `ctx.tools.getAll()` 验证注册成功（0.2 时代的 `definitions()` 已弃用；`test/metrics.mjs`、`test/pipeline.mjs` 两代都认）。其中一项是**自检**：独立扫描 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
+最近一次全量实测（装好内核 `CODEREF_PYTHON` + `CODEREF_HOME`，**未设 `DSH_ROOT`**）：**163 个测试文件、2844 项断言**，PASS 162 / FAIL 0 / SKIP 1，唯一 SKIP 是 `pipeline.mjs`（本环境无真实 harness checkout，设 `DSH_ROOT` 指向普通仓库目录仍会如实 SKIP）；`audit-real.mjs` 的真内核段本轮完成、PASS 8 项（内核 6.6.1），`ui-suite.mjs` 在装好 `coderef-ui` 依赖后 PASS 152 项——超时不伪装 PASS，也不把一次超时说成稳定失败。缺内核的裸环境会按缺件如实 SKIP/FAIL，不伪装 PASS；未装 `coderef-ui` 依赖时 `ui-suite.mjs` 会再 SKIP 一个。`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言（缺内核时会如实 FAIL）。`declarations-p0.mjs` 已按 5.X 语义收口：符号命中接受 `confirmed` / `partially_confirmed`，并要求「`file_exists_only` 不得判为 confirmed」。内核另有 pytest 套件（`coderef-ai/tests/`）：Linux 实测 **975 passed / 21 skipped / 0 failed**（另有 84 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。已注册 **60 条内核声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 65 个声明文件），另有默认注册的 **6 条宿主侧工具**，模型可见 **66 条**；开启治理阶段门后 67 条。全部经真 Host 的 `ctx.tools.getAll()` 验证注册成功（0.2 时代的 `definitions()` 已弃用；`test/metrics.mjs`、`test/pipeline.mjs` 两代都认）。其中一项是**自检**：独立扫描 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
 
 ### 为什么是 60 条内核声明：与 5.x 的 59 个相比收敛了什么
 
@@ -508,6 +508,21 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 - Linux CI 入口：`.github/workflows/ci-linux.yml`。它先安装 `coderef-ai/requirements-test.txt`，再跑 Node 全量与内核 pytest；`httpx` 与 tree-sitter 语法包由该文件统一提供，避免 Windows 本机依赖掩盖 Linux 缺件。tree-sitter 用 `>=0.25.2,<0.28` 区间：0.27.0 在真实 PyPI 存在（早前"0.27.0 装不上"是审计沙箱旧镜像造成的误判），上界只挡尚未验证的 0.28+。
 - `test/declarations-arch.mjs` 的真内核段要跑 8 次内核调用（含一次 `background:false` 全量 memory sync 与 scan）。**需要热缓存，首次冷缓存可能 >300s**；测试自身在末行输出耗时。可按维度分片：`ARCH_SHARD=audit|scan|verify node test/declarations-arch.mjs`（默认 `all`，全跑，断言一条不少）。
 
+## 6.6.1 更新（issue #6：导入期环）
+
+环检测不再只读 `CALLS` 边，`IMPORTS` 进入同一套 SCC 诊断：
+
+- **双图 SCC**：内核 `arch_audit` 同时构造 `call_adj` 与 `import_adj`，分别求强连通分量；
+  `cycle_details.kind` 标注 `call` / `import` / `import+call`，同一成员集合去重，
+  `summary` 新增 `import_cycles` / `call_cycles`，`graph_stats` 新增 `imports_edges`。
+- **健康度**：导入环参与扣分，26 模块纯 import 环不再得到 10.0「优秀」。
+- **延迟导入**：默认仍不建 `IMPORTS` 边，只在模块节点标注并输出 `deferred_import_refs`；
+  显式 `include_deferred=true` 才计入环。`TYPE_CHECKING` 默认不计，测试/白名单排除沿用原口径，
+  `__init__` 纯再导出不虚增环。
+- **宿主**：`arch-audit.js` 按环输出 kind / size / 成员，渲染 `min_cycle` 与
+  `hint_large_scc`，不再把成员拼成假路径；有导入期环时首行提示。`arch-digest.js`
+  改为 `CALLS ∪ IMPORTS` 求 SCC，并给 `IMPORTS` 侧补测试模块过滤。
+
 ## 6.6.0 更新（相对 6.5.3）
 
 把 6.5.3 的实验性推送闭环硬化成可交付接口，四项能力全部默认关闭：
@@ -544,7 +559,7 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 
 宿主接缝的实测版本是 `0.3.0-rc.2` / `0.3.0-rc.3`（npm 当前 latest 为 rc.3，尚无 0.3.0 正式版）；该记录出自 6.3.0，6.4.0–6.4.4 未改宿主接缝与 `engines.dsh` 区间，沿用同一支持范围。下表保留 `0.3.0-rc.1` 的首次详细接缝记录，作为同一条接缝的基线；rc.2 / rc.3 复跑同一套判定。
 
-环境：`@deepseek-ai/dsh@0.3.0-rc.1`（npm 发行，非检出）+ Node 24.22.3；两个插件以 `file:` 装进 profile；判定层用当时的 CodeRef 5.21 内核（`core.mcp_server` stdio 入口，默认 `lite` 工具面；当前随插件发布的是 6.5.3 快照，入口不变）。宿主本身没有可用的离线模型，所以用一个进程内**替身 adapter**（按剧本产 chunk、不发网络请求）把真实回合跑起来——验证的是宿主接缝，不是模型质量。
+环境：`@deepseek-ai/dsh@0.3.0-rc.1`（npm 发行，非检出）+ Node 24.22.3；两个插件以 `file:` 装进 profile；判定层用当时的 CodeRef 5.21 内核（`core.mcp_server` stdio 入口，默认 `lite` 工具面；当前随插件发布的是 6.6.1 快照，入口不变）。宿主本身没有可用的离线模型，所以用一个进程内**替身 adapter**（按剧本产 chunk、不发网络请求）把真实回合跑起来——验证的是宿主接缝，不是模型质量。
 
 | 接缝 | 怎么验的 | 结果 |
 |---|---|---|

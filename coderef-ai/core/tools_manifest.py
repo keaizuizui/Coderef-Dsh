@@ -464,14 +464,17 @@ BUILTIN_TOOLS: List[Dict] = [
                     "name": "coderef_arch_audit",
                     "description": (
                         "架构腐化诊断 —— 补齐 MCP 工具的架构诊断层。\n"
-                        "复用知识图谱 CALLS 边做模块级静态诊断，输出四类架构症状：\n"
-                        "cycles=循环依赖（模块依赖图强连通分量）；god_modules=上帝模块（扇出过高）；"
-                        "layer_violations=分层违例（低层依赖高层）；large_modules=异常模块规模。\n"
+                        "复用知识图谱 CALLS + IMPORTS 边做模块级静态诊断，输出四类架构症状：\n"
+                        "cycles=循环依赖（CALLS/IMPORTS 图强连通分量，cycle_details.kind 标注 call/import/import+call）；"
+                        "god_modules=上帝模块（扇出过高）；layer_violations=分层违例（低层依赖高层）；"
+                        "large_modules=异常模块规模。导入环计入健康度扣分。\n"
                         "聚合为 0-10 架构健康度。纯静态、确定性，不依赖 LLM。\n"
                         "图谱不存在时会明确反馈需先构建（coderef_audit / coderef_memory(action=sync)）。"
                     ),
                     "inputSchema": {"type": "object", "properties": {
                             "project_path": {"type": "string", "description": "目标项目路径"},
+                            "include_deferred": {"type": "boolean", "default": False,
+                                                 "description": "是否把函数内延迟导入计入导入期环（默认只标注 deferred_import_refs，不计入环）"},
                         }, "required": ["project_path"]},
                 },
         {

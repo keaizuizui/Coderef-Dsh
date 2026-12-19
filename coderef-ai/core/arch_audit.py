@@ -4,13 +4,14 @@ arch_audit — 架构腐化诊断（coderef_arch_audit）
 
 背景：MCP 审计引擎（coderef_scan 的 11 个维度）检测单元是文件/函数/依赖，
 看不到跨模块的架构症状：循环依赖、上帝模块、分层违例、异常模块规模。
-本模块把"架构诊断层"补上，复用知识图谱 CALLS 边做模块级静态诊断。
+本模块把"架构诊断层"补上，复用知识图谱 CALLS + IMPORTS 边做模块级静态诊断。
 
-定位：静态优先、确定性优先。数据只来自知识图谱 CALLS 边，不依赖 LLM。
+定位：静态优先、确定性优先。数据只来自知识图谱 CALLS/IMPORTS 边，不依赖 LLM。
 它是"非编程人员验证工程结构是否健康"的入口，也是编程 AI 的客观参考。
 
 诊断维度（模块 = 文件，file_path 的 basename 去 .py）：
-  cycles        模块 CALLS 图强连通分量（SCC）尺寸 ≥2 → 模块间循环依赖（架构腐化）
+  cycles        模块依赖图（CALLS ∪ IMPORTS）强连通分量（SCC）尺寸 ≥2
+                → 模块间循环依赖（架构腐化）；cycle_details.kind 标注 call/import/import+call
   self_loops    单模块 SCC 且模块内存在符号互调/自环 → 模块内自环（透出参考，不扣健康分）
   god_modules   模块扇出超过阈值（依赖过多下游）→ 上帝模块
   layer_viol    低层模块依赖高层模块（如 config 依赖 core）→ 分层违例
@@ -18,8 +19,8 @@ arch_audit — 架构腐化诊断（coderef_arch_audit）
 以上聚合为 0-10 架构健康度。
 
 设计原则：
-- 复用 core.graph_closure.load_graph（与 flow_verify / wiki_cross_verify 同源底座）。
-- 模块级 CALLS 图：跨模块边聚合、剔除自环，避免符号级噪声。
+- 复用 core.graph_closure.load_graph / load_import_graph（与 flow_verify / wiki_cross_verify 同源底座）。
+- 模块级依赖图：CALLS/IMPORTS 分别聚合、剔除自环与测试模块，避免符号级噪声。
 - 低风险：只读图谱，无副作用。
 """
 
@@ -38,7 +39,7 @@ from config.settings import (
     ARCH_HEALTH_WEIGHT_LARGE,
     ARCH_INFRA_DIRS,
 )
-from core.graph_closure import load_graph, filter_excluded
+from core.graph_closure import load_graph, load_import_graph, filter_excluded
 
 
 # 目录 → 分层（3=应用层 2=引擎层 1=基础层 0=基础设施层）；未知目录保守视为引擎层
@@ -336,7 +337,8 @@ def _key_edges(min_cycle: List[str]) -> List[Dict]:
     return edges
 
 
-def _find_cycles(mod_adj: Dict[str, List[str]], self_edges: set, sc_min: int):
+def _find_cycles(mod_adj: Dict[str, List[str]], self_edges: set, sc_min: int,
+                 kind: str = "call"):
     """模块级 SCC 中区分「模块间真循环」与「模块内自环」。
 
     返回 (module_cycles, self_loops, cycle_details)：
@@ -346,7 +348,8 @@ def _find_cycles(mod_adj: Dict[str, List[str]], self_edges: set, sc_min: int):
                      不当作循环依赖、不扣健康分（ 复核：原口径把模块内互调
                      全计入 cycles，致大型单体 health 被压到 0.0 过度悲观）
       cycle_details  每个环的最小真环路径 + 关键边 + 大环提示（外部反馈：环报得太粗
-                     无法判断真伪，需展示最小环与具体边）
+                     无法判断真伪，需展示最小环与具体边）；kind 标注边来源
+                     （call / import / import+call）
     """
     module_cycles: List[List[str]] = []
     self_loops: List[str] = []
@@ -365,10 +368,63 @@ def _find_cycles(mod_adj: Dict[str, List[str]], self_edges: set, sc_min: int):
                 "key_edges": _key_edges(min_cycle) if min_cycle else [],
                 "size": len(comp),
                 "hint_large_scc": len(comp) > _CYCLE_HINT_THRESHOLD,
+                "kind": kind,
             })
         elif len(comp) == 1 and comp[0] in self_edges:
             self_loops.append(comp[0])
     return module_cycles, self_loops, cycle_details
+
+
+def _merge_adj(*graphs: Dict[str, List[str]]) -> Dict[str, List[str]]:
+    """合并多张模块依赖图（CALLS/IMPORTS）为并集邻接表。"""
+    merged: Dict[str, set] = defaultdict(set)
+    for graph in graphs:
+        for src, targets in (graph or {}).items():
+            merged[src].update(targets)
+    return {m: sorted(t) for m, t in merged.items()}
+
+
+def _merge_cycles(call_cycles: List[List[str]], call_details: List[Dict],
+                  import_cycles: List[List[str]], import_details: List[Dict],
+                  call_adj: Dict[str, List[str]],
+                  import_adj: Dict[str, List[str]]):
+    """合并 CALLS/IMPORTS 两张图的 SCC，同一成员集合去重并标注 kind。
+
+    - 仅 CALLS 图成环 → kind=call
+    - 仅 IMPORTS 图成环 → kind=import
+    - 两张图成员完全一致 → 去重为一条，kind=import+call
+    成员集合不一致的环各自保留（它们是不同的依赖回路）。
+    """
+    union_adj = _merge_adj(call_adj, import_adj)
+    call_by_key = {frozenset(c): (c, d) for c, d in zip(call_cycles, call_details)}
+    import_by_key = {frozenset(c): (c, d) for c, d in zip(import_cycles, import_details)}
+
+    merged: List[Dict] = []
+    seen = set()
+    for key, (comp, detail) in call_by_key.items():
+        seen.add(key)
+        d = dict(detail)
+        if key in import_by_key:
+            d["kind"] = "import+call"
+        else:
+            d["kind"] = "call"
+        merged.append(d)
+    for key, (comp, detail) in import_by_key.items():
+        if key in seen:
+            continue
+        d = dict(detail)
+        d["kind"] = "import"
+        merged.append(d)
+
+    # 合并后按环大小降序、成员字典序稳定输出；成员保持完整（不截断）。
+    merged.sort(key=lambda d: (-d["size"], sorted(d["modules"])))
+    cycles = [d["modules"] for d in merged]
+    for d in merged:
+        # 最小真环在合并图上重算：import+call 时两边的边都算真实依赖。
+        min_cycle = _min_cycle_path(union_adj, d["modules"])
+        d["min_cycle"] = min_cycle
+        d["key_edges"] = _key_edges(min_cycle) if min_cycle else []
+    return cycles, merged
 
 
 def _module_symbol_counts(nodes: dict, project_path: str) -> Dict[str, int]:
@@ -769,7 +825,8 @@ def audit(project_path: str, db_path: str = None,
           fan_out_threshold: int = None,
           large_symbol_threshold: int = None,
           scc_min_size: int = None,
-          exclude_dirs: Optional[List[str]] = None) -> dict:
+          exclude_dirs: Optional[List[str]] = None,
+          include_deferred: bool = False) -> dict:
     """架构腐化诊断主入口。
 
     Args:
@@ -780,10 +837,13 @@ def audit(project_path: str, db_path: str = None,
         scc_min_size: 循环依赖 SCC 最小尺寸（缺省取 settings）
         exclude_dirs: 需排除的目录相对路径列表（whitelist dir 实时生效，
             加载图谱后过滤，避免旧图谱未排除的备份目录噪声进入诊断）。
+        include_deferred: 是否把函数内延迟导入计入导入期环（默认 False，
+            只标注 deferred_import_refs，不参与环检测）。
 
     Returns:
-        结构化诊断 dict：graph_stats / cycles / god_modules / fan_top /
-        layer_violations / large_modules / summary（含 health 0-10）。
+        结构化诊断 dict：graph_stats / cycles / import_cycles / call_cycles /
+        cycle_details / god_modules / fan_top / layer_violations /
+        large_modules / summary（含 health 0-10）。
     """
     fo_t = fan_out_threshold if fan_out_threshold is not None else ARCH_GOD_FAN_OUT_THRESHOLD
     ls_t = large_symbol_threshold if large_symbol_threshold is not None else ARCH_LARGE_MODULE_SYMBOL_THRESHOLD
@@ -799,9 +859,13 @@ def audit(project_path: str, db_path: str = None,
     nodes, adj = load_graph(db)
     if exclude_dirs:
         nodes, adj = filter_excluded(nodes, adj, project_path, exclude_dirs)
+    import_adj, deferred_refs = load_import_graph(
+        db, project_path, exclude_dirs=exclude_dirs,
+        include_deferred=include_deferred)
     result["graph_stats"] = {
         "has_kg": True, "nodes": len(nodes),
         "calls_edges": sum(len(v) for v in adj.values()),
+        "imports_edges": sum(len(v) for v in import_adj.values()),
     }
 
     mod_adj, self_edges = build_module_graph(nodes, adj, project_path)
@@ -809,14 +873,23 @@ def audit(project_path: str, db_path: str = None,
     # 口径显式化（外部审计 D-9）：同一项目在不同工具里出现 4 个「模块数」，
     # 差异不是数据错，而是统计口径不同。把口径写进返回值，避免读者互相校对。
     result["graph_stats"]["modules_in_call_graph"] = len(mod_adj)
+    result["graph_stats"]["modules_in_import_graph"] = len(import_adj)
     result["graph_stats"]["modules_total"] = sum(
         1 for n in nodes.values() if n.get("type") == "module")
     result["graph_stats"]["scope_note"] = (
-        "modules_total=图谱中的模块节点总数；modules_in_call_graph=参与调用关系的模块数"
-        "（测试模块与无调用模块不计）；两者不同属正常口径差异")
+        "modules_total=图谱中的模块节点总数；modules_in_call_graph=参与调用关系的模块数；"
+        "modules_in_import_graph=参与导入关系的模块数（测试模块与无关系模块不计）；"
+        "不同口径差异属正常")
 
-    # 1) 循环依赖（模块级 SCC：模块间真循环 + 模块内自环分流，自环不扣健康分）
-    module_cycles, self_loops, cycle_details = _find_cycles(mod_adj, self_edges, sc_min)
+    # 1) 循环依赖：CALLS 与 IMPORTS 分别求 SCC，再按成员集合合并去重。
+    #    cycle_details.kind 区分 call / import / import+call；完整成员始终保留。
+    call_cycles, self_loops, call_details = _find_cycles(
+        mod_adj, self_edges, sc_min, kind="call")
+    import_cycles, _, import_details = _find_cycles(
+        import_adj, set(), sc_min, kind="import")
+    module_cycles, cycle_details = _merge_cycles(
+        call_cycles, call_details, import_cycles, import_details,
+        mod_adj, import_adj)
     # O-C3 + Major(CodeRabbit 复审)：同直接父包的子包互引（如 route/gin↔route/client_side）
     #  在业务上是同一模块/层内部的组件纠缠，单独透出为 package_cycles 作补充观察；
     #  但它们仍是文件级的真实循环依赖，不能因同包就完全不扣健康分。因此把全部
@@ -824,9 +897,12 @@ def audit(project_path: str, db_path: str = None,
     package_cycles = [comp for comp in module_cycles
                       if len({_parent_package(m) for m in comp}) == 1]
     result["cycles"] = module_cycles
+    result["import_cycles"] = import_cycles
+    result["call_cycles"] = call_cycles
     result["cycle_details"] = cycle_details
     result["package_cycles"] = package_cycles
     result["self_loops"] = self_loops
+    result["deferred_import_refs"] = deferred_refs
 
     # 2) 扇出 / 扇入 + 上帝模块（结合模块规模综合判定）
     mod_symbols = _module_symbol_counts(nodes, project_path)
@@ -853,6 +929,9 @@ def audit(project_path: str, db_path: str = None,
     result["summary"] = _health_summary(
         result["cycles"], result["god_modules"], layer_viol, result["large_modules"],
         no_code=not _has_non_test_module(nodes, project_path))
+    result["summary"]["import_cycles"] = len(result["import_cycles"])
+    result["summary"]["call_cycles"] = len(result["call_cycles"])
+    result["summary"]["deferred_import_modules"] = len(deferred_refs)
     result["summary"]["function_recursions"] = len(result["function_recursions"])
     result["summary"]["self_loops"] = len(self_loops)
     result["identity_count"] = len(result["identity"])

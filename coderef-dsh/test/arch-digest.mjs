@@ -289,6 +289,7 @@ check('F1 临时图谱能读出调用关系并算出绕圈', () => {
     const addNode = db.prepare('INSERT INTO nodes (id, type, name, file_path) VALUES (?, ?, ?, ?)')
     addNode.run('mod:src/a', 'module', 'a', join(root, 'src', 'a.js'))
     addNode.run('mod:src/b', 'module', 'b', join(root, 'src', 'b.js'))
+    addNode.run('mod:tests/t', 'module', 't', join(root, 'tests', 't.js'))
     addNode.run('func:src/a:run', 'function', 'run', join(root, 'src', 'a.js'))
     addNode.run('func:src/a:apply', 'function', 'apply', join(root, 'src', 'a.js'))
     addNode.run('func:src/b:load', 'function', 'load', join(root, 'src', 'b.js'))
@@ -297,14 +298,18 @@ check('F1 临时图谱能读出调用关系并算出绕圈', () => {
     addEdge.run('func:src/a:run', 'func:src/b:load', 'CALLS', '{}')
     addEdge.run('func:src/b:reload', 'func:src/a:apply', 'CALLS', '{}')
     addEdge.run('mod:src/a', 'mod:src/b', 'IMPORTS', '{}')
+    addEdge.run('mod:tests/t', 'mod:src/a', 'IMPORTS', '{}')
     db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run('project_path', root)
     db.close()
 
     const read = readKgGraph(dbPath, { projectRoot: root })
     assert.equal(read.ok, true, read.reason ?? '')
     assert.equal(read.graph.pairs.length, 2)
-    assert.equal(read.graph.coverage.files, 2)
+    assert.equal(read.graph.coverage.files, 3)
     assert.equal(read.graph.coverage.calls, 2)
+    assert.equal(read.graph.coverage.imports, 2)
+    assert.equal(read.graph.imports.length, 1, 'IMPORTS 边也必须排除顶层 tests/ 模块')
+    assert.equal(read.graph.imports[0].from, 'src/a')
     const built = buildArchDigest({ project: root, graph: read.graph })
     assert.equal(built.status, 'full')
     assert.equal(built.cycles.count, 1)
@@ -355,6 +360,41 @@ check('G2 依赖边缺字段 / 自环 / 负数计数都被安全丢掉', () => {
   })
   assert.match(renderArchLine(messy), /\[结构\]/)
   assert.doesNotMatch(renderArchLine(messy), /NaN|Infinity|undefined/)
+})
+
+console.log('\n# H 导入期环：CALLS 为空时 IMPORTS 不能再被丢掉')
+
+check('H1 只有 import 互相成环时也能画出来', () => {
+  const imported = buildArchDigest({
+    graph: {
+      modules: [{ name: 'src/a', symbols: 2 }, { name: 'src/b', symbols: 2 }],
+      pairs: [],
+      imports: [
+        { from: 'src/a', to: 'src/b', count: 3 },
+        { from: 'src/b', to: 'src/a', count: 2 },
+      ],
+      coverage: { files: 2, modules: 2, calls: 0, imports: 2 },
+    },
+  })
+  assert.equal(imported.status, 'full')
+  assert.equal(imported.cycles.count, 1, 'CALLS 为空时 IMPORTS 的环必须被算出来')
+  assert.equal(imported.keyCycle.aToB + imported.keyCycle.bToA, 5)
+  assert.match(renderArchLine(imported), /1 处代码互相绕圈/)
+})
+
+check('H2 大 SCC 的路径渲染保留全部成员（不截成两节点假回环）', () => {
+  const ring = ['src/a', 'src/b', 'src/c', 'src/d', 'src/e']
+  const large = buildArchDigest({
+    graph: {
+      modules: ring.map((name) => ({ name, symbols: 2 })),
+      pairs: ring.map((name, i) => ({ from: name, to: ring[(i + 1) % ring.length], count: 1 })),
+      coverage: { files: 5, modules: 5 },
+    },
+  })
+  assert.equal(large.cycles.count, 1)
+  assert.equal(large.cycles.pairs[0].modules.length, 5)
+  assert.equal(large.cycles.pairs[0].path.length, 6, '路径应首尾相接覆盖 5 个模块')
+  assert.match(renderArchAscii(large), /──▶/)
 })
 
 console.log(`\n  ${passed} checks passed`)
