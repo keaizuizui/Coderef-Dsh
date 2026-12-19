@@ -117,6 +117,7 @@ export function producerGates({ dreamAutoRun, dreamAutoDraft, dreamAutoReplay } 
  * @property {string | null} [statePath] 生产状态落点；null 表示不落盘（单测用）
  * @property {() => number} [now]
  * @property {(record: object) => void | null} [recordRun]
+ * @property {() => string} [busy] 忙碌门：宿主自动审计/常驻扫描/建图在跑时返回原因
  */
 
 /**
@@ -152,6 +153,7 @@ export function createDreamProducer({ backend, projectRoot, log, options } = {})
     statePath,
     now = () => Date.now(),
     recordRun,
+    busy,
   } = options ?? {}
 
   const root = () => (typeof projectRoot === 'function' ? projectRoot() : projectRoot) ?? ''
@@ -304,12 +306,17 @@ export function createDreamProducer({ backend, projectRoot, log, options } = {})
     }
   }
 
+  /**
+   * 失败：累积次数、必要时退避，但**不消耗预算**。
+   *
+   * 不写 lastDraftAt / lastEvalAt 是关键：写了就等于「这次算跑过了」，
+   * 一次内核抖动会让下一轮草稿推迟一整个间隔（6h/24h），预算从「今天该做
+   * 的事」变成「今天已经做过的事」。真正的预算只由 ok/SKIP 消耗（consume）。
+   */
   function failed(plan, error) {
     state.failures += 1
     lastStatus = 'error'
     lastError = error
-    if (plan.kind === 'draft') state.lastDraftAt = now()
-    else state.lastEvalAt = now()
     if (state.failures >= failureThreshold) {
       // 退避按这一类 job 自己的间隔算：草稿 6 小时 → 退 12 小时；
       // 评估回放 24 小时 → 退 48 小时。用错间隔会让重试比预算还频繁。
@@ -330,6 +337,13 @@ export function createDreamProducer({ backend, projectRoot, log, options } = {})
   async function maybeProduce(trigger = 'background') {
     if (!drafts && !evalReplay) return false
     if (inFlight) return false
+    // 忙碌门放在 due() 之前：due 只是本地判断，free；但拿锁之后就要问内核
+    // （草稿数 / run），那时宿主正忙就该整拍让位，而不是排队等资源。
+    const busyNow = typeof busy === 'function' ? String(busy() ?? '') : ''
+    if (busyNow.length > 0) {
+      log?.info?.(`coderef-dsh: dream-producer 让位（${busyNow}），这一拍不生产`)
+      return false
+    }
     const plan = due()
     if (plan === null) return false
 

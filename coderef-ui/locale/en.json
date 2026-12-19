@@ -78,6 +78,8 @@
     "canvasList.modeHeuristic": "Heuristic",
     "canvasList.modeUnknown": "Unknown basis",
     "canvasList.openFailed": "Open failed: ",
-    "canvasList.counts": "boards {boards} · cards {cards} · arrows {arrows}"
+    "canvasList.countsBoard": "boards {boards} · cards {cards} · arrows {arrows}",
+    "canvasList.countsFlow": "lanes {lanes} · nodes {nodes} · edges {edges}",
+    "canvasList.countsArch": "roles {roles} · modules {modules} · violations {violations}"
   }
 }

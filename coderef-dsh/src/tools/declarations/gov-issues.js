@@ -25,6 +25,7 @@
  */
 import { createKernelTool } from '../factory.js'
 import { GOV_STATUSES } from './gov-transition.js'
+import { spillUnreadableReason, unpackSpill } from './spill.js'
 
 /** 内核提供的预置视图。 */
 export const GOV_VIEWS = [
@@ -124,10 +125,20 @@ export function govIssuesToolSpec({ backend, projectRoot, timeoutMs = 120_000 })
  * 计数全为 0，说明治理库里从来没有过工作项——这是"尚未建档"，不是"0 个
  * 问题"。内核不会为这件事写一句话，所以这一句必须由我们写。
  *
+ * 解包先于一切判定：工作项多时内核会把整份答案 spill 成
+ * `{note,file_path,chars}`，信封里既没有 ok 也没有 status_counts。不先解包，
+ * 一份正常答案会被判成「内核没有以 ok:true 回答」——那是错的事实。
+ * 信封读不回时 fail-closed，并把路径写进理由。
+ *
  * @param {any} result
  * @returns {{ ok: boolean, reason?: string, summary?: string }}
  */
 export function assertGovIssues(result) {
+  const read = unpackSpill(result)
+  if (read.kind === 'unreadable') {
+    return { ok: false, reason: spillUnreadableReason(read, '治理工作项查询结果') }
+  }
+  result = read.value
   if (result === null || typeof result !== 'object') {
     return { ok: false, reason: '内核返回的不是对象，无法确认治理工作项的查询结果' }
   }
@@ -177,6 +188,9 @@ export function assertGovIssues(result) {
  * @returns {string}
  */
 export function shapeIssues(result) {
+  const read = unpackSpill(result)
+  if (read.kind === 'unreadable') return spillUnreadableReason(read, '治理工作项查询结果')
+  result = read.value
   if (result === null || typeof result !== 'object') return '治理工作项查询未返回结果。'
   const counts = result.status_counts ?? {}
   const distribution = GOV_STATUSES
@@ -228,6 +242,10 @@ export function shapeIssues(result) {
  * @returns {string} the injected line, or '' when there is nothing honest to say
  */
 export function govIssuesDigest(result) {
+  // 注入链路拿到的是内核原始返回：信封要先读回载荷，读不回就这一轮不注入。
+  const read = unpackSpill(result)
+  if (read.kind !== 'inline' && read.kind !== 'spill') return ''
+  result = read.value
   if (result === null || typeof result !== 'object') return ''
   if (result.ok !== true) return ''
   if (!Array.isArray(result.issues)) return ''

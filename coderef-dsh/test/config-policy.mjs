@@ -140,6 +140,18 @@ check('三种策略都有可读说明', () => {
   assert.equal(seen.size, CONFIRM_MODES.length, '三种策略的说明不能重复，否则用户分不出差别')
 })
 
+check('review 的说明如实写出「未配 roles 时实际等同 auto」', () => {
+  const text = describePolicy('review')
+  assert.match(text, /没配 roles/)
+  assert.match(text, /实际等同 auto/)
+})
+
+check('strict 的说明如实写出「未配 roles 会拒绝所有推进」', () => {
+  const text = describePolicy('strict')
+  assert.match(text, /没配 roles/)
+  assert.match(text, /拒绝所有推进/)
+})
+
 console.log('\n# V8 auditAuto：自动审计的选择权在用户手里')
 
 check('默认是自动（但只扫增量，不动就不跑）', () => {

@@ -65,26 +65,110 @@ function runnerFor(backend, options = {}) {
   return createDreamRunner({ backend, projectRoot: dreamProjectRoot('dream-runner'), log: quiet, options })
 }
 
-console.log('\n# due()')
+console.log('\n# due() 三态')
 
 await check('a kernel that says due:true is due', async () => {
   const backend = fakeKernel({ status: DUE_TRUE })
-  assert.equal(await runnerFor(backend).due(), true)
+  assert.equal(await runnerFor(backend).due(), 'due')
 })
 
 await check('a kernel that says due:false with no seeds is not due', async () => {
   const backend = fakeKernel({ status: DUE_FALSE })
-  assert.equal(await runnerFor(backend).due(), false)
+  assert.equal(await runnerFor(backend).due(), 'not_due')
 })
 
 await check('a pending seed makes it due even when the kernel says otherwise', async () => {
   const backend = fakeKernel({ status: { status: 'ok', due: false, seeds: { total: 2, pending: 2 } } })
-  assert.equal(await runnerFor(backend).due(), true)
+  assert.equal(await runnerFor(backend).due(), 'due')
 })
 
-await check('an unavailable kernel reads as not due instead of throwing', async () => {
+await check('an unavailable kernel reads as unknown, not as "not due"', async () => {
   const backend = fakeKernel({ status: new Error('kernel unavailable: not started') })
-  assert.equal(await runnerFor(backend).due(), false)
+  assert.equal(await runnerFor(backend).due(), 'unknown')
+})
+
+await check('非结构化状态也是 unknown（读不到 ≠ 没事可做）', async () => {
+  const backend = fakeKernel({ status: 'not json' })
+  assert.equal(await runnerFor(backend).due(), 'unknown')
+})
+
+await check('unknown 后按 60s 起指数退避，期间不再问内核', async () => {
+  let at = 1_000_000
+  const backend = fakeKernel({ status: new Error('kernel starting') })
+  const runner = createDreamRunner({
+    backend,
+    projectRoot: dreamProjectRoot('dream-unknown-backoff'),
+    log: quiet,
+    options: { now: () => at },
+  })
+  assert.equal(await runner.due(), 'unknown')
+  const callsAfterFirst = backend.calls.length
+  at += 59_000
+  assert.equal(await runner.due(), 'not_due', '退避期内直接回 not_due')
+  assert.equal(backend.calls.length, callsAfterFirst, '退避期内不得再问内核')
+  at += 1_000
+  assert.equal(await runner.due(), 'unknown', '60s 后重试一次')
+  assert.equal(backend.calls.length, callsAfterFirst + 1)
+})
+
+await check('unknown 最多累计 5 次，退避封顶 960s 后不再翻倍', async () => {
+  let at = 1_000_000
+  const backend = fakeKernel({ status: new Error('still starting') })
+  const runner = createDreamRunner({
+    backend,
+    projectRoot: dreamProjectRoot('dream-unknown-cap'),
+    log: quiet,
+    options: { now: () => at },
+  })
+  // 第 1..5 次：退避 60s → 120s → 240s → 480s → 960s。
+  for (const delay of [60_000, 120_000, 240_000, 480_000, 960_000]) {
+    const before = backend.calls.length
+    assert.equal(await runner.due(), 'unknown')
+    assert.equal(backend.calls.length, before + 1, '每次退避结束后允许问一次')
+    at += delay - 1
+    assert.equal(await runner.due(), 'not_due', '退避期内不追问')
+    at += 1
+  }
+  // 第 6 次起按 960s 稳定重试：不继续翻倍。
+  const before = backend.calls.length
+  assert.equal(await runner.due(), 'unknown', '第 6 次仍允许询问')
+  assert.equal(backend.calls.length, before + 1)
+  at += 960_000 - 1
+  assert.equal(await runner.due(), 'not_due', '封顶后仍是 960s，不是 1920s')
+  at += 1
+  assert.equal(await runner.due(), 'unknown')
+  assert.equal(backend.calls.length, before + 2)
+})
+
+await check('读到一次正常应答就把 unknown 计数清零', async () => {
+  let at = 1_000_000
+  let fail = true
+  const backend = {
+    calls: [],
+    async call(name, args) {
+      this.calls.push({ name, args })
+      if (args.action !== 'status') throw new Error('unexpected')
+      if (fail) throw new Error('kernel starting')
+      return DUE_FALSE
+    },
+  }
+  const runner = createDreamRunner({
+    backend,
+    projectRoot: dreamProjectRoot('dream-unknown-reset'),
+    log: quiet,
+    options: { now: () => at },
+  })
+  assert.equal(await runner.due(), 'unknown')
+  at += 60_000
+  fail = false
+  assert.equal(await runner.due(), 'not_due')
+  // 清零后若再失败，退避又从 60s 起。
+  fail = true
+  assert.equal(await runner.due(), 'unknown')
+  at += 59_000
+  assert.equal(await runner.due(), 'not_due')
+  at += 1_000
+  assert.equal(await runner.due(), 'unknown')
 })
 
 console.log('\n# maybeRun gates')
@@ -121,6 +205,40 @@ await check('maxRuns caps real runs, and run is synchronous with the deadline', 
   assert.equal(run.args.job, 'recap')
   assert.equal(run.opts.timeoutMs, 12_345)
   assert.equal(runner.status().runs, 1)
+})
+
+await check('runs 只在成功后才加：失败不消耗本会话预算', async () => {
+  const backend = fakeKernel({ status: DUE_TRUE, run: { status: 'error', error: 'LLM 超时' } })
+  const runner = runnerFor(backend, { minIntervalMs: 0, maxRuns: 1 })
+  assert.equal(await runner.maybeRun('first'), false)
+  assert.equal(runner.status().runs, 0, '失败的梦不算跑过')
+  // 预算没被用掉：间隔为 0，下一次仍允许再试，而不是一次抖动就用光。
+  assert.equal(await runner.maybeRun('retry'), false)
+  assert.equal(backend.runsSoFar(), 2)
+})
+
+await check('SKIP 不消耗预算：配好 Key 之后仍会醒', async () => {
+  const backend = fakeKernel({ status: DUE_TRUE, run: { status: 'SKIP', reason: 'no llm key' } })
+  const runner = runnerFor(backend, { minIntervalMs: 0, maxRuns: 1 })
+  assert.equal(await runner.maybeRun('skip'), true)
+  assert.equal(runner.status().runs, 0, 'SKIP 不是一次做成的梦')
+})
+
+await check('忙碌门：宿主在跑自动审计/常驻扫描/建图时不发任何内核请求', async () => {
+  const backend = fakeKernel({ status: DUE_TRUE })
+  const runner = runnerFor(backend, { minIntervalMs: 0, maxRuns: 1, busy: () => '自动审计正在跑' })
+  assert.equal(await runner.maybeRun('busy'), false)
+  assert.equal(backend.calls.length, 0, '忙碌时连 status 都不该问')
+  assert.equal(runner.status().runs, 0)
+})
+
+await check('忙碌门放行后照常跑（不是永久关闭）', async () => {
+  let busy = true
+  const backend = fakeKernel({ status: DUE_TRUE })
+  const runner = runnerFor(backend, { minIntervalMs: 0, maxRuns: 1, busy: () => (busy ? '知识图谱构建中' : '') })
+  assert.equal(await runner.maybeRun('busy'), false)
+  busy = false
+  assert.equal(await runner.maybeRun('free'), true)
 })
 
 await check('concurrent calls enter only once', async () => {
@@ -216,7 +334,7 @@ try {
   })
 
   await check('the real kernel reports a seeded project as due', async () => {
-    assert.equal(await runner.due(), true)
+    assert.equal(await runner.due(), 'due')
   })
 
   await check('one real run produces a non-empty summary', async () => {

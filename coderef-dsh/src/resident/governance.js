@@ -11,10 +11,16 @@
  *   - N pending      → say how many are open and how many are already confirmed;
  *   - unreadable     → say it cannot be read (never "no problems").
  *
+ * 工作项多时内核会把整份答案 spill 成 `{note,file_path,chars}`。这里是每轮
+ * 注入的取数点，信封必须先读回载荷：不读回就只剩一句「内核没有以 ok:true
+ * 回答」——那是错的事实（内核答了，只是答案在磁盘上）。读不回时按 failed
+ * 处理，并把路径写进理由，绝不降级成「没有问题」。
+ *
  * The probe is called from every pre-step injection, so a read is bounded by a
  * short deadline; a slow kernel keeps the previous conclusion instead of
  * delaying the conversation.
  */
+import { spillUnreadableReason, unpackSpill } from '../tools/declarations/spill.js'
 
 /** How often the governance state may be re-read. */
 const DEFAULT_INTERVAL_MS = 120_000
@@ -136,7 +142,13 @@ export function createGovernanceProbe({ backend, projectRoot, log, digest, inter
       const top = topTitles(lastResult)
       return top ? `${head}：${top}` : head
     }
-    if (kind === 'failed') return `${LABEL}这个状态暂时读不到，可能文件坏了`
+    // 失败也要把「为什么读不到」带出去：spill 信封读不回时理由里有路径，
+    // 只说「可能文件坏了」会让人去查错地方。
+    if (kind === 'failed') {
+      return reason.length > 0
+        ? `${LABEL}这个状态暂时读不到：${reason}`
+        : `${LABEL}这个状态暂时读不到，可能文件坏了`
+    }
     return ''
   }
 
@@ -166,7 +178,8 @@ export function createGovernanceProbe({ backend, projectRoot, log, digest, inter
       kind = verdict.kind
       facts = { open: verdict.open, confirmed: verdict.confirmed, total: verdict.total, counts: verdict.counts }
       reason = verdict.reason
-      lastResult = result
+      // 记账的是解包后的载荷：信封里没有 issues，靠它画不出可签字的条目。
+      lastResult = verdict.payload ?? null
       lastLine = render()
       lastAt = Date.now()
       lastError = verdict.kind === 'failed' ? verdict.reason : ''
@@ -238,26 +251,37 @@ export function createGovernanceProbe({ backend, projectRoot, log, digest, inter
  * not "clean". A non-zero history with an empty open view means the cycle ran
  * and nothing is waiting. Anything malformed is reported as unreadable.
  *
+ * 先解包再判：协议层 spill 信封（`{note,file_path,chars}`）里没有 ok / count /
+ * status_counts，不解包就会把一份正常答案判成「内核没有以 ok:true 回答」。
+ * 信封读不回时同样按 failed 处理，理由里写明路径——那是「读不回」，不是
+ * 「治理库为空」。
+ *
  * @param {any} result
- * @returns {{ kind: 'not_started' | 'clear' | 'pending' | 'failed', open: number | null, confirmed: number | null, total: number | null, counts: Record<string, number> | null, reason: string }}
+ * @returns {{ kind: 'not_started' | 'clear' | 'pending' | 'failed', open: number | null, confirmed: number | null, total: number | null, counts: Record<string, number> | null, reason: string, payload: any }}
  */
-function classify(result) {
-  const empty = { open: null, confirmed: null, total: null, counts: null }
+function classify(raw) {
+  const empty = { open: null, confirmed: null, total: null, counts: null, payload: null }
+  const read = unpackSpill(raw)
+  if (read.kind === 'unreadable') {
+    return { kind: 'failed', ...empty, reason: spillUnreadableReason(read, '治理台账') }
+  }
+  const result = read.value
+  const payload = result
   if (!isObject(result)) {
     return { kind: 'failed', ...empty, reason: '内核没有返回治理台账（返回值不是对象）' }
   }
   if (result.ok !== true) {
     const why = typeof result.error === 'string' && result.error.length > 0 ? result.error : '内核没有以 ok:true 回答'
-    return { kind: 'failed', ...empty, reason: why }
+    return { kind: 'failed', ...empty, payload, reason: why }
   }
   if (!Array.isArray(result.issues)) {
-    return { kind: 'failed', ...empty, reason: '返回体缺少工作项列表' }
+    return { kind: 'failed', ...empty, payload, reason: '返回体缺少工作项列表' }
   }
   if (!Number.isInteger(result.count) || result.count < 0) {
-    return { kind: 'failed', ...empty, reason: '返回体缺少在途条数' }
+    return { kind: 'failed', ...empty, payload, reason: '返回体缺少在途条数' }
   }
   if (!isObject(result.status_counts)) {
-    return { kind: 'failed', ...empty, reason: '返回体缺少状态分布' }
+    return { kind: 'failed', ...empty, payload, reason: '返回体缺少状态分布' }
   }
 
   /** @type {Record<string, number>} */
@@ -271,15 +295,15 @@ function classify(result) {
   }
   // An empty distribution is not "never started" — it is an answer we cannot read.
   if (Object.keys(counts).length === 0) {
-    return { kind: 'failed', ...empty, reason: '状态分布是空的，无法判断治理是否启动过' }
+    return { kind: 'failed', ...empty, payload, reason: '状态分布是空的，无法判断治理是否启动过' }
   }
   const confirmed = Number.isFinite(counts.Confirmed) ? counts.Confirmed : null
 
   if (total === 0) {
-    return { kind: 'not_started', open: 0, confirmed: 0, total: 0, counts, reason: '治理库没有任何工作项：体检周期从未建立过' }
+    return { kind: 'not_started', open: 0, confirmed: 0, total: 0, counts, payload, reason: '治理库没有任何工作项：体检周期从未建立过' }
   }
   if (result.count === 0) {
-    return { kind: 'clear', open: 0, confirmed, total, counts, reason: '治理跑过了，本视图内没有待确认项' }
+    return { kind: 'clear', open: 0, confirmed, total, counts, payload, reason: '治理跑过了，本视图内没有待确认项' }
   }
   return {
     kind: 'pending',
@@ -287,6 +311,7 @@ function classify(result) {
     confirmed,
     total,
     counts,
+    payload,
     reason: `${result.count} 条待确认`,
   }
 }

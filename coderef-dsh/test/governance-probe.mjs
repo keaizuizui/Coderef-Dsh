@@ -170,6 +170,58 @@ await check('内核不可用（backend 为空）：不抛，给出诚实的失�
   assert.doesNotMatch(line, /治理跑过了/)
 })
 
+console.log('\n# 协议层 spill 信封')
+{
+  const { mkdtempSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const spill = (payload) => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderef-gov-probe-spill-'))
+    const file = join(dir, 'result.json')
+    writeFileSync(file, typeof payload === 'string' ? payload : JSON.stringify(payload), 'utf8')
+    return { note: '结果较大，已落盘（避免 MCP 转义膨胀）。请用 Read 读取文件内容。', file_path: file, chars: 12560 }
+  }
+
+  await check('可读信封：解包后按真实状态判定，不报「内核没有 ok:true」', async () => {
+    const { probe: p } = probe(spill(PENDING))
+    const line = await p.refresh('test', { force: true })
+    assert.equal(p.status().kind, 'pending')
+    assert.equal(p.status().open, 3)
+    assert.match(line, /3 件事等你拿主意/)
+  })
+
+  await check('可读信封：签字条目来自载荷（信封里没有 issues）', async () => {
+    const { probe: p } = probe(spill(PENDING))
+    await p.refresh('test', { force: true })
+    assert.deepEqual(p.status().signable.map(item => item.id), ['G-1', 'G-2'])
+  })
+
+  await check('信封读不回：failed 且理由里写明路径，不说「内核没有 ok:true」', async () => {
+    const { probe: p } = probe({ note: '结果较大', file_path: '/nonexistent/probe/result_missing.json', chars: 8000 })
+    const line = await p.refresh('test', { force: true })
+    const s = p.status()
+    assert.equal(s.kind, 'failed')
+    assert.match(s.reason, /result_missing\.json/)
+    assert.match(s.reason, /读不回/)
+    assert.doesNotMatch(s.reason, /内核没有以 ok:true 回答/)
+    assert.match(line, /result_missing\.json/)
+    assert.doesNotMatch(line, /治理跑过了|还没查过/)
+  })
+
+  await check('载荷是 error：原因取内核原文，不吞成「返回值不是对象」', async () => {
+    const { probe: p } = probe(spill({ ok: false, error: '治理库被另一个进程锁住' }))
+    await p.refresh('test', { force: true })
+    assert.equal(p.status().kind, 'failed')
+    assert.match(p.status().reason, /治理库被另一个进程锁住/)
+  })
+
+  await check('内联答案带 file_path 时不当信封（不误读别的文件）', async () => {
+    const { probe: p } = probe({ ...PENDING, file_path: '/project/report.html' })
+    await p.refresh('test', { force: true })
+    assert.equal(p.status().kind, 'pending')
+  })
+}
+
 console.log('\n# 不阻塞：读的等待有上限')
 
 await check('治理查询的超时默认 4s，且真的传给内核', async () => {

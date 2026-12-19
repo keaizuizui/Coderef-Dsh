@@ -164,11 +164,19 @@ export function forbidsSelfSign(confirm) {
  * 为什么要一句话：开关名字（auto/review/strict）对人没有信息量，
  * 用户需要知道的是「那我现在要不要管事」。
  *
+ * review 必须补那半句「没配 roles 时实际等同 auto」：`guards/gov-confirm.js`
+ * 判不出谁是「人」时会放行（否则连人都会被拒，治理工具没法用）。只写
+ * 「会等你」会让用户以为自己不点就卡住，实际 AI 一路往前——那是假承诺。
+ *
  * @param {string} confirm
  * @returns {string}
  */
 export function describePolicy(confirm) {
-  if (confirm === 'review') return '治理结论要你点头才推进（会等你）'
-  if (confirm === 'strict') return '要你点头，且 AI 不能代你签（会等你）'
+  if (confirm === 'review') {
+    return '治理结论要你点头才推进（会等你）；没配 roles 时判不出谁是人，实际等同 auto'
+  }
+  if (confirm === 'strict') {
+    return '要你点头，且 AI 不能代你签（会等你）；没配 roles 时这道闸会拒绝所有推进'
+  }
   return '不用你点头，AI 自己往下走（记录照留）'
 }

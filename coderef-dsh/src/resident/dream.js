@@ -65,6 +65,15 @@ const DEFAULT_QUIET_MS = 30 * 60_000
  * 若无此上限，梦会一整天不醒（材料越攒越多，反而更值得整理一次）。
  */
 const DEFAULT_MAX_ACTIVE_MS = 4 * 3600_000
+/**
+ * 内核状态读不出来时的短退避：60 秒起、指数增长。
+ *
+ * 为什么要短：读 status 只是一次本地调用，内核还在启动时失败几秒很正常；
+ * 用 2 小时的 minInterval 去挡，等于一次启动抖动就让梦半天不醒。
+ */
+const DEFAULT_UNKNOWN_BACKOFF_MS = 60_000
+/** 短退避最多累计 5 次（60s → 960s），之后按 960s 稳定重试，不再翻倍。 */
+const DEFAULT_MAX_UNKNOWN_ATTEMPTS = 5
 
 /**
  * @typedef {object} DreamRunnerOptions
@@ -78,6 +87,10 @@ const DEFAULT_MAX_ACTIVE_MS = 4 * 3600_000
  * @property {number} [backgroundWarmupMs] delay before the first background check
  * @property {(record: object) => void | null} [recordRun] 每醒一次写一条记录；
  *   默认写 `<projectRoot>/.coderef/dsh/dream-runs.jsonl`，传 null 可关掉
+ * @property {() => string} [busy] 忙碌门：返回非空字符串表示「现在别发内核请求」
+ *   （宿主自动审计/常驻扫描/建图在跑），返回值只用于日志
+ * @property {number} [unknownBackoffMs] 状态读不出时的首次退避（默认 60s，指数增长）
+ * @property {number} [maxUnknownAttempts] 短退避最多累计几次（默认 5）
  */
 
 /**
@@ -121,6 +134,10 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
     // 记录入口可注入：单测用回调断言「自动醒留下了 trigger=background 的痕迹」，
     // 不去碰真实磁盘；生产默认写项目内的 jsonl（见 defaultRecordRun）。
     recordRun,
+    // 忙碌门：宿主有别的重活（自动审计、常驻扫描、建图）时不发内核请求。
+    busy,
+    unknownBackoffMs = DEFAULT_UNKNOWN_BACKOFF_MS,
+    maxUnknownAttempts = DEFAULT_MAX_UNKNOWN_ATTEMPTS,
   } = options ?? {}
 
   let runs = 0
@@ -130,6 +147,9 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
   let lastSummary = ''
   /** Reserved before the first await so two concurrent callers cannot both run. */
   let inFlight = false
+  /** 状态读不出来的连续次数与「这之前别再问」的时刻。 */
+  let unknownAttempts = 0
+  let unknownUntil = 0
 
   /**
    * 活动信号：什么时候有新材料需要整理。
@@ -204,22 +224,65 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
   }
 
   /**
-   * Ask the kernel whether a dream is worth running. "Due" is the kernel's own
-   * interval judgement; a pending seed is additional evidence that material
-   * exists, so either one is enough. An unavailable kernel is simply "not due".
-   * @returns {Promise<boolean>}
+   * Ask the kernel whether a dream is worth running.
+   *
+   * 三态而不是布尔：内核答 `due:false`（没事可做）与「根本读不到内核状态」
+   * 是两件不同的事。合成一个 false 会让后者被当成「不due」，于是内核启动抖动
+   * 一次，梦就按 minInterval（默认 2 小时）沉默；反过来把 unknown 当 due，
+   * 又会在内核还没起来时硬发一次 run。
+   *
+   * 所以 unknown 走自己的短退避：60s 起、指数增长、最多累计 5 次；期间直接
+   * 回 `not_due`（不再追问内核）。读到一次正常应答就清零。
+   *
+   * @returns {Promise<'due' | 'not_due' | 'unknown'>}
    */
   async function due() {
+    if (unknownUntil !== 0 && now() < unknownUntil) return 'not_due'
     try {
       const body = parse(
         await backend.call('coderef_dream', { action: 'status', project_path: root() }),
       )
-      if (body === null || typeof body !== 'object') return false
-      if (body.due === true) return true
-      return count(body?.seeds?.pending) > 0
+      if (body === null || typeof body !== 'object') {
+        return noteUnknown('内核返回了非结构化的状态')
+      }
+      unknownAttempts = 0
+      unknownUntil = 0
+      if (body.due === true) return 'due'
+      return count(body?.seeds?.pending) > 0 ? 'due' : 'not_due'
     } catch (error) {
       log?.debug?.(`coderef-dsh: dream status unavailable: ${String(error?.message ?? error)}`)
-      return false
+      return noteUnknown(String(error?.message ?? error))
+    }
+  }
+
+  /**
+   * 记一次「读不到状态」并按次数安排短退避。
+   * @param {string} reason
+   * @returns {'unknown'}
+   */
+  function noteUnknown(reason) {
+    unknownAttempts = Math.min(unknownAttempts + 1, maxUnknownAttempts)
+    const delay = unknownBackoffMs * 2 ** (unknownAttempts - 1)
+    unknownUntil = now() + delay
+    log?.debug?.(
+      `coderef-dsh: dream 状态读不到（第 ${unknownAttempts}/${maxUnknownAttempts} 次），`
+      + `${Math.round(delay / 1000)}s 后再问：${reason}`,
+    )
+    return 'unknown'
+  }
+
+  /**
+   * 宿主此刻忙不忙。返回非空字符串 = 忙，字符串只用于日志。
+   * @returns {string}
+   */
+  function busyReason() {
+    if (typeof busy !== 'function') return ''
+    try {
+      const reason = busy()
+      return typeof reason === 'string' ? reason : ''
+    } catch (error) {
+      log?.debug?.(`coderef-dsh: dream 忙碌门判断失败（按不忙处理）：${String(error?.message ?? error)}`)
+      return ''
     }
   }
 
@@ -235,6 +298,15 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
     if (runs >= maxRuns) return false
     if (now() - lastAt < minIntervalMs) return false
 
+    // 忙碌门：宿主正在自动审计/常驻扫描/建图时，梦不发任何内核请求。
+    // 为什么要在这里（发请求之前）：一次梦是一笔真实 LLM 账单，和建图抢
+    // CPU/磁盘还会互相拖慢；错开一拍的成本远低于两边都慢。
+    const busyNow = busyReason()
+    if (busyNow.length > 0) {
+      log?.info?.(`coderef-dsh: dream 让位（${busyNow}），这一拍不发内核请求`)
+      return false
+    }
+
     // Reserved synchronously, before `due()` awaits, or concurrent callers pass
     // the check together and two LLM jobs start.
     // 自动醒要一眼看得出来：注入里的这一行会跟着 summary 进入下一轮。
@@ -249,7 +321,13 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
     })
     inFlight = true
     try {
-      if (!(await due())) return false
+      const availability = await due()
+      if (availability !== 'due') {
+        if (availability === 'unknown') {
+          log?.debug?.('coderef-dsh: dream 状态未知，本轮不跑（短退避中）')
+        }
+        return false
+      }
 
       // due 通过了才去抢锁：抢不到说明生产器正在跑，这一轮让位——不记 runs、
       // 不动 lastAt，下一次（或对方结束后）还有机会。
@@ -259,7 +337,6 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
       }
 
       lastAt = now()
-      runs += 1
 
       // `background:false` is deliberate: the kernel defaults `action=run` to a
       // task id, and a background task would outlive the deadline we enforce here.
@@ -286,6 +363,9 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
         const added = count(notes.added)
         const verified = count(notes.verified)
         const rejected = count(notes.rejected)
+        // 预算是「真的做成了一次梦」才扣：失败与 SKIP 都不该消耗 maxRuns，
+        // 否则一次内核抖动就会把本会话唯一一次梦用掉。
+        runs += 1
         lastError = ''
         lastSummary = `${tag} 补梦完成：新增 ${added} 条（已验证 ${verified}，拒绝 ${rejected}）`
         log?.info?.(`coderef-dsh: dream ran (${trigger}) — ${lastSummary}`)
@@ -298,6 +378,8 @@ export function createDreamRunner({ backend, projectRoot, log, options } = {}) {
       if (body.status === 'SKIP') {
         // SKIP is an honest fact ("no LLM key"), not a failure. Recording it as
         // an error would make a correctly-configured-off kernel look broken.
+        // 也不算「做成了一次梦」：不扣 runs，否则没配 Key 的会话第一次 SKIP
+        // 就把预算用光，配好 Key 之后反而不会再醒。
         lastError = ''
         lastSummary = `${tag} 无有效 LLM 配置，跳过`
         log?.info?.(`coderef-dsh: dream skipped (${trigger}): no usable LLM config`)

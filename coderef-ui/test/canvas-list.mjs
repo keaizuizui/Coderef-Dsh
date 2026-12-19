@@ -28,7 +28,9 @@ const check = async (label, fn) => {
 }
 
 const T_COPY = {
-  'canvasList.counts': '板 {boards} · 卡 {cards} · 方向 {arrows}',
+  'canvasList.countsBoard': '板 {boards} · 卡 {cards} · 方向 {arrows}',
+  'canvasList.countsFlow': '泳道 {lanes} · 节点 {nodes} · 连线 {edges}',
+  'canvasList.countsArch': '角色 {roles} · 模块 {modules} · 违规 {violations}',
   'canvasList.modeDeclared': '人写口径',
   'canvasList.modeHeuristic': '启发式',
   'canvasList.modeUnknown': '口径未知',
@@ -252,6 +254,52 @@ await check('17. 组件接线：按 sessionId 读清单并订阅 SSE，轮询仍
   assert.match(source, /new globalThis\.EventSource\(withSession\(CANVAS_EVENTS_ROUTE, sessionId\)\)/)
   assert.match(source, /addEventListener\('canvas'/)
   assert.match(source, /setInterval\(\(\) => \{ void load\(\) \}, POLL_MS\)/)
+})
+
+await check('18. 三种格式各用各的计数标签，不把「没有板」画成板 0', () => {
+  const files = normalizeFiles([
+    { file: 'biz.html', path: '/p/biz.html', mtime: 3000, parseOk: true, format: 'board', mode: 'declared', boards: 4, cards: 10, arrows: 3 },
+    { file: 'flow.html', path: '/p/flow.html', mtime: 2000, parseOk: true, format: 'flow', lanes: 2, nodes: 7, edges: 9 },
+    { file: 'arch.html', path: '/p/arch.html', mtime: 1000, parseOk: true, format: 'arch', roles: 3, modules: 12, violations: 2 },
+  ])
+  assert.deepEqual(files.map(item => item.format), ['board', 'flow', 'arch'])
+
+  const element = renderCanvasList({ state: { kind: 'ok', files }, t: T })
+  const rows = findAll(element, node => node?.props?.className === 'coderef-canvas-list__row')
+  assert.equal(rows.length, 3)
+
+  assert.match(textOf(rows[0]), /板 4 · 卡 10 · 方向 3/)
+  assert.equal(rows[0].props['data-format'], 'board')
+  assert.equal(rows[0].props['data-mode'], 'declared')
+
+  assert.match(textOf(rows[1]), /泳道 2 · 节点 7 · 连线 9/)
+  assert.doesNotMatch(textOf(rows[1]), /板 0/)
+  assert.equal(rows[1].props['data-format'], 'flow')
+  assert.equal(rows[1].props['data-mode'], undefined, '流程图不画口径标签')
+
+  assert.match(textOf(rows[2]), /角色 3 · 模块 12 · 违规 2/)
+  assert.doesNotMatch(textOf(rows[2]), /板 0|卡 0/)
+  assert.equal(rows[2].props['data-format'], 'arch')
+  assert.equal(rows[2].props['data-mode'], undefined)
+})
+
+await check('19. 老 Host 不带 format：有 boards 的按业务画布渲染（不丢计数）', () => {
+  const files = normalizeFiles([
+    { file: 'old.html', path: '/p/old.html', mtime: 1, parseOk: true, mode: 'heuristic', boards: 2, cards: 3, arrows: 1 },
+  ])
+  assert.equal(files[0].format, 'board')
+  const element = renderCanvasList({ state: { kind: 'ok', files }, t: T })
+  assert.match(textOf(element), /板 2 · 卡 3 · 方向 1/)
+})
+
+await check('20. locale 与组件用同一组 key（没有残留的 canvasList.counts）', () => {
+  for (const locale of ['zh.json', 'en.json']) {
+    const text = readFileSync(join(PKG, 'locale', locale), 'utf8')
+    assert.match(text, /"canvasList\.countsBoard"/, `${locale} 缺 countsBoard`)
+    assert.match(text, /"canvasList\.countsFlow"/, `${locale} 缺 countsFlow`)
+    assert.match(text, /"canvasList\.countsArch"/, `${locale} 缺 countsArch`)
+    assert.doesNotMatch(text, /"canvasList\.counts"/, `${locale} 还留着旧的单一 counts`)
+  }
 })
 
 console.log(`\n${passed} checks passed`)

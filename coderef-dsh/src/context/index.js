@@ -213,6 +213,40 @@ export function renderBansFromIntentSet(set) {
 }
 
 /**
+ * 「推进要不要你点头」这一句，按 confirm × roleSystem 的矩阵给实际状态。
+ *
+ * 为什么必须按矩阵：`governance` 只说明阶段门挂没挂，**不说明推进时会不会
+ * 真的停下等人**。confirm=review 但没配 roles 时，`guards/gov-confirm.js`
+ * 判不出谁是「人」，只能放行——那时写「必须你点头」是假的，用户会以为
+ * 自己不点就卡住，实际 AI 一路往前。反过来 strict 没配 roles 时它又变成
+ * 全拒，写「会等你」同样不准确。
+ *
+ * 所以每一档都显式写 `confirm=...` 与有没有角色体系，让人一眼看出
+ * 「配置写的是什么」和「实际会怎样」。
+ *
+ * @param {unknown} confirm auto / review / strict（缺省按 auto）
+ * @param {boolean} roleSystem 是否配了 roles 映射（判得出谁是「人」）
+ * @param {unknown} governance 阶段门是否挂上（只影响 auto 那一档的说法）
+ * @returns {string}
+ */
+export function confirmGateLine(confirm, roleSystem, governance) {
+  const mode = confirm === 'review' || confirm === 'strict' ? confirm : 'auto'
+  if (mode === 'auto') {
+    return governance === true
+      ? '阶段门开着，但推进不用你点头（confirm=auto）'
+      : '不用你点头也能进下一步（confirm=auto）'
+  }
+  if (mode === 'review') {
+    return roleSystem === true
+      ? '进下一步必须你点头（confirm=review，已配角色）'
+      : '进下一步必须你点头，但没配角色、认不出谁是人——实际等同 auto（confirm=review，未配角色）'
+  }
+  return roleSystem === true
+    ? '要你点头，且 AI 不能代签（confirm=strict）'
+    : '要你点头且不许 AI 代签，但没配角色——这道闸会拒绝所有推进，先配 roles（confirm=strict，未配角色）'
+}
+
+/**
  * Render the two-line governance snapshot. Both toggles come from the caller's
  * live options, never from a hardcoded "enabled". A bans read that failed is
  * reported as failure rather than silently rendered as "no bans".
@@ -221,17 +255,16 @@ export function renderBansFromIntentSet(set) {
  * （governance=false）」——配置项的转述。读的人看不出这两道防线在管什么、
  * 没开后自己多担了什么。现在每道防线一句话：它在管什么、没开时谁替你管。
  * 写文件那道保护一直在，所以「没开」不等于「什么都不拦」，这句不能说漏。
- * @param {{ roleGuards: unknown, governance: unknown, bans?: { ok: boolean, entries?: string[] } }} status
+ *
+ * @param {{ roleGuards: unknown, governance: unknown, confirm?: unknown, roleSystem?: unknown, bans?: { ok: boolean, entries?: string[] } }} status
  * @returns {string} exactly two lines
  */
-export function renderGovernanceStatus({ roleGuards, governance, bans }) {
+export function renderGovernanceStatus({ roleGuards, governance, confirm, roleSystem, bans }) {
   const roleLine = roleGuards === true
     ? '只有指定身份能动指定工具'
     : '不管谁能动哪些工具（写文件那层还拦着）'
-  const gateLine = governance === true
-    ? '进下一步必须你点头'
-    : '不用你点头也能进下一步'
-  const allOn = roleGuards === true && governance === true
+  const gateLine = confirmGateLine(confirm, roleSystem === true, governance)
+  const allOn = roleGuards === true && governance === true && confirm !== 'auto' && roleSystem === true
   let banLine = '[禁令] 无生效禁令'
   if (bans?.ok === false) {
     banLine = '[禁令] 禁令读取失败'
