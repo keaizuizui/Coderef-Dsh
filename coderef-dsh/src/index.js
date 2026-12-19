@@ -806,6 +806,24 @@ export async function apply(ctx, config = {}) {
     ? { version: '', known: false, reason: 'kernel not installed' }
     : readKernelVersion(kernelHome.cwd)
 
+  /**
+   * 梦的忙碌门：宿主有别的重活时不发内核请求。
+   *
+   * 为什么要有：梦是一次真实 LLM 调用，而自动审计/常驻扫描/建图都要读全项目
+   * 文件。两边同时跑只会互相拖慢，模型那边还要为空转买单。返回非空字符串
+   * 就是「忙」，字符串进日志（用户能看到梦为什么这一拍没醒）。
+   *
+   * 引用的是稍后才赋值的 autoAuditRunning（let 声明在后面），但调用点都在
+   * 异步定时器与 pre-step 里，那时 apply() 早已走完，不存在 TDZ。
+   * @returns {string}
+   */
+  function dreamBusyReason() {
+    if (autoAuditRunning === true) return '自动审计正在跑'
+    if (resident?.status?.().running === true) return '常驻扫描正在跑'
+    if (graph?.status?.().pending === true) return '知识图谱构建中'
+    return ''
+  }
+
   const dreamRunner = backend === null || options.dreamAutoRun !== true
     ? null
     : createDreamRunner({
@@ -819,6 +837,7 @@ export async function apply(ctx, config = {}) {
         // 结果是「有人才看」——而观察者应该「没人也看」（DREAM.md 曾 10 天没更新）。
         // 仍然是 opt-in（要 dreamAutoRun 才走到这里），不替用户半夜花钱。
         background: true,
+        busy: dreamBusyReason,
       },
     })
   if (dreamRunner !== null) {
@@ -836,7 +855,12 @@ export async function apply(ctx, config = {}) {
   const dreamGates = backend === null ? null : producerGates(options)
   const dreamProducer = dreamGates === null
     ? null
-    : createDreamProducer({ backend, projectRoot: () => projectRoot, log, options: dreamGates })
+    : createDreamProducer({
+      backend,
+      projectRoot: () => projectRoot,
+      log,
+      options: { ...dreamGates, busy: dreamBusyReason },
+    })
   if (dreamProducer !== null) {
     const started = dreamProducer.startBackground?.()
     if (started?.started === true) log.info?.('coderef-dsh: 梦生产已启动（草稿 / 评估回放按预算轮转）')
@@ -1611,6 +1635,11 @@ export async function apply(ctx, config = {}) {
       governanceStatus: () => ({
         roleGuards: roleGuardsEnabled,
         governance: governanceEnabled,
+        // 注入与守卫必须同一套判据：confirm 说明「要不要人点头」，roleSystem
+        // 说明「判不判得出谁是人」。只报开关会让 review（未配 roles）被写成
+        // 「必须你点头」——实际那道闸放行，等同 auto。
+        confirm: confirmMode,
+        roleSystem: Object.keys(effectiveRoles()).length > 0,
         bans: bansState,
       }),
       readDream: options.dream === false ? undefined : () => readDream(projectRoot),

@@ -30,6 +30,7 @@ import { createFpMatcher } from '../../report/fp-store.js'
 import { createKernelTool } from '../factory.js'
 import { kernelErrorReason } from '../registry.js'
 import { SEVERITY_ORDER, severityRank } from '../../report/severity.js'
+import { blockedReasonText, shapeBlocked } from './blocked.js'
 import { unwrapSpill } from './spill.js'
 
 /** 默认每页条数；上限保证单次返回不会重新变成一整包。 */
@@ -194,48 +195,13 @@ export function assertAuditResult(result) {
 /**
  * blocked 返回体 → 一句完整的人话原因（闸门 + 内核原文 + consumer 动作）。
  *
- * 字段来源与内核 `preconditions.blocked_result()` 一致：
- * `envelope.blocked_by[].human` / `reason` / `owner_actions.consumer`。
+ * 实现与 `coderef_arch_gap` 共用一份（`./blocked.js`）：两份声明各写一遍
+ * 就会出现「审计说 A、架构差距说 B」。
  *
  * @param {any} response 内核 blocked 返回体
  * @returns {string}
  */
-export function blockedReasonText(response) {
-  const envelope = isObject(response?.envelope) ? response.envelope : {}
-  const blockedBy = Array.isArray(envelope.blocked_by) ? envelope.blocked_by : []
-  const humans = []
-  for (const item of blockedBy) {
-    const human = typeof item?.human === 'string' && item.human.trim().length > 0 ? item.human.trim() : ''
-    if (human.length > 0 && !humans.includes(human)) humans.push(human)
-  }
-  const flatReason = typeof response?.reason === 'string' && response.reason.trim().length > 0
-    ? response.reason.trim() : ''
-  if (humans.length === 0 && flatReason.length > 0) humans.push(flatReason)
-  const gateIds = blockedBy
-    .map(item => (typeof item?.id === 'string' && item.id.length > 0 ? item.id : ''))
-    .filter(id => id.length > 0)
-  const gate = typeof response?.gate === 'string' && response.gate.length > 0
-    ? response.gate
-    : gateIds.join('/')
-  // 与 `shape()` 共用同一个状态判定，说明这是内核拒绝执行而不是工具故障。
-  const reason = humans.length > 0 ? humans.join('；') : '内核未说明未执行原因'
-  const actions = consumerActionsOf(response)
-  return `内核拒绝执行（status=blocked${gate.length > 0 ? `，闸门 ${gate}` : ''}）：${reason}`
-    + (actions.length > 0 ? `；下一步：${actions.map(action => `先执行 ${action}`).join('；')}` : '')
-    + '。这不是工具故障，也不是 0 条发现；补齐前置动作后重试。'
-}
-
-/** blocked 信封里要求 consumer 执行的动作（信封优先，兼容顶层同名结构）。 */
-function consumerActionsOf(response) {
-  const actions = []
-  for (const set of [response?.envelope?.owner_actions, response?.owner_actions]) {
-    const list = isObject(set) && Array.isArray(set.consumer) ? set.consumer : []
-    for (const action of list) {
-      if (typeof action === 'string' && action.length > 0 && !actions.includes(action)) actions.push(action)
-    }
-  }
-  return actions
-}
+export { blockedReasonText, shapeBlocked }
 
 /**
  * The kernel answers with a report, or spills a large payload to a file and
@@ -282,33 +248,8 @@ export function shape(response, args = {}, projectRoot = '') {
  * `owner_actions.consumer` 的下一步；同时说清「不是落盘结果」，
  * 避免模型把「先 recover 再重试」误读成「去读一个不存在的落盘文件」。
  *
- * @param {any} response 内核 blocked 返回体
- * @returns {string}
+ * 具体话术在 `./blocked.js`，与 `coderef_arch_gap` 共用一份。
  */
-export function shapeBlocked(response) {
-  const envelope = isObject(response?.envelope) ? response.envelope : {}
-  const blockedBy = Array.isArray(envelope.blocked_by) ? envelope.blocked_by : []
-  const lines = ['审计未执行（内核前置闸门 blocked）：本次无报告，不可评。']
-  for (const item of blockedBy) {
-    const human = typeof item?.human === 'string' && item.human.trim().length > 0 ? item.human.trim() : ''
-    if (human.length === 0) continue
-    const gate = typeof item?.id === 'string' && item.id.length > 0 ? `（${item.id}）` : ''
-    lines.push(`- 被阻塞${gate}：${human}`)
-  }
-  if (blockedBy.length === 0 && typeof response?.reason === 'string' && response.reason.length > 0) {
-    lines.push(`- 原因：${response.reason}`)
-  }
-  const actions = consumerActionsOf(response)
-  if (actions.length > 0) {
-    lines.push(`下一步（consumer）：${actions.map(action => `先执行 ${action}`).join('；')}`)
-  }
-  const guardrails = Array.isArray(envelope.guardrails)
-    ? envelope.guardrails.filter(text => typeof text === 'string' && text.length > 0)
-    : []
-  for (const guardrail of guardrails) lines.push(`注意：${guardrail}`)
-  lines.push('这不是落盘结果：内核没有执行审计，也没有可读报告；补齐上面的前置动作后重试 coderef_audit。')
-  return lines.join('\n')
-}
 
 /**
  * 读项目误报登记；没有项目根（单元测试/裸调用）时不读盘，也不报错。

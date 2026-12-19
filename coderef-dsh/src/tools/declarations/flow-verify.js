@@ -20,6 +20,7 @@
  *     并把相近符号带上，否则模型还是会当成流程不合规。
  */
 import { createKernelTool } from '../factory.js'
+import { spillUnreadableReason, unpackSpill } from './spill.js'
 
 /** 内核给出的步骤状态。 */
 const STEP_STATUSES = ['ordered', 'in_pipeline', 'outside', 'missing']
@@ -112,10 +113,19 @@ export function flowVerifyToolSpec({ backend, projectRoot, timeoutMs = 300_000 }
 /**
  * 内容断言：把"图谱缺失"和"入口没找到"分开。
  *
- * @param {any} result 内核返回体
+ * 先解协议层 spill 信封：步骤多时整份答案落盘，信封里既没有 graph_stats
+ * 也没有 entry。不先解包，一份正常答案会被判成「内核没有返回结构化对象」；
+ * 读不回时 fail-closed，并把路径写进理由。
+ *
+ * @param {any} raw 内核返回体（可能是 spill 信封）
  * @returns {{ ok: boolean, reason?: string, summary?: string }}
  */
-export function assertFlowVerify(result) {
+export function assertFlowVerify(raw) {
+  const read = unpackSpill(raw)
+  if (read.kind === 'unreadable') {
+    return { ok: false, reason: spillUnreadableReason(read, '流程验证结果') }
+  }
+  const result = read.value
   if (!isObject(result)) {
     return { ok: false, reason: '内核返回的不是结构化对象，无法判断流程验证是否真的跑过' }
   }
@@ -194,11 +204,16 @@ export function assertFlowVerify(result) {
 }
 
 /**
- * 渲染：步骤状态逐条列出，并注明结论的边界。
- * @param {any} result
+ * 渲染：步骤状态逐条列出，并注明结论的边界。与 assert 一样先解 spill 信封。
+ * @param {any} raw
  * @returns {Array<{ type: string, text: string }>}
  */
-export function renderFlowVerify(result) {
+export function renderFlowVerify(raw) {
+  const read = unpackSpill(raw)
+  if (read.kind === 'unreadable') {
+    return [{ type: 'text', text: spillUnreadableReason(read, '流程验证结果') }]
+  }
+  const result = read.value
   const entry = isObject(result?.entry) ? result.entry : {}
   const stats = isObject(result?.graph_stats) ? result.graph_stats : {}
   const steps = Array.isArray(result?.steps) ? result.steps : []

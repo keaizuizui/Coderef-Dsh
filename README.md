@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.5.2** ｜ 判定层 CodeRef 6.5.2 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.5.3** ｜ 判定层 CodeRef 6.5.3 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.5.2。**
+> **当前版本 6.5.3。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -115,7 +115,7 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 | 主张 | 实测 | 怎么自己验 |
 |---|---|---|
 | **工具面已收敛** | **60 条内核声明 + 默认注册的 6 条宿主侧 = 模型可见 66 条**（5.X 的 59 − 仍不原样暴露的 5 + 新增 6；治理阶段门开启时 67 条） | `node -e "import('./coderef-dsh/src/tools/registry.js').then(m=>console.log(m.KERNEL_TOOL_SPECS.length))"` |
-| **测试不是摆设** | **160 个测试文件**、**2738 项断言**（6.5.2 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
+| **测试不是摆设** | **161 个测试文件**、**2812 项断言**（6.5.3 全量实测，以当次 `run-all` 输出为准）；缺基线时打 `SKIP` 并写明缺什么，不伪装 PASS | `node coderef-dsh/test/run-all.mjs` |
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
@@ -373,10 +373,17 @@ coderef-dsh:
 | 值 | 含义 | 谁适合 |
 |---|---|---|
 | **`auto`**（默认） | **不用你点头，AI 自己往下走。** 结论和依据照样记进台账，你随时能翻 | 大多数人。你请它来是让它办事的，不是让它来问你问题的 |
-| `review` | 治理结论要你点头才推进（会等你） | 要把结论当交付物、需要签字痕迹 |
+| `review` | 治理结论要你点头才推进（会等你）——**但没配 roles 时判不出谁是「人」，实际等同 auto** | 要把结论当交付物、需要签字痕迹 |
 | `strict` | 同上，且**不许 AI 代你签**。没配角色映射时会明确拒绝并告诉你怎么配 | 台账要对外、责任要落到具体人 |
 
 也接受 `true`（= review）/ `false`（= auto）——写布尔值的人不该被判成配错。
+
+**`review` 那半句为什么必须写出来**：宿主判「谁是机器、谁是人」只认 `roles` 映射。
+一条映射都没有时，`review` 的确认闸认不出人，只能放行（否则连人也会被拒，治理工具
+彻底没法用）。所以「配了 review」不等于「一定有人把关」——`[治理]` 注入行会写明
+`confirm=review，未配角色`，并直说「实际等同 auto」。`strict` 相反：没配 roles 时
+它按 fail-closed 拒绝所有推进，并给出配置修法。真要做「必须等人」的硬闸，要靠宿主
+的审批接缝，那是后续课题。
 
 ### 二、`auditAuto`：后台要不要自己扫
 
@@ -426,8 +433,17 @@ coderef-dsh:
 | 堆积上限 | 50 份 | 超过就暂停生成，**一份都不删**——那是用户的待办 |
 
 失败与跳过分开算：连续失败 2 次退避 2 个间隔（即 12 小时）；`SKIP`（没有 LLM Key）
-不是失败，不触发退避。评估回放（`eval_replay`）是确定性指标，24 小时最多一次。
-梦的 runner 与生产器共用一把文件锁（`.coderef/dsh/dream.lock`），不会同时跑两份。
+不是失败，不触发退避。**失败与 SKIP 都不消耗预算**：一次内核抖动或没配 Key，不会把
+今天那两份草稿/那次评估算掉，配好之后照样会醒。评估回放（`eval_replay`）是确定性指标，
+24 小时最多一次。
+
+内核状态读不出来（启动中、返回坏 JSON）时不当成「没事可做」：runner 按 60 秒起、
+指数增长、最多 5 次短退避重问，读到一次正常应答就清零。`runs` 只在梦真的做成后 +1，
+所以失败不会用掉本会话的预算。
+
+宿主正在自动审计、常驻扫描或建图时不发内核请求（梦与生产器共用同一道忙碌门，
+只打一条 info 说明这一拍为什么让位）。梦的 runner 与生产器共用一把文件锁
+（`.coderef/dsh/dream.lock`），不会同时跑两份。
 
 ---
 
@@ -683,7 +699,7 @@ fs.watch 监听文件变化
 │   │   ├── skill/       阶段 / 资产 / 梦协议 / 任务队列（10 个文件）
 │   │   └── tools/       60 条内核声明 + registry（declarations/ 共 65 个文件）
 │   ├── intent/          意图规则 JSON（L0/L1/L2 分层，人写的）
-│   └── test/            160 个测试文件（含诚实门）
+│   └── test/            161 个测试文件（含诚实门）
 ├── coderef-ui/          Client 侧插件（侧栏）
 ├── patches/             内核补丁
 ├── route/               测试环境分层路由（开发空间 / 测试空间分流）
@@ -710,9 +726,9 @@ fs.watch 监听文件变化
 | **运行时行为层** | 真内核 stdio 实调：合法/非法参数、降级路径、落盘契约 | `test/kernel-bridge.mjs`、`*-real.mjs` |
 | **端到端闭环层** | 真实项目上跑审计 + 图谱 + 报告，断言产物形状 | `test/resident.mjs`、`graph-keeper.mjs` |
 
-**全量基线**：`node test/run-all.mjs` → **160 个测试文件、2738 项断言**（末行给出实时统计，以当次输出为准）。
-装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）、未设 `DSH_ROOT` 时，正常应为 **PASS 159 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`：缺真实 harness checkout）。本仓未内置 dsh 宿主，`DSH_ROOT` 指向普通仓库目录仍会如实 SKIP，不会伪装 PASS。
-6.5.2 发版实测（`coderef-ui` 依赖已装）：PASS 159 / FAIL 0 / SKIP 1，`audit-real.mjs` 的真内核段本轮完成、PASS 5 项（内核 6.5.2），`ui-suite.mjs` PASS 148 项。
+**全量基线**：`node test/run-all.mjs` → **161 个测试文件、2812 项断言**（末行给出实时统计，以当次输出为准）。
+装好内核（`CODEREF_PYTHON` + `CODEREF_HOME`）、未设 `DSH_ROOT` 时，正常应为 **PASS 160 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`：缺真实 harness checkout）。本仓未内置 dsh 宿主，`DSH_ROOT` 指向普通仓库目录仍会如实 SKIP，不会伪装 PASS。
+6.5.3 发版实测（`coderef-ui` 依赖已装）：PASS 160 / FAIL 0 / SKIP 1（唯一 SKIP 仍是 `pipeline.mjs`），`audit-real.mjs` 的真内核段本轮完成、PASS 8 项（内核 6.5.3），`ui-suite.mjs` PASS 152 项。
 判定层同轮实测 `pytest`：**966 passed / 21 skipped / 0 failed**（另有 84 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。
 超时不伪装 PASS：慢机上 `audit-real.mjs` 若超过 60s 仍记 FAIL，单次失败也不扩写成稳定结论。
 两个此前靠 SKIP 略过的文件现在都有明确归属：`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言；
@@ -756,6 +772,21 @@ fs.watch 监听文件变化
 ---
 
 
+## 6.5.3 更新（issue #5 实测反馈）
+
+- **大结果 spill 解包覆盖治理链**：`coderef_gov_issues` 的 assert / render / digest 与常驻治理探针的 `classify()` 先解包 10KB 落盘信封 `{note,file_path,chars}`；信封读不回时 fail-closed，并把路径写进理由——不再把「答案在磁盘上」报成「内核没有以 ok:true 回答」。同类排查补到 `coderef_arch_verify` / `coderef_flow_verify` / `coderef_target_adopt` / `coderef_arch_gap`；真实返回体自带 `file_path` 时不会被误当信封。
+- **`coderef_arch_gap` 双信封**：先解 spill，再处理内核前置闸门的 `status:'blocked'`（`gate` / `reason` / `envelope.blocked_by[].human` / `owner_actions.consumer`），渲染同步；blocked 话术抽到 `tools/declarations/blocked.js`，与 audit 共用一份。差距渲染不再输出 `?` 占位符。
+- **画布清单认三种格式**：`board`（`const DATA` + `boardById`）、`flow`（`const DATA` + `const CANVAS`，计数泳道/节点/连线）、`arch`（`window.__ARCH_DATA__`，计数角色/模块/违例）；返回 `format` 字段，JSON 改用括号配对提取并做必填字段校验。侧栏按格式换计数标签，流程图/架构图不再显示「口径未知」。
+- **confirm 注入与实际一致**：`governanceStatus()` 带上 `confirm` 与 `roleSystem`；`[治理]` 行的阶段门说明改为按矩阵输出（auto / review+roles / review 无 roles / strict+roles / strict 无 roles），显式写 `confirm=...`。
+- **review 语义如实（低风险口径）**：`describePolicy('review')` 与本文配置章节补「未配 roles 时认不出人，实际等同 auto」；`[治理]` 行显示实际状态；`cards.js` 过时注释更新。**没有**把 guard 改成 fail-closed——真「等人」需要宿主审批接缝，留作后续课题。
+- **梦的三态与预算**：`due()` 改为 `'due' | 'not_due' | 'unknown'`，unknown 走 60 秒起、指数增长、最多 5 次的短退避（读到正常应答即清零）；`runs` 只在梦真的做成后 +1（失败与 SKIP 不消耗预算）；生产器的 `failed()` 不再写 `lastDraftAt` / `lastEvalAt`，只有 ok/SKIP 才消耗预算；新增忙碌门：自动审计 / 常驻扫描 / 建图在跑时不发内核请求，并打一条 info 说明让位原因。
+- **意图初始化入口**：新增 `scripts/intent-init.mjs`，只创建 `intent/.proposals/` 下的 L2 / open 草案（内容全是 TODO），已存在拒绝覆盖，绝不生成 confirmed；意图目录缺失或为空时，注入提示带上这条命令。
+- **侧栏梦文案**：「每 6 小时」改为「默认每 2 小时（dreamAutoIntervalMs 可调）」——那是宿主叫醒梦的间隔，不是内核 dream job 自己的节奏。
+
+**验证**：`CODEREF_HOME` 指向仓库内 `coderef-ai` 跑全量 `run-all`：**161 个文件 / 2812 项断言，PASS 160 / FAIL 0 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`，缺 `DSH_ROOT`）；`ui-suite.mjs` PASS 152 项；`pytest` **966 passed / 21 skipped / 0 failed**（84 subtests passed）。新增用例覆盖每条正反例：可读 spill / 路径不存在 / 载荷是 error（gov-issues 与治理探针各一组）、arch_gap 的 spill 与 blocked 两种信封、三种画布格式的正例与「普通 HTML / 缺字段」反例、confirm 五档矩阵、梦的三态与退避、失败不消耗预算、忙碌门、intent-init 的拒绝覆盖。
+
+---
+
 ## 6.5.2 更新（文档收口）
 
 - **只改文档，无代码变更**：收掉 README 里过期的工具条数（58 条内核 / 59 / 63 / 64 的旧口径），统一改为实际口径「60 条内核声明 + 6 条宿主侧 = 模型可见 66 条，治理阶段门开启 67 条」。涉及对照表的地方按实际工具集合重算：5.X 的 59 − 仍不原样暴露的 5 + 6.X 新增的 6 = 60，宿主侧表补上漏记的 `coderef_canvas_annotate`。判定层与插件代码零改动，测试数字与 6.5.1 一致。
@@ -778,7 +809,7 @@ fs.watch 监听文件变化
 - **SCA 区分「未覆盖 / 无法比较」与「未发现漏洞」**：新增 `unverified_deps` 与三态版本比较，范围约束、未装 `packaging`、版本未知、离线未收录时改说「未覆盖 / 无法比较」，`pr_stages` 的汇总文案同步；复现 `0.0.9`（`>=`）不命中 / `0.0.18`（`==`）命中，根因是范围约束跳过了 OSV 精确查询。
 - **`Finding` 补 `rule` 字段**：从 `title` 的 `[XXX]` 前缀回填，`findings.json` 序列化往返保留，下游 `_rule_id_of` 改为按字段读取，不再从标题字符串反解规则名。
 
-**验证**：`CODEREF_HOME` 指向仓库内 `coderef-ai` 跑全量 `run-all`：**160 个文件 / 2738 项断言，PASS 159 / FAIL 0 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`，本环境无真实 harness checkout，缺 `DSH_ROOT`）；`ui-suite.mjs` PASS 148 项；`pytest` **966 passed / 21 skipped / 0 failed**（另有 84 subtests passed）；`version-consistency` 11 项仍守住内核真源、两个 package.json、CLIENT_INFO 与 README 声明一致。
+**验证**：`CODEREF_HOME` 指向仓库内 `coderef-ai` 跑全量 `run-all`：**161 个文件 / 2812 项断言，PASS 160 / FAIL 0 / SKIP 1**（唯一 SKIP 是 `pipeline.mjs`，本环境无真实 harness checkout，缺 `DSH_ROOT`）；`ui-suite.mjs` PASS 152 项；`pytest` **966 passed / 21 skipped / 0 failed**（另有 84 subtests passed）；`version-consistency` 11 项仍守住内核真源、两个 package.json、CLIENT_INFO 与 README 声明一致。
 
 ## 6.5.0 更新（相对 6.4.4）
 
@@ -804,6 +835,8 @@ fs.watch 监听文件变化
 - `docs` 默认进忽略集：把 Sphinx 扩展（`docs/conf.py`、`docs/_ext/*.py`）当产品代码的项目，这部分默认不扫；用 `CODEREF_SCAN_IGNORE_DIRS` 覆盖忽略集即可纳入。
 - 范围约束的依赖会进「未覆盖」清单：`>=1.2`、`~=1.4` 这类无法精确比较的版本只报「未覆盖 / 无法比较」，不查 OSV，**不等于**该依赖没有已知漏洞。
 - 同源去重依赖能取到函数名：同实体合并要求「同函数名 + 同 `file:line`」，取不到函数名时（模块级代码、匿名块）相邻的同类规则仍按多条计数。
+- 治理确认的 `review` 在没配 `roles` 时判不出谁是「人」，**实际等同 auto**（这是低风险口径，不是 bug）；`strict` 在同条件下会拒绝所有推进。真「必须等人」的硬闸要接宿主审批，尚未做。
+- 内核落盘信封（`{note,file_path,chars}`）读不回时一律 fail-closed：如实说「已落盘但读不回」并给出路径，不去猜文件内容，也不让模型把原始 spill 文件当结论。
 
 ---
 

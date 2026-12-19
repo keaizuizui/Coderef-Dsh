@@ -21,6 +21,7 @@
  * 渲染时把量纲按实测值如实标出。
  */
 import { createKernelTool } from '../factory.js'
+import { spillUnreadableReason, unpackSpill } from './spill.js'
 
 /** 四维：缺任何一维都说明评分没算完。 */
 const DIMENSIONS = ['responsibility', 'dependency', 'business', 'health']
@@ -94,10 +95,19 @@ export function archVerifyToolSpec({ backend, projectRoot, timeoutMs = 300_000 }
 /**
  * 内容断言：有分数必须意味着验证真的跑过，且这个分数确实由它自己的四维构成。
  *
- * @param {any} result 内核返回体
+ * 先解协议层 spill 信封：差距清单大时整份答案落盘，信封里没有 score /
+ * dimensions / gaps。不先解包，正常答案会被判成「未执行」；读不回时
+ * fail-closed，并把路径写进理由。
+ *
+ * @param {any} raw 内核返回体（可能是 spill 信封）
  * @returns {{ ok: boolean, reason?: string, summary?: string }}
  */
-export function assertArchVerify(result) {
+export function assertArchVerify(raw) {
+  const read = unpackSpill(raw)
+  if (read.kind === 'unreadable') {
+    return { ok: false, reason: spillUnreadableReason(read, '架构对齐验证结果') }
+  }
+  const result = read.value
   if (!isObject(result)) {
     return { ok: false, reason: '内核返回的不是结构化对象，无法判断对齐验证是否真的跑过' }
   }
@@ -172,10 +182,16 @@ export function assertArchVerify(result) {
 
 /**
  * 渲染：总分永远与四维拆解一起出现，避免一个孤零零的数字被当成结论。
- * @param {any} result
+ * 与 assert 一样先解 spill 信封。
+ * @param {any} raw
  * @returns {Array<{ type: string, text: string }>}
  */
-export function renderArchVerify(result) {
+export function renderArchVerify(raw) {
+  const read = unpackSpill(raw)
+  if (read.kind === 'unreadable') {
+    return [{ type: 'text', text: spillUnreadableReason(read, '架构对齐验证结果') }]
+  }
+  const result = read.value
   const dimensions = isObject(result?.dimensions) ? result.dimensions : {}
   const remaining = isObject(result?.remaining) ? result.remaining : {}
   const score = typeof result?.score === 'number' ? result.score : null

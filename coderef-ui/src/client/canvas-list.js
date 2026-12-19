@@ -50,7 +50,11 @@ const COPY = {
   'canvasList.modeHeuristic': '启发式',
   'canvasList.modeUnknown': '口径未知',
   'canvasList.openFailed': '打开失败：',
-  'canvasList.counts': '板 {boards} · 卡 {cards} · 方向 {arrows}',
+  // 三种画布格式各说各的计数：业务画布数板，流程图数泳道，架构视图数角色。
+  // 混用一套标签会把「这张图没有板」画成「板 0」——那不是事实。
+  'canvasList.countsBoard': '板 {boards} · 卡 {cards} · 方向 {arrows}',
+  'canvasList.countsFlow': '泳道 {lanes} · 节点 {nodes} · 连线 {edges}',
+  'canvasList.countsArch': '角色 {roles} · 模块 {modules} · 违规 {violations}',
 }
 
 const makeT = (rawT) => (key, values) => {
@@ -110,6 +114,9 @@ export async function fetchCanvases(fetchImpl = globalThis.fetch, sessionId = ''
 /**
  * 规范化清单：只保留真实文件条目，按 mtime 倒序（同时间按文件名）。
  * 解析失败的条目（parseOk:false）保留——文件真的在，只是计数读不出来。
+ *
+ * `format` 缺省时按字段推断（有 boards 就是业务画布）：老版本 Host 不带这个
+ * 字段，不能因此把整行的计数丢掉。
  * @param {unknown} raw
  * @returns {any[]}
  */
@@ -120,12 +127,16 @@ export function normalizeFiles(raw) {
     if (!isObject(item)) continue
     if (!nonEmpty(item.file) || !nonEmpty(item.path)) continue
     if (typeof item.mtime !== 'number' || !Number.isFinite(item.mtime)) continue
+    const format = item.format === 'flow' || item.format === 'arch' || item.format === 'board'
+      ? item.format
+      : (Number.isFinite(item.boards) ? 'board' : 'unknown')
     files.push({
       file: item.file.trim(),
       path: item.path.trim(),
       mtime: item.mtime,
       size: Number.isFinite(item.size) ? item.size : 0,
       parseOk: item.parseOk === true,
+      format,
       fingerprint: nonEmpty(item.fingerprint) ? item.fingerprint : '',
       title: nonEmpty(item.title) ? item.title : '',
       mode: item.mode === 'declared' || item.mode === 'heuristic' ? item.mode : 'unknown',
@@ -133,11 +144,39 @@ export function normalizeFiles(raw) {
       cards: Number.isFinite(item.cards) ? item.cards : null,
       arrows: Number.isFinite(item.arrows) ? item.arrows : null,
       conflicts: Number.isFinite(item.conflicts) ? item.conflicts : null,
+      lanes: Number.isFinite(item.lanes) ? item.lanes : null,
+      nodes: Number.isFinite(item.nodes) ? item.nodes : null,
+      edges: Number.isFinite(item.edges) ? item.edges : null,
+      roles: Number.isFinite(item.roles) ? item.roles : null,
+      modules: Number.isFinite(item.modules) ? item.modules : null,
+      violations: Number.isFinite(item.violations) ? item.violations : null,
       reason: nonEmpty(item.reason) ? item.reason : '',
     })
   }
   files.sort((a, b) => (b.mtime - a.mtime) || a.file.localeCompare(b.file))
   return files
+}
+
+/**
+ * 一行里那串计数：按格式换标签，缺的字段显示 0（Host 只在能数出来时给数字）。
+ * @param {(key: string, values?: any) => string} t
+ * @param {any} file
+ * @returns {string}
+ */
+function countsText(t, file) {
+  if (file.format === 'flow') {
+    return t('canvasList.countsFlow', {
+      lanes: file.lanes ?? 0, nodes: file.nodes ?? 0, edges: file.edges ?? 0,
+    })
+  }
+  if (file.format === 'arch') {
+    return t('canvasList.countsArch', {
+      roles: file.roles ?? 0, modules: file.modules ?? 0, violations: file.violations ?? 0,
+    })
+  }
+  return t('canvasList.countsBoard', {
+    boards: file.boards ?? 0, cards: file.cards ?? 0, arrows: file.arrows ?? 0,
+  })
 }
 
 /** 口径 → 文案 + data-mode（样式钩子）。 */
@@ -193,24 +232,26 @@ export function renderCanvasList({ state, t, onRefresh, onOpen, notice = '' }) {
     children.push(h('div', { className: 'coderef-canvas-list__note' }, t('canvasList.unreadableNote')))
   } else {
     for (const file of files) {
-      const mode = modeOf(t, file.mode)
+      // 口径（人写/启发式）只有业务画布有：另两种格式不画「口径未知」的假标签。
+      const mode = file.format === 'flow' || file.format === 'arch' ? null : modeOf(t, file.mode)
       const meta = file.parseOk
         ? [
             formatWhen(file.mtime),
-            t('canvasList.counts', { boards: file.boards, cards: file.cards, arrows: file.arrows }),
+            countsText(t, file),
             Number.isFinite(file.conflicts) && file.conflicts > 0 ? `冲突 ${file.conflicts}` : '',
           ].filter(Boolean).join(' · ')
         : `${formatWhen(file.mtime)} · ${t('canvasList.parseFailed')}`
       children.push(h('button', {
         type: 'button',
         className: 'coderef-canvas-list__row',
-        'data-mode': mode.tone,
+        ...(mode === null ? {} : { 'data-mode': mode.tone }),
+        'data-format': file.format ?? 'unknown',
         'data-parse-ok': file.parseOk ? 'true' : 'false',
         title: file.path,
         onClick: () => { if (typeof onOpen === 'function') onOpen(file.path) },
       },
       h('span', { className: 'coderef-canvas-list__name' }, file.file),
-      h('span', { className: 'coderef-canvas-list__mode' }, mode.text),
+      mode === null ? null : h('span', { className: 'coderef-canvas-list__mode' }, mode.text),
       h('span', { className: 'coderef-canvas-list__meta' }, meta)))
     }
   }

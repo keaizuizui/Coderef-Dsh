@@ -494,13 +494,16 @@ export function createResident({
       return kept.join('\n')
     },
 
-    /** @returns {{ runs: number, last: any, lastError: string, pending: boolean, checking: boolean, lastCheck: any, checkError: string, checkPending: boolean }} */
+    /** @returns {{ runs: number, last: any, lastError: string, pending: boolean, running: boolean, checking: boolean, lastCheck: any, checkError: string, checkPending: boolean }} */
     status() {
       return {
         runs: lastRunAt === 0 ? 0 : 1,
         last: lastResult,
         lastError,
         pending: timer !== null,
+        // running 是「一条 change_guard 正在跑」。外部的忙碌门（梦/生产器）
+        // 靠它避开同时读全项目，不需要另建一套状态。
+        running,
         checking,
         lastCheck: lastCheckResult,
         checkError: lastCheckError,

@@ -558,13 +558,21 @@ function asSignable(value) {
 
 /**
  * confirm 模式判定。
- * Host 目前没有单独注入 confirm 配置：auto 的治理行带 `confirm=auto`，
- * review/strict 共用「等你拿主意」措辞。没有显式字段时只能从这两类文本读信号；
- * 读不到就返回 unknown，按「不画按钮」处理——宁可少画，不可在 auto 下诱导签字。
+ *
+ * 首选 Host 注入的显式字段：`stateDetail.confirmMode`（四态明细里带
+ * auto/review/strict）。旧注入没有这个字段时退回读文本信号：治理行带
+ * `confirm=auto`；review/strict 行写「等你拿主意」并显式带 `confirm=...`。
+ * 两者都读不到就返回 unknown，按「不画按钮」处理——宁可少画，不可在 auto
+ * 下诱导签字。
+ *
+ * 注意：本函数只决定「画不画签字按钮」。review 未配 roles 时 Host 的实际
+ * 行为等同 auto（认不出谁是人），这一点由 [治理] 行如实写出，界面不再替它
+ * 假装「一定等你」。
  */
 function modeFromLine(line) {
   if (/confirm=auto/.test(line)) return 'auto'
-  if (/等你拿主意|非要你拿主意/.test(line)) return 'review'
+  if (/confirm=strict/.test(line)) return 'strict'
+  if (/confirm=review|等你拿主意|非要你拿主意/.test(line)) return 'review'
   return 'unknown'
 }
 

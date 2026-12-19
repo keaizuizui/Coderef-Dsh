@@ -13,8 +13,18 @@
  *   1. 目标架构真的存在（`target_health` 在场，且不是"未设目标架构"的错误体）；
  *   2. 差距清单真的被算出来了（`gaps` 是数组，`summary.total` 与之一致）。
  * "未设目标架构"是配置缺失，不是架构差距 —— 判为未通过。
+ *
+ * 它还有两层信封要先拆，顺序不能换：
+ *   1. **协议层 spill**（`{note,file_path,chars}`）：差距清单大时整份答案落盘，
+ *      信封里没有 status / gaps。不先解包，正常答案会被判成「未产出清单」；
+ *      读不回时 fail-closed，并把路径写进理由。
+ *   2. **内核 blocked**（`status:'blocked'` + `envelope.blocked_by[].human`）：
+ *      前置闸门拒绝，不是架构差距、也不是工具故障。话术与 audit 共用
+ *      `./blocked.js` 一份，避免两份声明对同一件事说两种话。
  */
 import { createKernelTool } from '../factory.js'
+import { blockedReasonText, shapeBlocked } from './blocked.js'
+import { spillUnreadableReason, unpackSpill } from './spill.js'
 
 /**
  * 本工具自己的内核调用上限。
@@ -69,12 +79,25 @@ export function archGapToolSpec({ backend, projectRoot, timeoutMs = 300_000 }) {
 /**
  * 内容断言：差距清单必须建立在"目标架构真的在场"的前提上。
  *
- * @param {any} result 内核返回体
+ * 先解 spill 信封，再判 blocked，最后才看 gaps——顺序反了，两种信封都会被
+ * 误判成「内核没有产出差距清单」。
+ *
+ * @param {any} raw 内核返回体（可能是 spill 信封）
  * @returns {{ ok: boolean, reason?: string, summary?: string }}
  */
-export function assertArchGap(result) {
+export function assertArchGap(raw) {
+  const read = unpackSpill(raw)
+  if (read.kind === 'unreadable') {
+    return { ok: false, reason: spillUnreadableReason(read, '架构差距分析结果') }
+  }
+  const result = read.value
   if (!isObject(result)) {
     return { ok: false, reason: '内核返回的不是结构化对象，无法判断差距分析是否真的跑过' }
+  }
+
+  // 前置闸门拒绝：原样透传闸门、内核原文与 consumer 动作，按失败处理。
+  if (result.status === 'blocked') {
+    return { ok: false, reason: blockedReasonText(result, '架构差距') }
   }
 
   // 内核明确报错：最常见的是"项目尚未设置目标架构"。
@@ -136,30 +159,61 @@ export function assertArchGap(result) {
 
 /**
  * 渲染：差距清单 + 对齐度，附上驱动它的图谱规模。
- * @param {any} result
+ *
+ * 与 assert 同一套双信封：先解 spill，再处理 blocked，最后才是差距清单。
+ * 数字缺失时说「未提供」，不写 `?`——占位符和「0 条」一样会被当成结论。
+ *
+ * @param {any} raw 内核返回体（可能是 spill 信封）
  * @returns {Array<{ type: string, text: string }>}
  */
-export function renderArchGap(result) {
-  const summary = isObject(result?.summary) ? result.summary : {}
-  const alignment = isObject(result?.alignment) ? result.alignment : {}
-  const stats = isObject(result?.graph_stats) ? result.graph_stats : {}
+export function renderArchGap(raw) {
+  const read = unpackSpill(raw)
+  if (read.kind === 'unreadable') {
+    return [{ type: 'text', text: spillUnreadableReason(read, '架构差距分析结果') }]
+  }
+  const result = read.value
+  if (!isObject(result)) {
+    return [{ type: 'text', text: '架构差距分析未返回结构化结果，本次不可评。' }]
+  }
+  if (result.status === 'blocked') {
+    return [{
+      type: 'text',
+      text: shapeBlocked(result, {
+        subject: '架构差距分析',
+        missing: '本次没有差距清单',
+        retry: 'coderef_arch_gap',
+      }),
+    }]
+  }
+  if (result.ok !== true) {
+    const why = typeof result.summary === 'string' && result.summary.length > 0
+      ? result.summary
+      : (typeof result.error === 'string' && result.error.length > 0 ? result.error : '内核未说明原因')
+    return [{ type: 'text', text: `架构差距分析未产出清单：${why}` }]
+  }
+
+  const summary = isObject(result.summary) ? result.summary : {}
+  const alignment = isObject(result.alignment) ? result.alignment : {}
+  const stats = isObject(result.graph_stats) ? result.graph_stats : {}
   const lines = []
 
+  const total = Number.isFinite(summary.total) ? summary.total : null
+  lines.push(total === null
+    ? '架构差距：内核没有给出差距总数，本次不可评。'
+    : `架构差距 ${total} 条：high ${summary.high ?? 0} / medium ${summary.medium ?? 0} / low ${summary.low ?? 0}`)
+  const show = value => (Number.isFinite(value) ? value : '未提供')
   lines.push(
-    `架构差距 ${summary.total ?? '?'} 条：high ${summary.high ?? 0} / medium ${summary.medium ?? 0} / low ${summary.low ?? 0}`,
-  )
-  lines.push(
-    `对齐度：角色覆盖 ${alignment.role_coverage ?? '?'}，模块归属 ${alignment.module_assigned ?? '?'}`
-    + `（生产模块 ${alignment.modules_production ?? '?'} 个，依据 ${stats.calls_edges ?? '?'} 条调用边）`,
+    `对齐度：角色覆盖 ${show(alignment.role_coverage)}，模块归属 ${show(alignment.module_assigned)}`
+    + `（生产模块 ${show(alignment.modules_production)} 个，依据 ${show(stats.calls_edges)} 条调用边）`,
   )
 
-  const gaps = Array.isArray(result?.gaps) ? result.gaps : []
+  const gaps = Array.isArray(result.gaps) ? result.gaps : []
   if (gaps.length > 0) {
     lines.push('')
     for (const gap of gaps.slice(0, 40)) {
       const where = gap?.module ?? gap?.role_id ?? gap?.flow_id ?? ''
       const detail = gap?.detail ?? gap?.reason ?? gap?.hint ?? ''
-      lines.push(`- [${gap?.severity ?? '?'}] ${gap?.type ?? '差距'}${where ? ` · ${where}` : ''}：${detail}`)
+      lines.push(`- [${gap?.severity ?? '未标注'}] ${gap?.type ?? '差距'}${where ? ` · ${where}` : ''}：${detail}`)
     }
     if (gaps.length > 40) lines.push(`…另有 ${gaps.length - 40} 条差距未列出`)
   }
@@ -167,7 +221,7 @@ export function renderArchGap(result) {
   if (summary.unassigned_total !== undefined && summary.unassigned_total > 0) {
     lines.push('')
     lines.push(
-      `游离/未建模模块 ${summary.unassigned_total} 个（真游离 ${summary.unassigned_free ?? '?'}、未建模 ${summary.unassigned_unmodeled ?? '?'}）`,
+      `游离/未建模模块 ${summary.unassigned_total} 个（真游离 ${show(summary.unassigned_free)}、未建模 ${show(summary.unassigned_unmodeled)}）`,
     )
   }
 

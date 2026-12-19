@@ -173,7 +173,12 @@ console.log('\n# 3. coderef_dispatch_report —— 信封 / 落盘')
         envelope: { verdict: '调度完成：probe 链 3 步', usable_for_decisions: true },
         step_index: [{ id: 's1', status: 'completed' }],
       }), 'utf8')
-      const spilled = tool(dispatchReportToolSpec, { status: 'ok', file_path: spillFile, chars: 9999 })
+      // 内核真实的落盘信封只有 {note,file_path,chars} 三个键（不带 status）。
+      const spilled = tool(dispatchReportToolSpec, {
+        note: '结果较大，已落盘（避免 MCP 转义膨胀）。请用 Read 读取文件内容。',
+        file_path: spillFile,
+        chars: 9999,
+      })
       const outcome = await spilled.call({ task_id: 'abc' })
       assert.equal(outcome.isError, false)
       assert.match(textOf(outcome), /调度完成：probe 链 3 步/)
@@ -200,7 +205,11 @@ console.log('\n# 3. coderef_dispatch_report —— 信封 / 落盘')
         envelope: { verdict: '链完成 3 步', usable_for_decisions: true },
         step_index: [{ id: 's1' }],
       }), 'utf8')
-      const text = shapeDispatchReport({ status: 'ok', file_path: spillFile, chars: 9999 })
+      const text = shapeDispatchReport({
+        note: '结果较大，已落盘（避免 MCP 转义膨胀）。请用 Read 读取文件内容。',
+        file_path: spillFile,
+        chars: 9999,
+      })
       assert.match(text, /链完成 3 步/)
       assert.doesNotMatch(text, /请用 read/)
     })
@@ -361,6 +370,44 @@ console.log('\n# 7. coderef_target_adopt —— 采纳状态字段')
   await check('status 缺失 / 计数不符被拒绝', () => {
     assert.equal(assertTargetAdopt({ ...answer, status: undefined }).ok, false)
     assert.equal(assertTargetAdopt({ ...answer, adopted_count: 2 }).ok, false)
+  })
+}
+
+console.log('\n# 7b. coderef_target_adopt —— 协议层 spill 信封')
+{
+  const answer = {
+    status: 'completed', adopted: [{ module: 'a', monitored: 'free', fan_in: 0, entry: false }],
+    adopted_count: 1, remaining_free: 0, remaining_unmodeled: 2,
+    role_id: 'core', role_name: '核心', target_arch: { version: '1' }, path: '/p/.coderef/target_arch.json',
+    dry_run: false,
+  }
+  const spill = (payload) => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderef-adopt-spill-'))
+    process.on('exit', () => rmSync(dir, { recursive: true, force: true }))
+    const file = join(dir, 'result.json')
+    writeFileSync(file, typeof payload === 'string' ? payload : JSON.stringify(payload), 'utf8')
+    return { note: '结果较大，已落盘', file_path: file, chars: 9000 }
+  }
+
+  await check('可读 spill：断言解包后通过，并渲染采纳结果', async () => {
+    const { call } = tool(targetAdoptToolSpec, spill(answer))
+    const outcome = await call({ dry_run: false })
+    assert.equal(outcome.isError, false, textOf(outcome))
+    assert.match(textOf(outcome), /纳入 1 个模块/)
+    assert.doesNotMatch(textOf(outcome), /result\.json/)
+  })
+  await check('信封读不回：fail-closed 并写明路径', async () => {
+    const { call } = tool(targetAdoptToolSpec, { note: '结果较大', file_path: '/nonexistent/adopt/result_missing.json', chars: 9000 })
+    const outcome = await call({})
+    assert.equal(outcome.isError, true)
+    assert.match(textOf(outcome), /result_missing\.json/)
+    assert.match(textOf(outcome), /读不回/)
+  })
+  await check('载荷是 error：按内核原文渲染「采纳未执行」，不是「未知 status」', () => {
+    const verdict = assertTargetAdopt(spill({ status: 'error', error: '目标架构文件损坏，无法写入' }))
+    assert.equal(verdict.ok, true, '内核明确报错是诚实失败，不是未知形状')
+    assert.match(verdict.summary, /目标架构文件损坏/)
+    assert.doesNotMatch(verdict.summary, /未知 status/)
   })
 }
 

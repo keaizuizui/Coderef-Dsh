@@ -75,11 +75,19 @@ const TIER_LABEL = { L0: '决策', L1: '约束', L2: '课题' }
 export function renderDigest(set) {
   const lines = ['[coderef-dsh · 项目意图]']
   if (set.missing) {
-    lines.push(`未找到意图目录 ${set.dir}：当前没有任何已确认意图，不要假设存在约束。`)
+    // 缺目录时只说「没有意图」等于把下一步藏起来：用户不知道该建在哪、该建什么。
+    // 给一条能直接跑的命令，并说清它只建草案（不会替人确认约束）。
+    lines.push(
+      `未找到意图目录 ${set.dir}：当前没有任何已确认意图，不要假设存在约束。`
+      + '要开始沉淀意图，先跑 `node scripts/intent-init.mjs`（只建 intent/.proposals/ 草案，不会生成 confirmed）。',
+    )
     return lines.join('\n')
   }
   if (set.records.length === 0) {
-    lines.push(`意图目录 ${set.dir} 为空：当前没有任何已确认意图。`)
+    lines.push(
+      `意图目录 ${set.dir} 为空：当前没有任何已确认意图。`
+      + '可以先用 `node scripts/intent-init.mjs` 建一份课题草案，再由人补全并确认。',
+    )
     return lines.join('\n')
   }
 

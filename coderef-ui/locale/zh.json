@@ -78,6 +78,8 @@
     "canvasList.modeHeuristic": "启发式",
     "canvasList.modeUnknown": "口径未知",
     "canvasList.openFailed": "打开失败：",
-    "canvasList.counts": "板 {boards} · 卡 {cards} · 方向 {arrows}"
+    "canvasList.countsBoard": "板 {boards} · 卡 {cards} · 方向 {arrows}",
+    "canvasList.countsFlow": "泳道 {lanes} · 节点 {nodes} · 连线 {edges}",
+    "canvasList.countsArch": "角色 {roles} · 模块 {modules} · 违规 {violations}"
   }
 }

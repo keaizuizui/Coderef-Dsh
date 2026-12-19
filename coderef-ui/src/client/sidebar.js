@@ -44,7 +44,11 @@ const COPIES = {
   'assistant.sending': '正在问…',
   'assistant.sent': '已发出，助理回来后会更新这里。',
   'assistant.sendFailed': '没发出去，可能这个会话没连上。',
-  'assistant.dreamStandingBy': '梦在后台自己醒着，每 6 小时整理一次。它攒到值得说的事，就会出现在这里。',
+  // 间隔以 Host 的实际默认为准：resident/dream.js 的 minIntervalMs 缺省 2 小时
+  // （index.js 传 dreamAutoIntervalMs，缺省 7200000）。写「每 6 小时」是内核
+  // dream job 自己的节奏，不是宿主这一层叫醒的频率——两者混写会让人以为
+  // 「配了 2 小时也不生效」。
+  'assistant.dreamStandingBy': '梦在后台自己醒着，默认每 2 小时整理一次（dreamAutoIntervalMs 可调）。它攒到值得说的事，就会出现在这里。',
   'assistant.fetchMemoryPrompt': '请调用 coderef_operation_memory 取回这个项目的记忆，然后用人话说你注意到什么。不要读文件、不要跑命令。',
   'assistant.fetchMemoryBusy': '正在取…',
   'assistant.confirmPrompt': '先把「{title}」的原文给我看。我看过后再告诉你我的称呼，你把确认人写成我本人，不要替我写。',

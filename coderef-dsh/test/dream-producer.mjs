@@ -225,6 +225,41 @@ await check('读不到草稿数量时也不猜 0：本轮不生成并计入失�
   assert.equal(producer.status().failures, 1)
 })
 
+await check('失败不消耗预算：lastDraftAt / draftsToday 不动，due() 仍给出草稿', async () => {
+  const backend = fakeKernel({ run: () => ({ status: 'error', error: 'kernel exploded' }) })
+  const producer = producerFor(backend, {
+    drafts: true, evalReplay: false, draftIntervalMs: 6 * 3600_000, maxPerSession: 2, maxPerDay: 2,
+  })
+  clock += 24 * 3600_000
+  assert.equal(await producer.maybeProduce(), false)
+  assert.equal(producer.status().failures, 1)
+  assert.equal(producer.status().draftsToday, 0, '失败不算今天做过一份')
+  assert.equal(producer.status().sessionDrafts, 0, '失败不占会话预算')
+  assert.deepEqual(producer.due(), { job: DRAFT_JOBS[0], kind: 'draft' },
+    '失败后下一个间隔仍应给出草稿，而不是被当成「刚跑过」')
+})
+
+await check('评估回放失败同样不消耗 24h 预算', async () => {
+  const backend = fakeKernel({ run: () => ({ status: 'error', error: 'eval failed' }) })
+  const producer = producerFor(backend, { drafts: false, evalReplay: true, evalIntervalMs: 24 * 3600_000 })
+  clock += 24 * 3600_000
+  assert.equal(await producer.maybeProduce(), false)
+  assert.equal(producer.status().lastStatus, 'error')
+  assert.deepEqual(producer.due(), { job: 'eval_replay', kind: 'eval' },
+    '失败不该把下一次评估推后 24h')
+})
+
+await check('忙碌门：宿主忙时整拍让位，连草稿数都不问', async () => {
+  const backend = fakeKernel()
+  const producer = producerFor(backend, {
+    drafts: true, evalReplay: false, draftIntervalMs: 0, busy: () => '自动审计正在跑',
+  })
+  clock += 24 * 3600_000
+  assert.equal(await producer.maybeProduce(), false)
+  assert.equal(backend.calls.length, 0, '忙碌时不该发任何内核请求')
+  assert.equal(producer.status().lastStatus, '')
+})
+
 console.log('\n# 开关')
 
 await check('两个开关都关时什么都不做（不构造、不调内核）', async () => {

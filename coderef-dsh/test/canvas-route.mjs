@@ -332,6 +332,138 @@ await check('18. 会话根解析器：读 ctx.sessions 的 header.cwd；缺失/�
   assert.match(noId.reason, /没有带会话 id/)
 })
 
+console.log('\n# 三种画布格式：board / flow / arch')
+{
+  /** 流程图：`const DATA` + `const CANVAS`（内核 canvas_engine 的真实产物形状）。 */
+  const flowHtml = ({ lanes = 2, nodes = 7, edges = 9, title = 'CodeRef · 流程图' } = {}) => {
+    const data = {
+      canvas: { type: 'flow', title, width: 3000, height: 2000 },
+      nodes: Array.from({ length: nodes }, (_, i) => ({ id: `n${i}` })),
+      edges: Array.from({ length: edges }, (_, i) => ({ id: `e${i}` })),
+      lanes: Array.from({ length: lanes }, (_, i) => ({ id: `l${i}`, name: `泳道${i}` })),
+      meta: {},
+    }
+    return `<!DOCTYPE html><html><head><!-- coderef-canvas:feedfacefeedface --></head><body>`
+      + `\n<script>\nconst DATA = ${JSON.stringify(data)};\nconst CANVAS = DATA.canvas || {};\n</script></body></html>`
+  }
+
+  /** 架构视图：`window.__ARCH_DATA__`，计数在 modules_graph 里。 */
+  const archHtml = ({ roles = 3, modules = 12, violations = 2 } = {}) => {
+    const data = {
+      project: 'demo-project',
+      summary: {},
+      framework: {},
+      modules_graph: {
+        roles: Array.from({ length: roles }, (_, i) => ({ id: `r${i}` })),
+        flows: [],
+        modules: Array.from({ length: modules }, (_, i) => ({ id: `m${i}` })),
+        violations: Array.from({ length: violations }, (_, i) => ({ from: 'a', to: 'b' })),
+        gaps: [],
+      },
+      meta: { generated_at: '2026-12-19 10:00:00' },
+    }
+    return `<!DOCTYPE html><html><body>`
+      + `<script>window.__ARCH_DATA__ = ${JSON.stringify(data)};</script>`
+      + `<script>const data = window.__ARCH_DATA__ || devData;</script></body></html>`
+  }
+
+  await check('19. 业务画布：认 boardById，返回 format=board 与板/卡/方向', () => {
+    const parsed = parseCanvasHtml(canvasHtml({ boards: 5, cards: 35, arrows: 6 }))
+    assert.equal(parsed.ok, true)
+    assert.equal(parsed.format, 'board')
+    assert.equal(parsed.data.boards.length, 5)
+  })
+
+  await check('20. 流程图：认 const CANVAS，计数泳道/节点/连线', () => {
+    const parsed = parseCanvasHtml(flowHtml({ lanes: 3, nodes: 11, edges: 14 }))
+    assert.equal(parsed.ok, true)
+    assert.equal(parsed.format, 'flow')
+    assert.equal(parsed.data.nodes.length, 11)
+
+    const flowRoot = mkdtempSync(join(tmpdir(), 'coderef-canvas-flow-'))
+    process.on('exit', () => rmSync(flowRoot, { recursive: true, force: true }))
+    const dir = join(flowRoot, '.coderef', 'canvas')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'flow.html'), flowHtml({ lanes: 3, nodes: 11, edges: 14 }))
+    const entry = listCanvases({ projectRoot: flowRoot }).files[0]
+    assert.equal(entry.parseOk, true)
+    assert.equal(entry.format, 'flow')
+    assert.equal(entry.lanes, 3)
+    assert.equal(entry.nodes, 11)
+    assert.equal(entry.edges, 14)
+    assert.equal(entry.title, 'CodeRef · 流程图')
+    assert.equal('boards' in entry, false, '流程图不该编一个板数')
+    assert.equal('mode' in entry, false, '流程图没有口径字段')
+  })
+
+  await check('21. 架构视图：认 window.__ARCH_DATA__，计数角色/模块/违规', () => {
+    const parsed = parseCanvasHtml(archHtml({ roles: 4, modules: 20, violations: 3 }))
+    assert.equal(parsed.ok, true)
+    assert.equal(parsed.format, 'arch')
+
+    const archRoot = mkdtempSync(join(tmpdir(), 'coderef-canvas-arch-'))
+    process.on('exit', () => rmSync(archRoot, { recursive: true, force: true }))
+    const dir = join(archRoot, '.coderef', 'canvas')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'arch.html'), archHtml({ roles: 4, modules: 20, violations: 3 }))
+    const entry = listCanvases({ projectRoot: archRoot }).files[0]
+    assert.equal(entry.format, 'arch')
+    assert.equal(entry.roles, 4)
+    assert.equal(entry.modules, 20)
+    assert.equal(entry.violations, 3)
+    assert.equal(entry.title, 'demo-project')
+  })
+
+  await check('22. JSON 用括号配对提取：值里出现 } 或 { 不会截断', () => {
+    // 花括号放在字符串值里：切法若只找固定分隔符，就会在这里提前截断。
+    const openBrace = String.fromCharCode(123)
+    const closeBrace = String.fromCharCode(125)
+    const title = `闭合 ${closeBrace} 与 ${openBrace} 花括号都算字符串`
+    const data = {
+      title, mode: 'declared', boards: [{ id: `b${closeBrace}` }], cards: [], arrows: [],
+    }
+    const html = '\n<script>\nconst DATA = ' + JSON.stringify(data) + ';\nconst boardById = new Map()\n</script>'
+    const parsed = parseCanvasHtml(html)
+    assert.equal(parsed.ok, true, parsed.reason)
+    assert.equal(parsed.format, 'board')
+    assert.equal(parsed.data.title, title)
+  })
+
+  await check('23. 反例：普通 HTML 不是画布（parseOk:false，也不编 0）', () => {
+    const plain = '<!doctype html><html><body><h1>普通页面</h1></body></html>'
+    const parsed = parseCanvasHtml(plain)
+    assert.equal(parsed.ok, false)
+    assert.match(parsed.reason, /没有嵌入数据/)
+
+    const plainRoot = mkdtempSync(join(tmpdir(), 'coderef-canvas-plain-'))
+    process.on('exit', () => rmSync(plainRoot, { recursive: true, force: true }))
+    const dir = join(plainRoot, '.coderef', 'canvas')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'plain.html'), plain)
+    const entry = listCanvases({ projectRoot: plainRoot }).files[0]
+    assert.equal(entry.parseOk, false)
+    assert.equal('format' in entry, false)
+  })
+
+  await check('24. 反例：流程图缺 nodes/edges、架构缺 modules_graph 都被判为读不出来', () => {
+    const badFlow = `\nconst DATA = ${JSON.stringify({ canvas: { title: 'x' }, lanes: [] })};\nconst CANVAS = DATA.canvas || {};`
+    const flow = parseCanvasHtml(badFlow)
+    assert.equal(flow.ok, false)
+    assert.match(flow.reason, /nodes\/edges/)
+
+    const badArch = `window.__ARCH_DATA__ = ${JSON.stringify({ project: 'x', modules_graph: { roles: [] } })};`
+    const arch = parseCanvasHtml(badArch)
+    assert.equal(arch.ok, false)
+    assert.match(arch.reason, /modules_graph.*modules|modules_graph.*violations|modules_graph\./)
+  })
+
+  await check('25. 反例：只有 DATA 但没有 boardById/CANVAS 的页面不被当成画布', () => {
+    const parsed = parseCanvasHtml(`\nconst DATA = ${JSON.stringify({ boards: [], cards: [] })};\nconsole.log(DATA)`)
+    assert.equal(parsed.ok, false)
+    assert.match(parsed.reason, /boardById|CANVAS/)
+  })
+}
+
 console.log(`\n${passed} checks passed`)
 
 /** 直接调用 handler，收集状态码/头/JSON 正文。 */

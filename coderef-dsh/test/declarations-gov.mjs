@@ -429,6 +429,76 @@ console.log('\n# gov_issues: 注入素材')
   })
 }
 
+console.log('\n# gov_issues: 协议层 spill 信封必须先解包')
+{
+  /** 把载荷写成真实文件，返回内核那种信封。 */
+  const spillEnvelope = (payload) => {
+    const dir = mkdtempSync(join(tmpdir(), 'coderef-gov-spill-'))
+    const file = join(dir, 'result.json')
+    writeFileSync(file, typeof payload === 'string' ? payload : JSON.stringify(payload), 'utf8')
+    return { note: '结果较大，已落盘（避免 MCP 转义膨胀）。请用 Read 读取文件内容。', file_path: file, chars: 12560 }
+  }
+
+  const readable = spillEnvelope(ISSUES_WITH_ITEMS)
+  await check('可读 spill：断言解包后通过，不把「已落盘」当成没回答', () => {
+    const verdict = assertGovIssues(readable)
+    assert.equal(verdict.ok, true, verdict.reason)
+    assert.match(verdict.summary, /在途工作项 2 项/)
+  })
+  await check('可读 spill：渲染读的是载荷而不是信封', () => {
+    const text = shapeIssues(readable)
+    assert.match(text, /游离模块 util\.py/)
+    assert.doesNotMatch(text, /file_path|result\.json/)
+  })
+  await check('可读 spill：注入素材能取到载荷', () => {
+    assert.match(govIssuesDigest(readable), /在途工作项 2 项/)
+  })
+  await check('可读 spill：走工厂后模型看到的是工作项而不是落盘路径', async () => {
+    const { call } = tool(govIssuesToolSpec, readable)
+    const outcome = await call({ view: 'open' })
+    assert.equal(outcome.isError, false)
+    assert.match(outcome.content[0].text, /游离模块 util\.py/)
+    assert.doesNotMatch(outcome.content[0].text, /mcp_out|result\.json/)
+  })
+
+  const missing = { note: '结果较大，已落盘', file_path: '/nonexistent/coderef/result_missing.json', chars: 9000 }
+  await check('路径不存在：fail-closed 且理由里写明路径', () => {
+    const verdict = assertGovIssues(missing)
+    assert.equal(verdict.ok, false)
+    assert.match(verdict.reason, /result_missing\.json/)
+    assert.match(verdict.reason, /读不回/)
+    assert.doesNotMatch(verdict.reason, /内核没有以 ok:true 回答/)
+  })
+  await check('路径不存在：工厂把路径作为拒绝理由交给模型', async () => {
+    const { call } = tool(govIssuesToolSpec, missing)
+    const outcome = await call({ view: 'open' })
+    assert.equal(outcome.isError, true)
+    assert.match(outcome.content[0].text, /result_missing\.json/)
+  })
+  await check('路径不存在：注入链路这一轮不注入（不编造「没有问题」）', () => {
+    assert.equal(govIssuesDigest(missing), '')
+  })
+
+  await check('载荷是 error：解包后把内核的错误原因透传，不报成「没回答」', () => {
+    const failed = spillEnvelope({ ok: false, error: '治理库被另一个进程锁住，本次查询未完成' })
+    const verdict = assertGovIssues(failed)
+    assert.equal(verdict.ok, false)
+    assert.match(verdict.reason, /治理库被另一个进程锁住/)
+    assert.doesNotMatch(verdict.reason, /内核没有以 ok:true 回答/)
+  })
+  await check('载荷是坏 JSON：fail-closed 并写明路径', () => {
+    const broken = spillEnvelope('{ this is not json')
+    const verdict = assertGovIssues(broken)
+    assert.equal(verdict.ok, false)
+    assert.match(verdict.reason, /result\.json/)
+  })
+  await check('真实返回体自带 file_path 时不当信封：仍按原答案判定', () => {
+    const inline = { ...ISSUES_WITH_ITEMS, file_path: '/project/report.html' }
+    const verdict = assertGovIssues(inline)
+    assert.equal(verdict.ok, true, verdict.reason)
+  })
+}
+
 console.log('\n# gov_transition: 非法流转要显式报错')
 {
   const { call } = tool(govTransitionToolSpec, TRANSITION_ILLEGAL)

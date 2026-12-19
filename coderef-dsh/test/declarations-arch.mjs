@@ -703,6 +703,120 @@ console.log('\n# declarations: arch_gap treats a missing target architecture as 
   })
 }
 
+console.log('\n# declarations: arch_gap 的两层信封（spill → blocked）')
+
+/** 造一份真实落盘的内核答案，返回协议层信封。 */
+function spillEnvelope(payload) {
+  const dir = mkdtempSync(join(tmpdir(), 'coderef-arch-spill-'))
+  const file = join(dir, 'result.json')
+  writeFileSync(file, typeof payload === 'string' ? payload : JSON.stringify(payload), 'utf8')
+  return { note: '结果较大，已落盘（避免 MCP 转义膨胀）。请用 Read 读取文件内容。', file_path: file, chars: 20480 }
+}
+
+{
+  const envelope = spillEnvelope(ARCH_GAP_OK)
+  const { call, spec } = tool(archGapToolSpec, envelope)
+  const outcome = await call({})
+
+  await check('可读 spill：差距分析通过断言（不报「未产出清单」）', () => {
+    assert.equal(outcome.isError, false)
+  })
+  await check('可读 spill：渲染读的是载荷，差距与对齐度都在', () => {
+    assert.match(textOf(outcome), /差距 2 条/)
+    assert.match(textOf(outcome), /角色覆盖 0\.75/)
+  })
+  await check('可读 spill：渲染不出现 ? 占位符', () => {
+    assert.doesNotMatch(textOf(outcome), /\?/)
+    assert.doesNotMatch(spec.render(envelope).map(block => block.text).join('\n'), /\?/)
+  })
+
+  const missing = { note: '结果较大，已落盘', file_path: '/nonexistent/arch/result_missing.json', chars: 20480 }
+  const { call: missingCall } = tool(archGapToolSpec, missing)
+  const missingOutcome = await missingCall({})
+  await check('信封读不回：fail-closed 并写明路径', () => {
+    assert.equal(missingOutcome.isError, true)
+    assert.match(textOf(missingOutcome), /result_missing\.json/)
+    assert.match(textOf(missingOutcome), /读不回/)
+    assert.doesNotMatch(textOf(missingOutcome), /未产出清单/)
+  })
+}
+
+/** 内核前置闸门拒绝：字段名与 `preconditions.blocked_result()` 一致。 */
+const ARCH_GAP_BLOCKED = {
+  status: 'blocked',
+  tool: 'coderef_arch_gap',
+  gate: 'G-E',
+  reason: '项目记忆契约未恢复，差距分析不执行',
+  envelope: {
+    blocked_by: [{ id: 'G-E', human: '项目已安装记忆契约，但本会话还没 recover' }],
+    owner_actions: { consumer: ['coderef_memory(action=recover)'] },
+  },
+}
+
+{
+  const { call, spec } = tool(archGapToolSpec, ARCH_GAP_BLOCKED)
+  const outcome = await call({})
+
+  await check('blocked：判为未通过，不把闸门拒绝当成差距清单', () => {
+    assert.equal(outcome.isError, true)
+  })
+  await check('blocked：理由带闸门、内核原文与 consumer 下一步', () => {
+    const text = textOf(outcome)
+    assert.match(text, /status=blocked/)
+    assert.match(text, /G-E/)
+    assert.match(text, /项目已安装记忆契约/)
+    assert.match(text, /coderef_memory\(action=recover\)/)
+  })
+  await check('blocked：渲染与 audit 同一份话术（未执行 / 不可评 / 不是落盘结果）', () => {
+    const text = spec.render(ARCH_GAP_BLOCKED).map(block => block.text).join('\n')
+    assert.match(text, /架构差距分析未执行/)
+    assert.match(text, /本次没有差距清单，不可评/)
+    assert.match(text, /不是落盘结果/)
+    assert.match(text, /项目已安装记忆契约/)
+    assert.doesNotMatch(text, /\?/)
+  })
+  await check('blocked 与 audit 共用同一个实现', async () => {
+    const { blockedReasonText } = await import('../src/tools/declarations/audit.js')
+    const shared = await import('../src/tools/declarations/blocked.js')
+    assert.equal(blockedReasonText, shared.blockedReasonText)
+    assert.match(blockedReasonText(ARCH_GAP_BLOCKED, '架构差距'), /status=blocked/)
+  })
+}
+
+{
+  const envelope = spillEnvelope(ARCH_VERIFY_OK)
+  const { call } = tool(archVerifyToolSpec, envelope)
+  const outcome = await call({})
+  await check('arch_verify 可读 spill：解包后给出对齐度', () => {
+    assert.equal(outcome.isError, false, textOf(outcome))
+    assert.match(textOf(outcome), /架构对齐度/)
+  })
+  const missing = { note: '结果较大', file_path: '/nonexistent/verify/result_missing.json', chars: 9000 }
+  const { call: missingCall } = tool(archVerifyToolSpec, missing)
+  const missingOutcome = await missingCall({})
+  await check('arch_verify 信封读不回：fail-closed 并写明路径', () => {
+    assert.equal(missingOutcome.isError, true)
+    assert.match(textOf(missingOutcome), /result_missing\.json/)
+  })
+}
+
+{
+  const envelope = spillEnvelope(FLOW_VERIFY_OK)
+  const { call } = tool(flowVerifyToolSpec, envelope)
+  const outcome = await call({ entry: 'core.main', steps: ['analyze'] })
+  await check('flow_verify 可读 spill：解包后给出步骤核对', () => {
+    assert.equal(outcome.isError, false, textOf(outcome))
+    assert.match(textOf(outcome), /期望步骤/)
+  })
+  const missing = { note: '结果较大', file_path: '/nonexistent/flow/result_missing.json', chars: 9000 }
+  const { call: missingCall } = tool(flowVerifyToolSpec, missing)
+  const missingOutcome = await missingCall({ entry: 'core.main', steps: ['analyze'] })
+  await check('flow_verify 信封读不回：fail-closed 并写明路径', () => {
+    assert.equal(missingOutcome.isError, true)
+    assert.match(textOf(missingOutcome), /result_missing\.json/)
+  })
+}
+
 console.log('\n# declarations: flow_verify tells "no graph" apart from "no such entry"')
 
 {

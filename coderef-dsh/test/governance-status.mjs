@@ -69,17 +69,72 @@ await check('默认配置 → 注入说清两道防线各管什么、都没开�
   assert.equal(text.split('\n').filter(line => line.startsWith('[治理]') || line.startsWith('[禁令]')).length, 2, '恰好两行')
 })
 
-await check('显式 roleGuards:true + roles → 注入说清两道防线都开着，且 auditor 会话收到该注入', async () => {
-  const app = await boot({ roleGuards: true, governance: true, roles: { auditor: 'auditor' } })
+await check('显式 roleGuards:true + governance:true + confirm=review + roles → 两道防线都开着，且 auditor 会话收到该注入', async () => {
+  const app = await boot({ roleGuards: true, governance: true, confirm: 'review', roles: { auditor: 'auditor' } })
   const auditor = { session: { id: 'auditor' }, role: 'auditor' }
   assert.equal(auditor.session.id, 'auditor', '使用 auditor 会话，而不是匿名会话')
   const text = await app.inject(auditor)
   const govLine = text.split('\n').find(line => line.startsWith('[治理]'))
   assert.match(govLine, /只有指定身份能动指定工具/)
   assert.match(govLine, /进下一步必须你点头/)
+  assert.match(govLine, /confirm=review/)
   assert.doesNotMatch(govLine, /想打开的话说一声/, '都开时不再劝人打开')
   assert.doesNotMatch(text, /默认治理开关未启用/, '两个开关都开时不得报降级')
 })
+
+console.log('\n# S1b confirm 注入：配置写的是什么 vs 实际会怎样')
+{
+  const line = (status) => renderGovernanceStatus(status).split('\n')[0]
+
+  await check('auto：显式写 confirm=auto，不说「必须你点头」', () => {
+    const text = line({ roleGuards: false, governance: false, confirm: 'auto', roleSystem: false, bans: { ok: true, entries: [] } })
+    assert.match(text, /不用你点头也能进下一步/)
+    assert.match(text, /confirm=auto/)
+    assert.doesNotMatch(text, /必须你点头/)
+  })
+
+  await check('review + 已配角色：说「必须你点头」并标明认出人', () => {
+    const text = line({ roleGuards: false, governance: false, confirm: 'review', roleSystem: true, bans: { ok: true, entries: [] } })
+    assert.match(text, /进下一步必须你点头/)
+    assert.match(text, /confirm=review，已配角色/)
+    assert.doesNotMatch(text, /实际等同 auto/)
+  })
+
+  await check('review 未配角色：如实写「实际等同 auto」（这是低风险口径，不改守卫）', () => {
+    const text = line({ roleGuards: false, governance: false, confirm: 'review', roleSystem: false, bans: { ok: true, entries: [] } })
+    assert.match(text, /实际等同 auto/)
+    assert.match(text, /未配角色/)
+    assert.doesNotMatch(text, /已配角色/)
+    assert.doesNotMatch(text, /会等你/)
+  })
+
+  await check('strict + 已配角色：说「AI 不能代签」', () => {
+    const text = line({ roleGuards: false, governance: false, confirm: 'strict', roleSystem: true, bans: { ok: true, entries: [] } })
+    assert.match(text, /AI 不能代签/)
+    assert.match(text, /confirm=strict/)
+  })
+
+  await check('strict 未配角色：说清这道闸会拒绝所有推进，并给出修法', () => {
+    const text = line({ roleGuards: false, governance: false, confirm: 'strict', roleSystem: false, bans: { ok: true, entries: [] } })
+    assert.match(text, /拒绝所有推进/)
+    assert.match(text, /roles/)
+    assert.match(text, /confirm=strict，未配角色/)
+  })
+
+  await check('真 apply：review 未配 roles 时注入行写的是实际状态', async () => {
+    const text = await (await boot({ confirm: 'review' })).inject()
+    const govLine = text.split('\n').find(line => line.startsWith('[治理]'))
+    assert.match(govLine, /confirm=review，未配角色/)
+    assert.match(govLine, /实际等同 auto/)
+  })
+
+  await check('真 apply：review + roles 时注入行写「已配角色」', async () => {
+    const text = await (await boot({ confirm: 'review', roles: { auditor: 'auditor' } })).inject()
+    const govLine = text.split('\n').find(line => line.startsWith('[治理]'))
+    assert.match(govLine, /confirm=review，已配角色/)
+    assert.doesNotMatch(govLine, /实际等同 auto/)
+  })
+}
 
 console.log('\n# S1 禁令清单不编造')
 await check('已确认 L0 的 forbid 模式进入清单；无意图 →「无生效禁令」', async () => {

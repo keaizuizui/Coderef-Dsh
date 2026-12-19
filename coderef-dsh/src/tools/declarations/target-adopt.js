@@ -13,6 +13,7 @@
  * 默认 dry_run:true：AI 不应在人未确认时改目标架构；显式传 dry_run:false 才落盘。
  */
 import { createKernelTool } from '../factory.js'
+import { spillUnreadableReason, unpackSpill } from './spill.js'
 
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -80,10 +81,19 @@ export function targetAdoptToolSpec({ backend, projectRoot, timeoutMs = 120_000 
 /**
  * 内容断言：采纳状态字段必须存在且自洽。
  *
- * @param {any} result
+ * 先解协议层 spill 信封：`adopted` 列表大时整份答案落盘，信封里没有 status /
+ * adopted_count。不先解包，正常答案会被判成「未知 status」；读不回时
+ * fail-closed，并把路径写进理由。
+ *
+ * @param {any} raw 内核返回体（可能是 spill 信封）
  * @returns {{ ok: boolean, reason?: string, summary?: string }}
  */
-export function assertTargetAdopt(result) {
+export function assertTargetAdopt(raw) {
+  const read = unpackSpill(raw)
+  if (read.kind === 'unreadable') {
+    return { ok: false, reason: spillUnreadableReason(read, '采纳结果') }
+  }
+  const result = read.value
   if (!isObject(result)) {
     return { ok: false, reason: '内核返回的不是对象，无法判断采纳是否执行' }
   }
@@ -125,10 +135,13 @@ export function assertTargetAdopt(result) {
 }
 
 /**
- * @param {any} result
+ * @param {any} raw 内核返回体（可能是 spill 信封）
  * @returns {string}
  */
-export function shapeTargetAdopt(result) {
+export function shapeTargetAdopt(raw) {
+  const read = unpackSpill(raw)
+  if (read.kind === 'unreadable') return spillUnreadableReason(read, '采纳结果')
+  const result = read.value
   if (!isObject(result)) return '采纳结果未返回。'
   if (result.status === 'error') return `采纳未执行：${result.error ?? '未知错误'}。`
   const mode = result.dry_run === true ? '预览（未落盘）' : (result.dry_run === false ? '已写入目标架构' : '落盘状态未知')
