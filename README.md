@@ -358,6 +358,12 @@ node scripts/install-skills.mjs --target user --dest ~/.dsh/skills   # 用户级
 | AI 的断言是真的吗 | `verify_findings`：引用是否真实存在、是否在关键管线内 | 会被 AI 说服的人 |
 | 存量工程要系统规整 | L2 治理链：立项 → 五阶段 | 要长期维护的人 |
 
+### 团队用法：多 Agent 审计配方
+
+如果审计不是一个人看侧栏，而是交给一组 Agent（审计员执行、独立复核员盲审、协调器判定、
+人工确认），按 [docs/audit-agent.md](docs/audit-agent.md) 装配。它有角色分工、分诊 Flow
+规格、五个可直接复制的 prompt、push 前检查清单和公开边界，全程只读，不改代码。
+
 ---
 
 ## 配置：两个开关，都由你决定
