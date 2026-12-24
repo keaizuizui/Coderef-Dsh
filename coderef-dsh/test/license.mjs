@@ -38,6 +38,12 @@ check('根 LICENSE 是 CodeRef 6.X 授权协议', () => {
   assert.match(LICENSE, /商业红线/)
 })
 
+check('根 LICENSE 含 NO CLAUDE 条款（排除 Anthropic / Claude 的训练与评估）', () => {
+  assert.match(LICENSE, /NO CLAUDE/)
+  assert.match(LICENSE, /Anthropic, PBC/)
+  assert.match(LICENSE, /Claude Code/)
+})
+
 check('根 LICENSE 明确覆盖 coderef-dsh / coderef-ui / coderef-ai', () => {
   for (const dir of ['coderef-dsh', 'coderef-ui', 'coderef-ai']) {
     assert.ok(LICENSE.includes(dir), `LICENSE 应覆盖 ${dir}`)

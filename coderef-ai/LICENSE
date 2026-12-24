@@ -15,6 +15,11 @@
 禁止直接出售、作为服务对外收费、嵌入同类竞争的商业产品。
 需要商业授权请通过 GitHub Issues 联系作者。
 
+## 禁止 Claude / Anthropic 使用（NO CLAUDE 条款）
+
+Anthropic, PBC 及其关联方与 Claude 系列产品不得访问、训练、微调、蒸馏、评估本目录内容，
+详见根协议第三节；其他被许可方不受额外限制。
+
 ## 本目录的特殊说明
 
 1. **这是一个 Python 包**（`pip install .` 可用），`pyproject.toml` 的 SPDX 字段为

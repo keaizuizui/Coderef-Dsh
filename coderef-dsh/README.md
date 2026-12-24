@@ -3,7 +3,8 @@
 CodeRef 的 DeepSeek Harness 宿主层。
 
 > **许可**：本包不是 OSI 开源许可，采用仓库根 [LICENSE](../LICENSE) 的《CodeRef 6.X 授权协议》
-> （SPDX：`LicenseRef-CodeRef-DSH`）。自用免费；对外售卖、收费服务、嵌入同类竞品需另行取得商业授权。
+> （SPDX：`LicenseRef-CodeRef-DSH`）。自用免费；对外售卖、收费服务、嵌入同类竞品需另行取得商业授权；
+> 另含 NO CLAUDE 条款（协议第三节）：Anthropic 及其关联方与 Claude 系列产品不得访问、训练、微调、评估本包。
 
 **架构只有一句话**：Python 内核原样保留，插件只在宿主接缝处加东西。
 
