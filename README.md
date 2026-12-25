@@ -269,7 +269,7 @@ coderef-dsh 变更守卫拒绝：删除测试文件（CHANGE-01）
 
 本仓不含宿主。另需一份 dsh（`apps/cli/src/bin.ts` 可运行，或 npm 发行版）。
 
-**实测版本：`0.3.0-rc.2` / `0.3.0-rc.3`**，`engines.dsh = ">=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"`（`coderef-dsh` 与 `coderef-ui` 一致，lock 同步）。npm 上目前没有 0.3.0 正式版，`latest` 就是 `0.3.0-rc.3`；区间允许 0.3.0 正式版进入的是已实测的 0.3 线，不是单独验过正式版。第一段上界写成 `<0.3.0-0` 而不是 `<0.3.0`：预发布版在 semver 里小于同名正式版，旧写法会把 `0.3.0-rc.*` 静默放行。**两个包必须一起改**——只改 Host 会出现「工具在、侧栏没了」。区间判定由 `coderef-dsh/test/host-range.mjs` 守着（与宿主同口径的 `includePrerelease: true` + `||` 并集）。
+**实测版本：`0.3.0-rc.2` / `0.3.0-rc.3`**，`engines.dsh = ">=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"`（`coderef-dsh` 与 `coderef-ui` 一致，lock 同步）。npm 上目前没有 0.3.0 正式版（截至 2026-12-25：`latest` 为 `0.3.0-rc.4`、`next` 为 `0.3.0-rc.5`、`alpha` 为 `0.4.0-alpha.1`，后者被 `<0.4.0-0` 拒绝）；`rc.4` / `rc.5` 尚未逐版真宿主复跑，只按区间语义放行；区间允许 0.3.0 正式版进入的是已实测的 0.3 线，不是单独验过正式版。第一段上界写成 `<0.3.0-0` 而不是 `<0.3.0`：预发布版在 semver 里小于同名正式版，旧写法会把 `0.3.0-rc.*` 静默放行。**两个包必须一起改**——只改 Host 会出现「工具在、侧栏没了」。区间判定由 `coderef-dsh/test/host-range.mjs` 守着（与宿主同口径的 `includePrerelease: true` + `||` 并集）。
 
 
 ### 2. 装两个插件进 profile
@@ -363,6 +363,8 @@ node scripts/install-skills.mjs --target user --dest ~/.dsh/skills   # 用户级
 如果审计不是一个人看侧栏，而是交给一组 Agent（审计员执行、独立复核员盲审、协调器判定、
 人工确认），按 [docs/audit-agent.md](docs/audit-agent.md) 装配。它有角色分工、分诊 Flow
 规格、五个可直接复制的 prompt、push 前检查清单和公开边界，全程只读，不改代码。
+
+工具返回、回合注入与事件的写法约定（三条模型公理、状态词表、输出有界并指向下一层、两套时钟、硬门 / 软门）见 [docs/agent-tool-contract.md](docs/agent-tool-contract.md)（草案）。
 
 ---
 
