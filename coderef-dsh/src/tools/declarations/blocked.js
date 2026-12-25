@@ -38,6 +38,37 @@ export function consumerActionsOf(response) {
 }
 
 /**
+ * 已知前置闸门的「一句话怎么修」：只在信封没带 consumer 动作时兜底。
+ *
+ * 内核的 owner_actions.consumer 通常已经给出可执行命令（如
+ * `coderef_operation_memory(action=recover)`）；但旧信封 / 只带 gate id 时，
+ * 模型只看到「blocked」却不知道下一步。这张表是纯数据：gate id → 一句人话 + 命令。
+ * 闸门 id 与命令来自内核 core/preconditions.py 的 GATE_META（2026-12-25 核对）。
+ */
+const GATE_FIX_HINTS = Object.freeze({
+  'G-A': '先恢复操作记忆：coderef_operation_memory(action=recover)',
+  'G-B': '先同步知识图谱：coderef_memory(action=sync, mode=incr)',
+  'G-C': '先设定目标架构：coderef_target_arch_set',
+  'G-D': '先重跑一次审计：coderef_audit',
+  'G-E': '先恢复本会话的记忆：coderef_operation_memory(action=recover)',
+})
+
+/**
+ * gate id → 一句话修复动作（支持 'G-E' 或 'G-E/G-F' 这类合并写法）；未知闸门返回 ''。
+ * @param {string} gate
+ * @returns {string}
+ */
+export function gateFixHint(gate) {
+  const raw = String(gate ?? '').trim().toUpperCase()
+  if (raw.length === 0) return ''
+  if (GATE_FIX_HINTS[raw] !== undefined) return GATE_FIX_HINTS[raw]
+  for (const part of raw.split('/')) {
+    if (GATE_FIX_HINTS[part] !== undefined) return GATE_FIX_HINTS[part]
+  }
+  return ''
+}
+
+/**
  * blocked 返回体 → 一句完整的人话原因（闸门 + 内核原文 + consumer 动作）。
  *
  * 字段来源与内核 `preconditions.blocked_result()` 一致：
@@ -66,8 +97,10 @@ export function blockedReasonText(response, subject = '结果') {
     : gateIds.join('/')
   const reason = humans.length > 0 ? humans.join('；') : '内核未说明未执行原因'
   const actions = consumerActionsOf(response)
+  const fixHint = actions.length === 0 ? gateFixHint(gate) : ''
   return `内核拒绝执行（status=blocked${gate.length > 0 ? `，闸门 ${gate}` : ''}）：${reason}`
     + (actions.length > 0 ? `；下一步：${actions.map(action => `先执行 ${action}`).join('；')}` : '')
+    + (fixHint.length > 0 ? `；下一步：${fixHint}` : '')
     + `。这不是工具故障，也不是「没有${subject}」；补齐前置动作后重试。`
 }
 
@@ -96,6 +129,13 @@ export function shapeBlocked(response, { subject = '审计', missing = '本次�
   if (actions.length > 0) {
     // 与 audit 的历史文案一致：下一步单独一行，先说动作、再说重试入口。
     lines.push(`下一步（consumer）：${actions.map(action => `先执行 ${action}`).join('；')}`)
+  } else {
+    // 信封只带 gate id、没有 consumer 动作：给一句话修复动作（纯数据，不让模型去猜）。
+    const gateId = typeof response?.gate === 'string' && response.gate.length > 0
+      ? response.gate
+      : blockedBy.map(item => (typeof item?.id === 'string' ? item.id : '')).filter(id => id.length > 0).join('/')
+    const fixHint = gateFixHint(gateId)
+    if (fixHint.length > 0) lines.push(`下一步：${fixHint}`)
   }
   const guardrails = Array.isArray(envelope.guardrails)
     ? envelope.guardrails.filter(text => typeof text === 'string' && text.length > 0)
