@@ -273,6 +273,12 @@ This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repos
 
 需要 **Node 24** 与 **Python 3.10+**。本仓是 dsh 的**树外插件**，不修改宿主 `packages/`。
 
+### Requirements（运行要求）
+
+- **宿主 DeepSeek Harness（dsh）**：`>=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0`（与 `package.json` 的 `engines.dsh` 一致；逐版实测 `0.3.0-rc.2` / `0.3.0-rc.3`）。
+- **Node**：`24`（Host 与 Client 插件运行时）。
+- **Python**：`3.10+`（判定层内核运行环境）。
+
 ### 1. 准备 dsh 宿主
 
 本仓不含宿主。另需一份 dsh（`apps/cli/src/bin.ts` 可运行，或 npm 发行版）。

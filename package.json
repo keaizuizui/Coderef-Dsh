@@ -23,5 +23,22 @@
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
-  }
+  },
+  "files": [
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale",
+    "coderef-dsh/src",
+    "coderef-dsh/intent",
+    "coderef-dsh/skills",
+    "coderef-dsh/scripts",
+    "coderef-dsh/package.json",
+    "coderef-dsh/README.md",
+    "coderef-ui/src",
+    "coderef-ui/lib",
+    "coderef-ui/locale",
+    "coderef-ui/cordis.patch.yml",
+    "coderef-ui/package.json",
+    "coderef-ai"
+  ]
 }
