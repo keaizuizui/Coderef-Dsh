@@ -351,6 +351,37 @@ scripts/setup-dsh-030.sh                      # 只装 host 管线要的 cordis 
 export DSH_ROOT=$HOME/.dsh-root-030
 ```
 
+### 安装后速查：去哪找、怎么改配置、更新与卸载
+
+- **去哪找到它**：
+  - **侧栏**：打开侧栏找 **「项目助理」** 面板（面板标题是中文「项目助理」，不叫 coderef）。
+  - **设置 → 插件**：组合包列表里找中文卡片 **「CodeRef 代码治理」**（包名 `coderef-dsh`，带蓝底盾牌图标）。卡片详情里能看到它挂载的两个插件行（Host 侧 `coderef-dsh` 与侧栏 `coderef-ui`；详情列表里这两行显示为包内文件路径，属正常现象）。
+- **怎么改配置**：dsh 0.3 的设置页不会为插件自动生成配置表单。改配置写到该 profile 目录下的 `cordis.patch.yml`（通常是 `<用户目录>/.dsh/profiles/<profile>/cordis.patch.yml`），按 id 覆盖 `coderef-dsh` 的 `config`，改完重启 dsh：
+
+  ```yaml
+  # 在 profile 的 cordis.patch.yml 里加（与原有内容合并，别整文件覆盖掉别的插件）：
+  - id: coderef-dsh
+    config:
+      confirm: auto          # auto（默认）/ review（人确认）/ strict（人签字，AI 不得自签）；也可写 true/false
+      auditAuto: auto        # auto（默认，代码变了自动扫）/ manual（只手动扫）；也可写 true/false、on/off
+      # projectRoot: /你的项目根目录        # 可选，默认取启动目录
+      # intentDir: /你的项目根目录/intent    # 可选，默认取 <projectRoot>/intent
+  ```
+
+- **怎么更新**：
+  - **按方式 A 裸 GitHub 地址装的**（依赖记录里没固定 commit 号）：两条命令装最新版。
+
+    ```bash
+    dsh plugin --profile web remove coderef-dsh
+    dsh plugin --profile web add "github:keaizuizui/Coderef-Dsh"
+    ```
+
+  - **官方 Git 更新接口（带失败自动回滚）的条件**（本机用 `dsh-plugin-manager` 实测）：仅当依赖记录里的地址固定了完整 40 位 commit（`#<sha>`，例如市场安装器安装时会自动固定）时，官方更新接口才接管 git 更新；且目标版本的 `package.json` `version` 必须比当前大（如 6.6.2 → 6.6.3），否则会被拒绝或触发回滚。用命令行 `github:owner/repo` 不带 commit 直接安装的不走该接口，按上面两条命令更新最稳。
+- **怎么卸载**：
+  - 界面：**设置 → 插件** 找到「CodeRef 代码治理」点卸载。
+  - 命令：`dsh plugin --profile web remove coderef-dsh`。
+  - 卸载会同时清掉依赖记录、`dsh.profile.bundles` 里的挂载项和 `node_modules` 下的包目录（已实测）。若你曾在 profile 的 `cordis.patch.yml` 里手写过 `- id: coderef-dsh` 的覆盖段，想彻底干净可顺手删掉那一段（不删也不会再加载插件，只会有一条找不到目标的提示）。
+
 ### 5. 技能包：装一次，之后只体检
 
 插件的说明书（`skills/coderef/SKILL.md`）不会自动出现在 dsh 眼里：dsh 只扫它

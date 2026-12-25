@@ -2,7 +2,8 @@
   "name": "coderef-dsh",
   "version": "6.6.2",
   "private": true,
-  "description": "CodeRef 6.X for DeepSeek Harness — resident code-governance assistant: deterministic code audit, change guards and human-readable reports.",
+  "description": "CodeRef 代码治理：确定性代码审计、变更守卫与侧栏人话报告。",
+  "icon": "./icon.svg",
   "license": "LicenseRef-CodeRef-DSH",
   "repository": {
     "type": "git",
