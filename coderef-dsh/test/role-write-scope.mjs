@@ -131,4 +131,47 @@ check('4. 未映射 session → 默认只读', () => {
 }
 
 
+console.log('\n# shell 写入判据：引号里的 > 是文本，不是重定向')
+
+const bash = command => ({ agent: { session: { id: 's-1' } }, name: 'bash', arguments: { command } })
+
+check('7. awk / grep / sed -n 引号里的 > 不再被当成重定向（只读放行）', () => {
+  for (const command of [
+    "awk '$3 > 1' data.txt",
+    'grep "a > b" file.txt',
+    "sed -n 's/a > b/c/p' file.txt",
+  ]) {
+    assert.equal(readOnly(bash(command)), undefined, command)
+  }
+})
+
+check('8. 引号外的重定向仍按写动作拒（不放过真的写）', () => {
+  for (const command of [
+    'echo x > out.txt',
+    'echo x >> out.txt',
+    'cat a b > c',
+    "printf '%s' x > src/x.js",
+  ]) {
+    assert.match(String(readOnly(bash(command))), /写权拒绝/, command)
+  }
+})
+
+check('9. 嵌套 shell 里引号中的 > 仍算写（引号不能当挡箭牌）', () => {
+  for (const command of [
+    "bash -c 'echo x > out.txt'",
+    'sh -c "echo x > out.txt"',
+    'pwsh -Command "echo x > out.txt"',
+  ]) {
+    assert.match(String(readOnly(bash(command))), /写权拒绝/, command)
+  }
+})
+
+check('10. 写动词照旧拒；无写语义的命令照旧放行', () => {
+  for (const command of ["sed -i 's/a/b/' src/x.js", 'echo x | tee src/x.js', 'rm src/x.js']) {
+    assert.match(String(readOnly(bash(command))), /写权拒绝/, command)
+  }
+  assert.equal(readOnly(bash('ls src')), undefined)
+  assert.equal(readOnly(bash('grep -r TODO src')), undefined)
+})
+
 console.log(`\n${passed} passed\n`)

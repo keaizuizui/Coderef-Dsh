@@ -29,12 +29,57 @@ export const EMPTY_SCOPE = Object.freeze({})
 /** 草案通道：对所有角色开放，不需要任何写权授予。 */
 export const DRAFT_CHANNEL = 'intent/.proposals/**'
 
-/** 会改写现状的 shell 动作；静态看不出目标时按只读拒绝，不留绕过口。 */
-const MUTATION_VERB = new RegExp(
-  String.raw`(^|[\s;&|(])(?:>>?|sed\s+-i\b|(?:tee|cp|mv|rm|del|erase|mkdir|touch|truncate|`
+/** 会改写现状的 shell 动词（不含重定向符 `>`，那部分按引号内外单独判）。 */
+const WRITE_VERB = new RegExp(
+  String.raw`(^|[\s;&|(])(?:sed\s+-i\b|(?:tee|cp|mv|rm|del|erase|mkdir|touch|truncate|`
   + String.raw`Copy-Item|Move-Item|Remove-Item|Set-Content|Out-File|New-Item)\b)`,
   'i',
 )
+
+/** 嵌套 shell：`bash -c '...'` 之类会把引号里的内容再解释一遍（引号里的 `>` 因此不一定是文本）。 */
+const NESTED_SHELL = new RegExp(
+  String.raw`(^|[\s;&|(])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd)(?:\s+--?[\w-]+)*\s+(?:-c|/c|-Command|-EncodedCommand)\b`,
+  'i',
+)
+
+/**
+ * 引号之外有没有重定向符 `>`。
+ *
+ * `awk '$3 > 1' file`、`grep "a > b" file` 里的 `>` 被引号包着，是文本不是重定向；
+ * 旧写法按整串匹配 `>>?` 会把这两类只读命令当写动作拒掉。这里按引号状态扫描：
+ * 单引号里不做转义（shell 规则），双引号里反斜杠转义下一个字符；引号外遇到 `>` 即重定向。
+ * 引号里藏 `>` 的情况由 NESTED_SHELL 兜底（见 isMutationCommand）。
+ *
+ * @param {string} command
+ * @returns {boolean}
+ */
+function hasUnquotedRedirect(command) {
+  let quote = ''
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]
+    if (quote === '') {
+      if (ch === '\'' || ch === '"') { quote = ch; continue }
+      if (ch === '>') return true
+      continue
+    }
+    if (quote === '\'') {
+      if (ch === '\'') quote = ''
+      continue
+    }
+    // 双引号内：反斜杠转义下一个字符
+    if (ch === '\\') { i += 1; continue }
+    if (ch === '"') quote = ''
+  }
+  return false
+}
+
+/** 命令里有没有改写现状的语义（写动词，或引号外的重定向，或嵌套 shell 里的 `>`）。 */
+function isMutationCommand(command) {
+  if (WRITE_VERB.test(command)) return true
+  if (hasUnquotedRedirect(command)) return true
+  // 引号里的 `>` 本按文本忽略；但嵌套 shell 会把引号里的内容再解释一遍 → 仍算写。
+  return NESTED_SHELL.test(command) && command.includes('>')
+}
 
 const fold = process.platform === 'win32' ? (/** @type {string} */ p) => p.toLowerCase() : (/** @type {string} */ p) => p
 
@@ -105,7 +150,7 @@ export function createWriteScopeGuard({ projectRoot, roles = null, scopes = EMPT
       const role = mappedRole(exec, roles)
       const sid = typeof exec?.agent?.session?.id === 'string' ? exec.agent.session.id : 'global'
       const command = shellCommand(exec?.name, exec?.arguments)
-      if (command !== undefined && MUTATION_VERB.test(command)) {
+      if (command !== undefined && isMutationCommand(command)) {
         return [
           `coderef-dsh 写权拒绝：shell 写入无法逐路径核对授予范围，按默认只读拒绝。`,
           `  会话：${sid}；角色：${role ?? 'unmapped'}`,
