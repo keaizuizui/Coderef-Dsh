@@ -119,7 +119,7 @@ CodeRef 不靠宣称。「确定性」三个字要么能被验，要么就是广
 | **诚实门真的会红** | 两类判 **FAIL 而非警告**：① 空跑（0 条发现却报「健康」）② 假绿（断言形同虚设） | `test/suite-selfaudit.mjs` |
 | **判定层不靠模型** | 内核审计/图谱/架构/流程/论断核验全为纯静态；LLM 只在合成类任务（wiki、报告、review）出现 | `cd coderef-ai && python -m pytest -q`（LLM 全打桩，不联网） |
 | **守卫确实拦得住** | 8 处 guard 挂 `tools/execute`，拒绝时抛**规则名 + 标的 + 判据 + 出路**四段 | `test/guard-behavior.mjs` / `guard-log-path.mjs` / `intent-guard.mjs` / `gov-confirm-guard.mjs` |
-| **版本不会漂** | 版本号 **5 处**（内核真源 / 两个 package.json / CLIENT_INFO / README 声明）由 `version-consistency.mjs` 强制一致，11 项断言 | `node coderef-dsh/test/version-consistency.mjs` |
+| **版本不会漂** | 版本号 **6 处**（内核真源 / 两个插件包 package.json / 根 package.json / CLIENT_INFO / README 声明）由 `version-consistency.mjs` 强制一致，12 项断言 | `node coderef-dsh/test/version-consistency.mjs` |
 | **缺基线会显式 SKIP** | 缺 `coderef-ai.tar.gz` 时 lineage 打 `SKIP` 并说明缺什么，**不伪装 PASS** | `node coderef-dsh/test/lineage.mjs` |
 
 > 每条都给了命令，**你可以自己跑一遍看结果**，不需要信我们的话。
@@ -258,6 +258,14 @@ coderef-dsh 变更守卫拒绝：删除测试文件（CHANGE-01）
 这不是事后编的解释，是当初决定转型时的原话，被存进规则文件里。
 
 **现在的规则集**：`coderef-dsh/intent/` 下 5 条（L0 2 条、L1 2 条、L2 1 条），全部是这个结构。
+
+---
+
+## 收录声明
+
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库并展示插件信息。
+
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
 
 ---
 
@@ -729,7 +737,7 @@ fs.watch 监听文件变化
 
 | 层 | 验什么 | 落在哪 |
 |---|---|---|
-| **静态契约层** | 声明与 registry 一致、意图 JSON schema 合法、版本 5 处一字不差 | `test/declarations-*.mjs`、`version-consistency.mjs` |
+| **静态契约层** | 声明与 registry 一致、意图 JSON schema 合法、版本 6 处一字不差 | `test/declarations-*.mjs`、`version-consistency.mjs` |
 | **运行时行为层** | 真内核 stdio 实调：合法/非法参数、降级路径、落盘契约 | `test/kernel-bridge.mjs`、`*-real.mjs` |
 | **端到端闭环层** | 真实项目上跑审计 + 图谱 + 报告，断言产物形状 | `test/resident.mjs`、`graph-keeper.mjs` |
 

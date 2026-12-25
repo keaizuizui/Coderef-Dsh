@@ -127,6 +127,16 @@ check('CLIENT_INFO.name == package.json.name', () => assert.equal(infoName, pkg.
 check('CLIENT_INFO.version == package.json.version', () => assert.equal(infoVersion, pkg.version,
   `握手自报 ${infoVersion}，包版本 ${pkg.version}：版本号有两处家，改一处就漂移`))
 
+// 仓库根 package.json（市场扫描读的元数据）也带 version：它同样是一处「家」。
+// 不在标准布局（coderef-dsh 被拷到 mods/ 之类）里时根目录没有 package.json，按 SKIP 处理。
+const rootPkgPath = resolve(PKG, '..', 'package.json')
+const rootPkg = existsSync(rootPkgPath) ? JSON.parse(readFileSync(rootPkgPath, 'utf8')) : null
+check('根 package.json 的 version == 插件包 version', () => {
+  if (rootPkg === null) return SKIP
+  assert.equal(rootPkg.version, pkg.version,
+    `根 package.json 写 ${rootPkg.version}，插件包写 ${pkg.version}：版本号又多了一处家`)
+})
+
 console.log('\n# V2 插件侧不再出现第二个版本字面量')
 {
   const dup = []
