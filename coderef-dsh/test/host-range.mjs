@@ -31,7 +31,7 @@ const ROOT_README = resolve(PKG, '..', 'README.md')
  * 已实测的 0.3 线上，不是因为单独验过。rc.4 / rc.5 尚未逐版真宿主复跑，只按区间语义放行。
  */
 const VERIFIED = ['0.3.0-rc.2', '0.3.0-rc.3']
-/** 改这里必须同时改两个 package.json（含 lock）与 README。 */
+/** 改这里必须同时改两个插件包 package.json（含 lock）、仓库根 package.json 与 README。 */
 const RANGE = '>=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0'
 
 let passed = 0
@@ -60,6 +60,12 @@ console.log('\n# R1 engines 区间与实测上界一致')
   console.log(`  coderef-dsh: ${hostEngines} ／ coderef-ui: ${uiEngines} ／ lock: ${uiLockEngines}`)
   check('两个包的 engines.dsh 相同', () => {
     assert.equal(hostEngines, uiEngines, '两个包声明了不同的宿主区间，装哪个都说不清支持范围')
+  })
+  check('仓库根 package.json（若存在）的 engines.dsh 与插件包一致', () => {
+    const rootPkgFile = resolve(PKG, '..', 'package.json')
+    if (!existsSync(rootPkgFile)) return
+    const rootEngines = readJson(rootPkgFile).engines?.dsh ?? ''
+    assert.equal(rootEngines, hostEngines, `根 package.json 的 engines.dsh 是 ${rootEngines}，与插件包 ${hostEngines} 不一致`)
   })
   check('lock 里的 engines.dsh 与 package.json 一致', () => {
     assert.equal(uiLockEngines, uiEngines, 'package-lock 与 package.json 区间不一致：按 lock 安装会得到另一个支持范围')

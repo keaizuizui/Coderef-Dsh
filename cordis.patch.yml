@@ -1,0 +1,9 @@
+# 根组合包：一次把 Host（coderef-dsh）与 Client（coderef-ui）一起挂上。
+# 插入行用相对路径 ./，dsh 会把它们锚定到本文件所在目录（转成 file:// URL）。
+# Client 由 dsh-client-modules 沿 ./coderef-ui/src/index.js 向上找到 coderef-ui/package.json
+# 的 dsh.client 与 exports["./client"]，侧栏随之加载现成的 coderef-ui/lib/client.js。
+- insert:
+    - id: coderef-dsh
+      name: './coderef-dsh/src/index.js'
+    - id: coderef-ui
+      name: './coderef-ui/src/index.js'

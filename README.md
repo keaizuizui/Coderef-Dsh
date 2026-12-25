@@ -277,16 +277,44 @@ This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repos
 
 本仓不含宿主。另需一份 dsh（`apps/cli/src/bin.ts` 可运行，或 npm 发行版）。
 
-**实测版本：`0.3.0-rc.2` / `0.3.0-rc.3`**，`engines.dsh = ">=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"`（`coderef-dsh` 与 `coderef-ui` 一致，lock 同步）。npm 上目前没有 0.3.0 正式版（截至 2026-12-25：`latest` 为 `0.3.0-rc.4`、`next` 为 `0.3.0-rc.5`、`alpha` 为 `0.4.0-alpha.1`，后者被 `<0.4.0-0` 拒绝）；`rc.4` / `rc.5` 尚未逐版真宿主复跑，只按区间语义放行；区间允许 0.3.0 正式版进入的是已实测的 0.3 线，不是单独验过正式版。第一段上界写成 `<0.3.0-0` 而不是 `<0.3.0`：预发布版在 semver 里小于同名正式版，旧写法会把 `0.3.0-rc.*` 静默放行。**两个包必须一起改**——只改 Host 会出现「工具在、侧栏没了」。区间判定由 `coderef-dsh/test/host-range.mjs` 守着（与宿主同口径的 `includePrerelease: true` + `||` 并集）。
+**实测版本：`0.3.0-rc.2` / `0.3.0-rc.3`**，`engines.dsh = ">=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"`（`coderef-dsh`、`coderef-ui` 与仓库根 `package.json` 一致，lock 同步）。npm 上目前没有 0.3.0 正式版（截至 2026-12-25：`latest` 为 `0.3.0-rc.4`、`next` 为 `0.3.0-rc.5`、`alpha` 为 `0.4.0-alpha.1`，后者被 `<0.4.0-0` 拒绝）；`rc.4` / `rc.5` 尚未逐版真宿主复跑，只按区间语义放行；区间允许 0.3.0 正式版进入的是已实测的 0.3 线，不是单独验过正式版。第一段上界写成 `<0.3.0-0` 而不是 `<0.3.0`：预发布版在 semver 里小于同名正式版，旧写法会把 `0.3.0-rc.*` 静默放行。**两个插件包必须一起改**——只改 Host 会出现「工具在、侧栏没了」。区间判定由 `coderef-dsh/test/host-range.mjs` 守着（与宿主同口径的 `includePrerelease: true` + `||` 并集）。
 
 
-### 2. 装两个插件进 profile
+### 2. 装插件进 profile
+
+**方式 A：从 GitHub 一键安装（仓库根组合包，推荐）**
+
+仓库根声明了 `dsh.bundle`，根 `cordis.patch.yml` 会把 Host（`coderef-dsh`）与侧栏（`coderef-ui`）两行一起挂上：
+
+```bash
+dsh plugin --profile web add "github:keaizuizui/Coderef-Dsh"
+```
+
+- 这条命令底层走 `git clone`，本机 git 必须能连上 `github.com`。
+- 内核源码随包内的 `coderef-ai/` 一起安装、会被自动找到（`CODEREF_HOME` 可不设），但仍需装好内核依赖的 Python（见第 3 步）。
+- 全新 profile 仍需含 `@deepseek-ai/dsh-web-app` 这一层，`dsh web` 才会监听（见下方提示）。
+- **实测记录（2026-12-25）**：在本机隔离 profile 中用 dsh `0.3.0-rc.4` 自带的 `dsh-plugin-manager`（`runPluginCommand`）安装根包、`dsh-app-boot`（`loadProfileDirectory` / `composeEntries`）组合配置验证：根包自动进入 `dsh.profile.bundles`；组合结果含 `coderef-dsh` 与 `coderef-ui` 两行；两个入口模块均能真实 import 并导出 `apply`；侧栏产物定位到包内 `coderef-ui/lib/client.js`。未在真 `web` 监听上跑过 GitHub 地址安装（本机 git 到 github.com:443 超时），`github:` 实装未在完整宿主验证。
+
+**方式 B：本地源码安装（开发调试）**
 
 ```bash
 # 路径换成你的开发空间
 dsh plugin --profile web add "file:/你的路径/coderef-dsh"
 dsh plugin --profile web add "file:/你的路径/coderef-ui"
 ```
+
+`file:` 方式只装了子目录包、不经根 bundle：Host 插件需在 profile 的 `cordis.patch.yml` 里手工 insert `coderef-dsh`（写法见 `coderef-dsh/README.md`「安装」）。
+
+**可选：指定被治理项目与意图目录**
+不带 `config` 时，`projectRoot` 取启动目录、`intentDir` 取 `<projectRoot>/intent`（内置的 5 条意图规则在插件包的 `coderef-dsh/intent/`，默认不在该路径下）。要加载内置规则或指定被治理项目，在 profile 的 `cordis.patch.yml` 里按 id 覆盖 `coderef-dsh` 的 `config`：
+
+```yaml
+- id: coderef-dsh
+  config:
+    projectRoot: <被治理项目根>
+    intentDir: <规则目录，例如插件包内的 coderef-dsh/intent>
+```
+
 
 > **坑**：`file:` 安装是**复制**，不是链接。改完源码必须 `remove` 再 `add`，
 > 否则跑的是旧副本。（`sync-profile.mjs` 就是为省这一步写的）
@@ -298,7 +326,7 @@ dsh plugin --profile web add "file:/你的路径/coderef-ui"
 
 ### 3. 指定判定层
 
-插件通过环境变量找内核，不写死路径：
+插件按「配置 → `CODEREF_HOME` → 包内 `vendor/coderef-ai` → 包内 `coderef-ai` → 仓库同级 `coderef-ai`」找内核。用方式 A（根组合包）安装时，包内 `coderef-ai/` 已随包带上，会被自动找到，`CODEREF_HOME` 可不设；用环境变量显式指定仍然优先：
 
 ```bash
 export CODEREF_HOME=/你的路径/coderef-ai          # 判定层源码

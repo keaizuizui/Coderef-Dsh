@@ -276,6 +276,18 @@ config:
 
 ## 安装
 
+**从仓库根组合包一键安装**（同时挂上 Host 与侧栏，无需手工写 Host 的 insert 行）：
+
+```sh
+dsh plugin --profile web add "github:keaizuizui/Coderef-Dsh"
+```
+
+> 本包自身（`coderef-dsh/` 子目录）没有声明 `dsh.bundle`，单独装它只进 `dependencies`、不成为层，
+> 仍需按下方方式写 profile 的 `cordis.patch.yml`。根目录的 `package.json` 与 `cordis.patch.yml`
+> 才是「一次挂两个插件」的组合包。
+
+**只装本包（开发调试）**：
+
 ```sh
 dsh plugin --profile web add "file:<此目录绝对路径>"
 ```
@@ -304,11 +316,11 @@ dsh plugin --profile web add "file:<此目录绝对路径>"
 
 ### 宿主版本：区间是实测出来的，不是猜的
 
-`engines.dsh = ">=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"`（`coderef-dsh` 与 `coderef-ui` 一致，lock 同步）。
+`engines.dsh = ">=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"`（`coderef-dsh`、`coderef-ui` 与仓库根 `package.json` 一致，lock 同步）。
 
-- 已实测：`0.3.0-rc.2` / `0.3.0-rc.3`（实测时的 npm `latest`；截至 2026-12-25：`latest` 为 rc.4、`next` 为 rc.5、`alpha` 为 0.4.0-alpha.1，尚无 0.3.0 正式版；rc.4 / rc.5 未逐版真宿主复跑，只按区间语义放行）。两个包必须一起改；只改 Host 会得到「工具在、侧栏没了」。
+- 已实测：`0.3.0-rc.2` / `0.3.0-rc.3`（实测时的 npm `latest`；截至 2026-12-25：`latest` 为 rc.4、`next` 为 rc.5、`alpha` 为 0.4.0-alpha.1，尚无 0.3.0 正式版；rc.4 / rc.5 未逐版真宿主复跑，只按区间语义放行）。两个插件包必须一起改；只改 Host 会得到「工具在、侧栏没了」。
 - 宿主用 `semver.satisfies(version, range, { includePrerelease: true })` 判定。预发布版在 semver 里**小于**同名正式版，所以旧写法 `<0.3.0` 会把 `0.3.0-rc.*` 静默放行——声明看起来封了板，实际没封。第一段上界因此写成 `<0.3.0-0`（连 `0.3.0-0` 本身都不含），0.3 线单独开第二段；`<0.4.0-0` 挡住未实测的 0.4 线。
-- `test/host-range.mjs` 把这条区间变成判据：用与宿主同口径的比较逐条断言哪些版本进得来、哪些进不来，并核对两个包、lock 与 README 的声明没有漂移。
+- `test/host-range.mjs` 把这条区间变成判据：用与宿主同口径的比较逐条断言哪些版本进得来、哪些进不来，并核对两个插件包、根 package.json、lock 与 README 的声明没有漂移。
 - **`dsh plugin add` 不校验 engines**。CLI 这条路只是把参数转给 pnpm；校验发生在插件管理器的市场/升级路径上（带「同版本对」的豁免）。所以「装上了」不等于「被支持」，别拿安装成功当兼容性证据。
 
 ## 配置
