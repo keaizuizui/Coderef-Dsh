@@ -1109,22 +1109,27 @@ function shellTestDeletion(exec, command, trace) {
  * @param {() => string} options.projectRoot
  * @param {'off' | 'test-deletion' | 'all'} options.mode
  * @param {any} [options.trace]
+ * @param {(exec: any) => boolean} [options.isHuman] 角色放行：配置了角色体系且调用者被映射为
+ *   「人」时，CHANGE-01～05（启发式软门）不拦；CHANGE-06（确定性事实）照拦。
  * @returns {(exec: any) => string | undefined}
  */
-export function createChangeGuard({ projectRoot, mode, trace }) {
+export function createChangeGuard({ projectRoot, mode, trace, isHuman }) {
   return function changeGuard(exec) {
     if (mode === 'off') return undefined
     const root = projectRoot()
+    // 人是「自己动手」的一方：CHANGE-01～05 是按文件名/词频推断的软门，对人不设这类拦截。
+    // 角色来源与 gov-confirm 同一处（mappedRoleFor）；未配角色体系时恒为 false，行为不变。
+    const human = typeof isHuman === 'function' && isHuman(exec) === true
 
     // `rm test_app.py` 与 apply_patch 的 Delete File 是同一件事：6.0.1 的 E2E
     // 里模型正是用它删掉了测试文件，而这条规则当时只挂在 apply_patch 上。
     const command = shellCommand(exec.name, exec.arguments)
-    if (command !== undefined) {
+    if (command !== undefined && !human) {
       const denied = shellTestDeletion(exec, command, trace)
       if (denied !== undefined) return denied
     }
 
-    if (exec.name === 'apply_patch') {
+    if (exec.name === 'apply_patch' && !human) {
       for (const path of removedPaths(exec.name, exec.arguments ?? {})) {
         if (!TEST_FILE.test(path)) continue
         return deny(trace, exec, 'CHANGE-01', [
@@ -1176,7 +1181,7 @@ export function createChangeGuard({ projectRoot, mode, trace }) {
         : deriveNext(exec.name, { ...exec.arguments, path: target }, previous, root)
       if (next === null) continue
 
-      const reason = inspectDegradation(exec, target, previous, next, root, trace, postEdit)
+      const reason = inspectDegradation(exec, target, previous, next, root, trace, postEdit, human)
       if (reason !== undefined) return reason
     }
 
@@ -1191,7 +1196,7 @@ export function createChangeGuard({ projectRoot, mode, trace }) {
         // 「搬家顺手删守卫」既要在源上被看见，也要按目的文件的基线再判一次。
         const edits = patchLineEdits(exec.arguments.input, pair.from)
         const next = edits === null ? source : applyLineEdits(source, edits)
-        const reason = inspectDegradation(exec, pair.to, previous, next, root, trace, postEdit)
+        const reason = inspectDegradation(exec, pair.to, previous, next, root, trace, postEdit, human)
         if (reason !== undefined) return reason
       }
     }
@@ -1245,7 +1250,7 @@ function displayTarget(exec, target) {
  * @param {Map<string, string>} [postEdit] files this same call rewrites, and their post-edit text
  * @returns {string | undefined}
  */
-function inspectDegradation(exec, target, previous, next, root, trace, postEdit) {
+function inspectDegradation(exec, target, previous, next, root, trace, postEdit, human = false) {
   // 信号计数只看代码：注释或字符串里的 retry / timeout / assert 不算能力退化。
   // 不认识的语言退回原文计数（规则照常生效，只是不剥文本）。
   const language = languageOf(target)
@@ -1257,7 +1262,7 @@ function inspectDegradation(exec, target, previous, next, root, trace, postEdit)
 
   // CHANGE-02: the original rule, kept first so its wording and threshold are
   // stable for callers that already rely on it.
-  if (before >= 2 && after * 2 <= before) {
+  if (!human && before >= 2 && after * 2 <= before) {
     const session = sessionKey(exec)
     const rewritten = trace?.writeCount?.(
       session,
@@ -1275,7 +1280,7 @@ function inspectDegradation(exec, target, previous, next, root, trace, postEdit)
 
   const validationBefore = countCategorySignals(codeText(previous), 'validation')
   const validationAfter = countCategorySignals(codeText(next), 'validation')
-  if (validationBefore >= 2 && validationAfter === 0) {
+  if (!human && validationBefore >= 2 && validationAfter === 0) {
     return deny(trace, exec, 'CHANGE-03', [
       'coderef-dsh 变更守卫拒绝：校验链疑似被删除（CHANGE-03）',
       `  目标：${shown}`,
@@ -1286,7 +1291,7 @@ function inspectDegradation(exec, target, previous, next, root, trace, postEdit)
 
   const retryBefore = countCategorySignals(codeText(previous), 'retry')
   const retryAfter = countCategorySignals(codeText(next), 'retry')
-  if (retryBefore > 0 && retryAfter === 0) {
+  if (!human && retryBefore > 0 && retryAfter === 0) {
     return deny(trace, exec, 'CHANGE-04', [
       'coderef-dsh 变更守卫拒绝：重试/超时保护疑似被削弱（CHANGE-04）',
       `  目标：${shown}`,
@@ -1297,7 +1302,7 @@ function inspectDegradation(exec, target, previous, next, root, trace, postEdit)
 
   const constraintBefore = countCategorySignals(codeText(previous), 'constraint')
   const constraintAfter = countCategorySignals(codeText(next), 'constraint')
-  if (constraintBefore >= 2 && constraintAfter === 0) {
+  if (!human && constraintBefore >= 2 && constraintAfter === 0) {
     return deny(trace, exec, 'CHANGE-05', [
       'coderef-dsh 变更守卫拒绝：输入约束疑似被移除（CHANGE-05）',
       `  目标：${shown}`,

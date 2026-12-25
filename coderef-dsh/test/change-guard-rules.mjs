@@ -1112,4 +1112,46 @@ check('字符串值/三元里的 retry 不被当成键（不误伤）', () => {
   }), undefined)
 })
 
+console.log('\n# 角色放行（isHuman）：CHANGE-01～05 对「人」不拦，CHANGE-06 照拦')
+
+const humanGuard = createChangeGuard({ projectRoot: () => root, mode: 'all', trace: createTrace(), isHuman: () => true })
+
+check('isHuman=true：shell 删测试文件（CHANGE-01）放行', () => {
+  assert.equal(humanGuard({ name: 'bash', arguments: { command: 'rm -f src/app.test.js' } }), undefined)
+})
+
+check('isHuman 没传/为 false：同一条仍按 CHANGE-01 拒（默认行为不变）', () => {
+  assert.match(String(bash('rm -f src/app.test.js')), /CHANGE-01/)
+})
+
+check('isHuman=true：CHANGE-03 词频软门放行', () => {
+  seed('src/human-soft.js', [
+    'const clean = validate(input)',
+    'const safe = sanitize(clean)',
+    'export function run(input) {',
+    '  return safe',
+    '}',
+  ].join('\n'))
+  assert.equal(humanGuard({
+    name: 'write',
+    arguments: {
+      file_path: 'src/human-soft.js',
+      content: 'const clean = input\nconst safe = clean\nexport function run(input) {\n  return safe\n}\n',
+    },
+  }), undefined)
+})
+
+check('isHuman=true：CHANGE-06（删掉的导出仍被引用，确定性事实）照拦', () => {
+  const reason = humanGuard({
+    name: 'edit',
+    arguments: {
+      file_path: 'src/helper.js',
+      old_string: 'export function helper(x) {',
+      new_string: 'export function helperV2(x) {',
+    },
+  })
+  assert.ok(reason, 'CHANGE-06 必须仍然拒绝')
+  assert.match(reason, /CHANGE-06/)
+})
+
 console.log(`\n${passed} checks passed`)

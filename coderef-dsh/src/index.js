@@ -728,7 +728,14 @@ export async function apply(ctx, config = {}) {
   ctx.tools.guard(guarded(createIntentAssetGuard({ patterns: () => protectedPatterns, allow: () => proposalPatterns, projectRoot: () => projectRoot, trace })))
   ctx.tools.guard(guarded(createIntentGuard({ intentSet: () => current, projectRoot: () => projectRoot, trace })))
   ctx.tools.guard(guarded(createImportGuard({ intentSet: () => current, projectRoot: () => projectRoot, trace })))
-  ctx.tools.guard(guarded(createChangeGuard({ projectRoot: () => projectRoot, mode: options.changeGuard ?? 'all', trace })))
+  ctx.tools.guard(guarded(createChangeGuard({
+    projectRoot: () => projectRoot,
+    mode: options.changeGuard ?? 'all',
+    trace,
+    // 角色放行（对称 gov-confirm 的 humanRoles）：配了 roles 且调用者被映射为 human 时，
+    // CHANGE-01～05 这些启发式软门不拦；未配角色体系时恒为 false，行为不变。
+    isHuman: exec => mappedRoleFor(exec) === 'human',
+  })))
   if (options.shellGuard !== false) ctx.tools.guard(guarded(createShellGuard({ intentSet: () => current, trace })))
 
   // Kernel bridge. Constructing it never spawns anything; the first call does.
