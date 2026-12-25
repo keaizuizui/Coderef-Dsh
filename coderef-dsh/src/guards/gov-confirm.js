@@ -13,6 +13,9 @@
  *
  * 其余动作（改优先级、改负责人、改备注）不卡：那些是登记信息，不是判断。
  * 卡得太宽会把工具变得没法用，人反而不愿意用——闸的目的是让人负责，不是让人放弃。
+ *
+ * 同一类「只有人能做的判断」还包括 `coderef_retrofit_sign` 的 mode=sign（专项改造的「签字」）：
+ * 它和「把项标成已确认」是同一个含义——人看过、认可这一步。AI 也不能代签（preview 只看，不拦）。
  */
 
 /** 只有这些目标状态属于「人在判断」。 */
@@ -31,9 +34,10 @@ const HUMAN_ONLY_STATES = new Set(['Confirmed', 'Fixing', 'Verified', 'Archived'
 export function createGovConfirmGuard({ mappedRoleFor, humanRoles = ['human'], hasRoleSystem, forbidSelfSign = false } = {}) {
   return function govConfirmGuard(exec) {
     const name = String(exec?.name ?? '')
-    // 两个工具都要卡，否则新加的 coderef_gov_confirm 就是一道侧门：
-    // 它做的事和 gov_transition→Confirmed 完全一样，只卡其中一个等于没卡。
-    if (name !== 'coderef_gov_transition' && name !== 'coderef_gov_confirm') return undefined
+    const isRetrofitSign = name === 'coderef_retrofit_sign'
+    // 三个入口都要卡，否则新加的签字工具就是一道侧门：
+    // gov_confirm 与 retrofit_sign 做的事和 gov_transition→Confirmed 同义，只卡其中一个等于没卡。
+    if (name !== 'coderef_gov_transition' && name !== 'coderef_gov_confirm' && !isRetrofitSign) return undefined
 
     // 没有角色体系时，按策略决定 fail-open 还是 fail-closed。
     //
@@ -50,7 +54,7 @@ export function createGovConfirmGuard({ mappedRoleFor, humanRoles = ['human'], h
       if (!forbidSelfSign) return undefined
       return [
         '治理确认当前是 strict 模式（不许 AI 代签），但没有配置角色映射，判不出谁是「人」。',
-        '被拦下的动作：改治理状态。',
+        `被拦下的动作：${isRetrofitSign ? '给专项改造签字' : '改治理状态'}。`,
         '怎么修：在 profile 的 cordis.patch.yml 里给本会话配置 roles 映射（至少一个 human 角色），',
         '或者把 confirm 改成 review（要人点头但不强求角色体系）或 auto（不用人点头）。',
       ].join('\n')
@@ -68,6 +72,14 @@ export function createGovConfirmGuard({ mappedRoleFor, humanRoles = ['human'], h
       if (String(args.mode ?? 'preview') !== 'sign') return undefined
       if (isHuman) return undefined
       return denied('确认一条治理发现')
+    }
+
+    // coderef_retrofit_sign：专项改造的「签字」。mode=sign 才是签字（preview 只看）。
+    // 与 gov_confirm 同类：同一句「人看过、认可这一步」，AI 不能代签。
+    if (isRetrofitSign) {
+      if (String(args.mode ?? 'preview') !== 'sign') return undefined
+      if (isHuman) return undefined
+      return denied('给专项改造签字（确认当前这一步）')
     }
 
     const action = String(args.action ?? 'transition')

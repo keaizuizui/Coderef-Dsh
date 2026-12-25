@@ -111,6 +111,40 @@ check('hasRoleSystem 没传时按「没配」处理，不误拦', () => {
   assert.equal(guard(call({ action: 'transition', to_state: 'Confirmed' })), undefined)
 })
 
+// ── 专项改造签字（coderef_retrofit_sign）：同一类「只有人能做的判断」 ──
+
+check('AI 不能用 mode=sign 给专项改造签字（不能代签）', () => {
+  const guard = createGovConfirmGuard({ mappedRoleFor: asAgent, hasRoleSystem: withRoles })
+  const reason = guard(call({ mode: 'sign', confirmedBy: '张三' }, 'coderef_retrofit_sign'))
+  assert.ok(reason.length > 0, '必须拒绝')
+  assert.match(reason, /这一步必须由你（人）决定/)
+  assert.match(reason, /签字/)
+})
+
+check('人自己可以给专项改造签字', () => {
+  const guard = createGovConfirmGuard({ mappedRoleFor: asHuman, hasRoleSystem: withRoles })
+  assert.equal(guard(call({ mode: 'sign', confirmedBy: '李四' }, 'coderef_retrofit_sign')), undefined)
+})
+
+check('preview 或没传 mode 时放行（只看要签什么，不是签字）', () => {
+  const guard = createGovConfirmGuard({ mappedRoleFor: asAgent, hasRoleSystem: withRoles })
+  assert.equal(guard(call({ mode: 'preview' }, 'coderef_retrofit_sign')), undefined)
+  assert.equal(guard(call({}, 'coderef_retrofit_sign')), undefined)
+})
+
+check('strict 且没配角色体系时：专项改造签字也拒绝，并写明修法', () => {
+  const guard = createGovConfirmGuard({ mappedRoleFor: () => null, hasRoleSystem: () => false, forbidSelfSign: true })
+  const reason = guard(call({ mode: 'sign' }, 'coderef_retrofit_sign'))
+  assert.ok(reason.length > 0)
+  assert.match(reason, /签字/)
+  assert.match(reason, /roles/)
+})
+
+check('review 且没配角色体系时：按既有策略放行（不额外误拦）', () => {
+  const guard = createGovConfirmGuard({ mappedRoleFor: () => null, hasRoleSystem: () => false })
+  assert.equal(guard(call({ mode: 'sign' }, 'coderef_retrofit_sign')), undefined)
+})
+
 // ── 拒绝话术 ──
 
 check('拒绝要说清「为什么 + 你该怎么办」，不是冷冰冰一句被拒', () => {
