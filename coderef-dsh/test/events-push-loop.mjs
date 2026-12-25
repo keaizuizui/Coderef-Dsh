@@ -335,6 +335,44 @@ await check('串行队列：并发 1、排队上限生效，超限记 trigger.re
   assert.equal(peak, 1, '并发必须恒为 1')
 })
 
+await check('同 id 重入：执行中再 submit 幂等不重跑，完成后再次 submit 记重复拒绝', async () => {
+  const dir = temp()
+  const events = []
+  let calls = 0
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const watch = createTriggerWatch({
+    dir,
+    emit: (type, payload) => events.push({ type, payload }),
+    run: async () => { calls += 1; await gate; return {} },
+    log: { debug() {}, warn() {} },
+  })
+  const first = watch.submit({ id: 'same', action: 'audit' }, { source: 'call' })
+  assert.equal(first.code, 202)
+  await waitFor(() => calls === 1)
+
+  // 正在执行时同一 id 再来：幂等返回 duplicate，不再次入队、不记拒绝（同一张卡不是伪造）。
+  const again = watch.submit({ id: 'same', action: 'audit' }, { source: 'call' })
+  assert.equal(again.ok, true)
+  assert.equal(again.code, 202)
+  assert.equal(again.duplicate, true)
+  assert.equal(events.filter(item => item.type === 'trigger.rejected').length, 0)
+  assert.equal(calls, 1, '执行中的同 id 卡不能重入队')
+
+  release()
+  await waitFor(() => watch.status().processed === 1)
+
+  // 已处理完再提交同一 id：仍不重跑，这次记一次「重复 id」拒绝。
+  const after = watch.submit({ id: 'same', action: 'audit' }, { source: 'call' })
+  assert.equal(after.ok, true)
+  assert.equal(after.duplicate, true)
+  const rejected = events.filter(item => item.type === 'trigger.rejected')
+  assert.equal(rejected.length, 1)
+  assert.equal(rejected[0].payload.trigger_id, 'same')
+  assert.match(rejected[0].payload.reason, /重复 id/)
+  assert.equal(calls, 1, '已处理过的 id 不得重跑')
+})
+
 await check('HTTP 端点：Bearer 鉴权、坏 JSON 400、合法 202', async () => {
   const dir = temp()
   const calls = []
