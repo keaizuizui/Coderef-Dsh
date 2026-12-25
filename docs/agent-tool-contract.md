@@ -91,7 +91,7 @@
 
 **现有例子**：
 - **spill 信封**：`unpackSpill()` 区分 `inline` / `spill` / `unreadable` 三态；判据是封闭白名单——「非空 `file_path` 且除信封元信息外没有载荷字段」才算信封，正常返回体自带的 `file_path` 业务字段不能被误判（`test/spill.mjs`）。读不回时把路径和字符数写进理由，让模型知道去哪儿查权限或路径。
-- **outbox**：同结论 N 轮只发一次，默认 `dedupeTurns = 5`；每轮有上限，超出**丢弃、不排队**——「过时的提醒再发就是噪音」（`outbox.js` 头注释）。原语默认 `maxPerTurn = 1`，常驻层接线传的是 `outboxMaxPerTurn = 3`（`src/resident/index.js:68`），**口径以这行代码为准**。只有调用方给出 `turn` 时才启用节流；不给 `turn` 的老调用行为不变。
+- **outbox**：同结论 N 轮只发一次，默认 `dedupeTurns = 5`；每轮有上限，超出**丢弃、不排队**——「过时的提醒再发就是噪音」（`outbox.js` 头注释）。原语默认 `maxPerTurn = 1`，常驻层接线传的是 `outboxMaxPerTurn = 3`（`src/resident/index.js:68`），**口径以这行代码为准**。只有调用方给出 `turn` 时才启用节流；不给 `turn` 的老调用行为不变。**2026-12-25 A/B 实测**：`summary()` 每轮最多组 2 条 items（常驻 + 记忆复核）；20 轮模拟里 `maxPerTurn=3` 与 `1` 的投递总量相同（各 8 次），`1` 只把第二条首达从第 1 轮推到第 2 轮。`3 ≥ 2` 等于不设上限，保留 3。
 - **注入卫生的真实规则**（`test/inject-hygiene.mjs` 三条判据）：① 报告下钻行只留类别与指路，不带标题、文件名、路径、件数；② 四态明细只下发类别（`levels`），不下发 `items` 标题与 `page` 路径；③ 整段注入里不出现文件名/路径——哪怕用户自己的消息里提到了，插件也不往注入里抄（用户原文本身不动）。
 - **跨层引用**：spill 给路径；注入说「详情用 coderef_audit」；梦的溯源写明账本 `.coderef/dsh/dream-lifecycle.jsonl`；治理失败时理由带路径；事件投递失败指向 `events/pending/` 与 `events/dead/`。
 - **关键词自续命要挡住**：`latestUserText()` 只认真人消息（`source.kind === 'user'`），插件自己的注入里本来就含「审计」「coderef_audit」，不排除的话 `[路由]` 会拿上一轮的注入当用户请求。
@@ -154,7 +154,7 @@
 **现有例子**：
 - **硬门**：8 处守卫挂 `tools/execute`，返回理由即拒绝，「顺序无法翻案」（`coderef-dsh/README.md`）；`confirm=strict` 没配 `roles` 时拒绝所有推进并给配置修法；事件配了 webhook 地址却没配密钥时拒绝投递（只落盘）；触发 HTTP 端点缺 token 不启动；spill 读不回 fail-closed；空值闸门在驱动数据为 0 时 fail-closed。
 - **软门**：`[路由]` 行只做文本指路，「不加工具、不改工具面」；架构身份按注释只注入、不注册 guard——「裸 fan_in 只是信号不是判据…最终归属由人拍板」（`test/architecture-inject.mjs` 断言注入路径不注册任何 guard）；L2 课题不能编译，只给 `skill_hint` 与 `open_questions`；`coderef_stage` 阶段门只管「推进阶段」这一个动作，不做全局写入拦截；治理 `pending` 说的是「等你拿主意」，AI 不代签。
-- **一个必须写明的例外**：守卫**抛异常**时是 fail-open——共用 `guarded()` 包装器捕获、把 `guard_error` 写进 `.coderef/audit_log/dsh-guard.jsonl`、然后放行（`test/guard-behavior.mjs`：「a throwing guard lets the call through」；`docs-claims.json` 里也挂了这条主张与它的行为测试）。所以「硬门 fail-closed」准确的说法是：**判定成立时拒绝不可翻案；判定本身跑不起来时放行并留痕**。这是「不让守卫卡死整个回合」的取舍，不是疏漏。
+- **一个必须写明的例外**：守卫**抛异常**时是 fail-open——共用 `guarded()` 包装器捕获、把 `guard_error` 写进 `.coderef/audit_log/dsh-guard.jsonl`、然后放行（`test/guard-behavior.mjs`：「a throwing guard lets the call through」；`docs-claims.json` 里也挂了这条主张与它的行为测试）。所以「硬门 fail-closed」准确的说法是：**判定成立时拒绝不可翻案；判定本身跑不起来时放行并留痕**。这是「不让守卫卡死整个回合」的取舍，不是疏漏。**2026-12-25 故障注入 A/B**（畸形 patterns 让 intent-asset 守卫每次抛错，8 个代表调用）：抛错只在 2 个写类调用（write / edit）上触发，fail-open 全部放行并各记 1 条 guard_error + 1 条 warn；模拟改 fail-closed 则这 2 个被拒、其余 6 个（read / glob / grep / bash / 审计 / 治理查询）照常放行——影响面是「该守卫负责的那类调用」，不是全工具卡死。保留 fail-open。
 
 **自检**：这条到底是拦、还是提醒？如果它抛错了，该放行还是该拒绝，留痕了吗？我有没有替人写下「通过」「接受」「归属已定」？
 
