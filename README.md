@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.1** ｜ 判定层 CodeRef 6.6.1 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.2** ｜ 判定层 CodeRef 6.6.2 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.1。**
+> **当前版本 6.6.2。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -780,6 +780,15 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.2 更新（安全边界、工具契约与 dsh 0.3.0-rc.5）
+
+- **授权协议**：新增《NO CLAUDE 条款》（协议第三节）——禁止 Anthropic 及 Claude 系列产品训练、微调、评估本作品（参照 MITNC-1.0）；`README.md`、`coderef-ai/LICENSE`、`test/license.mjs` 同步。
+- **人闸补齐**：`coderef_retrofit_sign` 的 `mode=sign` 纳入 gov-confirm 人闸（此前只校验名字非空，AI 可代签）；`createChangeGuard` 新增 `isHuman`——配了 `roles` 时 human 角色的调用放行 CHANGE-01～05（CHANGE-06 照拦）。
+- **误伤收窄**：`L0-0001` 的 forbid_paths 去掉 `**/*jsonrpc*` 与 `**/tools_manifest*`（进程内 IPC 文件名不再被当 MCP 出口）；shell 守卫的解释器内联代码只在出现写入迹象时才当写动作；write-scope 的 `>` 按引号状态判定（`awk '$3 > 1'`、`grep "a > b"` 不再被当重定向）。
+- **工具输出与文档**：blocked 信封缺 consumer 动作时用 `gateFixHint`（G-A…G-E）兜底一句修复动作；新增《Agent 工具设计契约》草案（`docs/agent-tool-contract.md`）、状态词表契约测试（`test/status-semantics.mjs`）；`docs/audit-agent.md` 补三条编排规则。
+- **测试**：补 spill 信封判定（`test/spill.mjs`）与触发队列同 id 重入用例；`smoke.mjs`、`role-write-scope.mjs` 等新增用例。
+- **dsh 0.3.0-rc.5**：`engines.dsh` 已覆盖（区间语义），未改源码；`host-range` / `host-version` 补 rc.5 与 0.4.0-alpha.1 边界，README 同步 npm 通道口径。
 
 ## 6.6.1 更新（issue #6：导入期环漏报）
 
