@@ -189,18 +189,18 @@ coderef-dsh 变更守卫拒绝：删除测试文件（CHANGE-01）
   "tier": "L0",
   "status": "confirmed",
   "title": "coderef-dsh 不提供 MCP 出口",
-  "statement": "本仓库不得出现 MCP transport、JSON-RPC 服务端，
-                或为对外暴露工具而维护的 schema 清单。",
-  "because": "MCP 无法提供 guard、pre-step 注入、jobs 这三类接缝；
-              保留出口等于同时维护两套心智，且干预层在 MCP 宿主上全部失效。",
+  "statement": "本仓库不得出现对外的 MCP transport、JSON-RPC 服务端，
+                或为对外暴露工具而维护的 schema 清单。插件经 stdin/stdout 与
+                Python 内核通信属于进程内 IPC，不在禁止范围内……",
+  "because": "MCP 提供不了 guard、pre-step 注入、jobs 三类接缝，留出口等于
+              维护两套心智；把内部 IPC 误判为出口，又会逼人绕开内核通信。",
   "provenance": {
     "kind": "human",
     "quote": "肯定不留mcp出口了，我们就是因为mcp解决不了，才转型了dsh插件"
   },
   "compiles_to": {
     "kind": "forbid_paths",
-    "patterns": ["**/mcp/**", "**/*mcp_server*", "**/*jsonrpc*",
-                 "**/tools_manifest*", "**/*mcp_out*"]
+    "patterns": ["**/mcp/**", "**/*mcp_server*", "**/*mcp_out*"]
   }
 }
 ```
@@ -229,8 +229,8 @@ coderef-dsh 变更守卫拒绝：删除测试文件（CHANGE-01）
   → 命中就 deny，附带规则 id 与命中的模式
 ```
 
-所以任何要写 `mcp_server.py`、`jsonrpc*`、`tools_manifest*` 的动作，**在落盘前就被拒**。
-不是提示、不是警告、不是「建议你不要」，是**拒绝执行**。
+所以任何要写 `mcp_server.py`、`**/mcp/**` 路径下的文件、`*mcp_out*` 的动作，**在落盘前就被拒**。
+不是提示、不是警告、不是「建议你不要」，是**拒绝执行**。（进程内 IPC 的 `jsonrpc*` / `tools_manifest*` 文件名不在禁止面——见 L0-0001 的 `statement` 与 2026-12-25 的 patterns 收窄说明。）
 
 ### 两种编译形态（对应两类规则）
 

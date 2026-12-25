@@ -128,7 +128,7 @@ check('blocks a relative forbidden path', () => {
   assert.ok(guard({ name: 'edit', arguments: { file_path: 'src/mcp/transport.js' } }))
 })
 check('blocks a forbidden path arriving through apply_patch', () => {
-  const reason = guard({ name: 'apply_patch', arguments: { input: '*** Begin Patch\n*** Add File: tools_manifest.py\n+x\n*** End Patch' } })
+  const reason = guard({ name: 'apply_patch', arguments: { input: '*** Begin Patch\n*** Add File: mcp/server.py\n+x\n*** End Patch' } })
   assert.ok(reason)
   assert.match(reason, /L0-0001/)
 })
