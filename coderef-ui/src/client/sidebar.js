@@ -15,7 +15,6 @@ import {
 } from './cards.js'
 import { setStateHidden } from './store.js'
 import { SIDEBAR, useEffect, useRef, useState } from '../harness-api.js'
-import { buildEnvLine, buildEnvNote } from './testenv-bridge.js'
 import { CanvasList } from './canvas-list.js'
 
 
@@ -278,20 +277,9 @@ export function AssistantBody(props) {
   }
 
   const overview = []
-  // 环境标记放最上面：先说清「你现在看的是哪一端」，再谈数字。
-  // 来源优先级：env 插件的配对表（权威） > Host 注入里的自述（回退）。
-  const testEnv = snapshot?.testEnv ?? null
-  const envLine = buildEnvLine(testEnv, states, props.sessionId)
-  if (envLine.length > 0) {
-    overview.push(h('div', { className: 'coderef-assistant__env' }, envLine))
-  }
-  const envNote = buildEnvNote(testEnv)
-  if (envNote.length > 0) {
-    overview.push(h('p', { className: 'coderef-assistant__note' }, envNote))
-  }
   if (states !== null) {
     // 流程与意图：一行一条，避免侧栏被撑长。四态本体已上移到「项目状态」卡片，
-    // 这里只留不属于四态的链状态（探查链/资产链/专项改造/意图守卫/测试端）。
+    // 这里只留不属于四态的链状态（探查链/资产链/专项改造/意图守卫）。
     // 专项改造行（含签字按钮）走 cards.js 的纯渲染函数：不看治理 confirm 配置，
     // 真有待签阶段、且会话能发消息才画；点击只发明确 prompt，Client 不直连工具。
     const flow = [
@@ -299,8 +287,6 @@ export function AssistantBody(props) {
       buildRetrofitFlow(states, { askAssistant, t, setNotice }),
       states.asset && h('div', { className: 'coderef-assistant__flow' }, `资产沉淀：${states.asset}`),
       states.intentGuard && h('div', { className: 'coderef-assistant__flow' }, states.intentGuard),
-      // 测试端：标明来源，避免和开发端的数字混读。
-      states.peer && h('div', { className: 'coderef-assistant__flow' }, `【测试端】${states.peer}`),
     ].filter(Boolean)
     for (const node of flow) overview.push(node)
   }

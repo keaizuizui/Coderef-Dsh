@@ -93,7 +93,6 @@ import { auditOneLine, auditTally } from './report/tech-plain.js'
 import { buildStateDetail } from './context/state-detail.js'
 import { renderReportDetail } from './context/report-detail.js'
 import { mineInnovation } from './report/innovation-digest.js'
-import { locateKgGraph, readKgGraph, buildArchDigest, renderArchLine } from './report/arch-digest.js'
 import { createPlainReportWriter } from './report/plain-page.js'
 import { createRetrofitChain, RETROFIT_STAGES, renderRetrofit, renderRetrofitPending } from './skill/retrofit.js'
 import { createRetrofitJournal } from './skill/retrofit-journal.js'
@@ -388,37 +387,6 @@ export async function apply(ctx, config = {}) {
         : '[现在] 没有等你决定的事，下面都是背景。'
     }
     return ''
-  }
-
-  /**
-   * 结构那一行的记忆化：图谱库没变就不重算。
-   *
-   * 为什么必须缓存：读一次要遍历 7905 条调用记录（SQLite 全表 + 拼关系），
-   * 而这一行在**每轮对话**都会生成。不缓存的话每轮都要为一句人话付几百毫秒。
-   * 键用「库文件 + mtime」：库没动，结构就不会变，也没必要重读。
-   */
-  let archMemo = { key: '', line: '' }
-
-  /**
-   * @param {string} root 被观察的项目根
-   * @param {Record<string, unknown> | null} summary peer_summary 的 summary
-   * @param {string} generatedAt
-   * @returns {string} 一行人话；拿不到结构时如实说拿不到，绝不编
-   */
-  function archLineFor(root, summary, generatedAt) {
-    const located = locateKgGraph(root)
-    const key = located.ok ? located.path : `no-kg:${root}`
-    if (archMemo.key === key) return archMemo.line
-
-    let graph = null
-    if (located.ok) {
-      const read = readKgGraph(located.path, { projectRoot: root })
-      if (read.ok) graph = read.graph
-    }
-    const digest = buildArchDigest({ project: '测试空间', generatedAt, summary: summary ?? {}, graph })
-    const line = renderArchLine(digest)
-    archMemo = { key, line }
-    return line
   }
 
   const intentDir = options.intentDir ? resolve(options.intentDir) : join(projectRoot, 'intent')
@@ -1710,27 +1678,6 @@ export async function apply(ctx, config = {}) {
     }),
     log,
   })
-  // 测试端（peer）：从 projectRoot 逐级向上找 `{dir}-test`。
-  // 为什么不能直接拼 `{projectRoot}-test`：会话 cwd 可能是插件目录
-  // （…/mods/coderef-dsh），而测试空间在仓库根旁（D:/CodeRef-Dsh-test）。
-  // 逐级向上最多四层，命中即停；显式配置优先。
-  const peerRoot = (() => {
-    if (typeof options.peerProject === 'string' && options.peerProject.length > 0) {
-      return existsSync(options.peerProject) ? options.peerProject : null
-    }
-    let dir = projectRoot
-    for (let i = 0; i < 4 && dir.length > 3; i += 1) {
-      const candidate = `${dir}-test`
-      if (existsSync(candidate)) return candidate
-      const parent = dirname(dir)
-      if (parent === dir) break
-      dir = parent
-    }
-    return null
-  })()
-  const peerReportProbe = peerRoot === null
-    ? null
-    : createReportProbe({ projectRoot: () => peerRoot, log })
   // 创新传播的常驻探针已不再需要：四态改为从人话报告里挖（见 four-states 段）。
   // 内核的 coderef_innovation 工具仍在（AI 要主动深挖时还能调），
   // 但「侧栏那一行」的真相来源是报告，不是独立扫描。
@@ -1903,18 +1850,9 @@ export async function apply(ctx, config = {}) {
             log.warn?.(`coderef-dsh readSkill[${label}] 失败：${String(error?.message ?? error)}`)
           }
         }
-        const rootPath = typeof projectRoot === 'string' ? projectRoot : String(projectRoot ?? '')
-
         if (governance) await safe('governance', () => stageMachine.summary(sessionId))
         // openingNote 是 async：不 await 时 Promise.length === undefined，提醒从不进 context。
         await safe('dream-opening', () => dreamProtocol.openingNote(sessionId))
-        // 环境标记：两个 UI 插件各占各的槽位，靠这条声明对齐语义，
-        // 不必互相读内部数据。判断依据只看路径是否等于探测到的测试端根。
-        await safe('environment', () => {
-          const isTestEnv = peerRoot !== null
-            && rootPath.replace(/[\\/]+$/, '').toLowerCase() === peerRoot.replace(/[\\/]+$/, '').toLowerCase()
-          return `当前环境：${isTestEnv ? '测试空间' : '开发空间'} ${rootPath}`
-        })
 
         // 技能包落后/被改过才说话：模型拿着一份过期的说明书编排工具，
         // 比没有说明书更糟。missing 静默——还没装是常见起点，不是错误。
@@ -1940,49 +1878,6 @@ export async function apply(ctx, config = {}) {
           // 用户读到只会问「闭环是什么」「设计是什么」。改后说清这件事是干嘛的、要不要往下走。
           return `${probeNote(probe)}\n${assetNote(asset)}`
         })
-
-        // 测试端：审计基线（findings）优先，架构摘要作补充。
-        // 之前是反的——架构摘要存在就立刻返回，审计基线永远读不到。
-        // 审计数据更全（文件数/分级/扫描时间），架构摘要只补健康度与循环依赖。
-        if (peerRoot !== null) {
-          await safe('peer', () => {
-            const lines = []
-            if (peerReportProbe !== null) {
-              peerReportProbe.refresh()
-              const peer = peerReportProbe.status()
-              if (peer.available) {
-                // 原来把三档数字平铺（高危 97 / 中危 282 / 低危 1199），
-                // 用户读完不知道要不要动手。改成先给主次、再问要不要看。
-                const urgent = Number(peer.high) || 0
-                const rest = (Number(peer.medium) || 0) + (Number(peer.low) || 0)
-                lines.push(urgent > 0
-                  ? `[测试空间] 那个项目查了 ${peer.totalFiles} 个文件：${urgent} 处比较要紧，另有 ${rest} 处不急。要看最要紧的几个吗？`
-                  : `[测试空间] 那个项目查了 ${peer.totalFiles} 个文件，没发现比较要紧的`)
-              } else {
-                lines.push(`[测试空间] ${peer.reason ?? '还没出报告'}`)
-              }
-            }
-            const summaryPath = join(peerRoot, '.coderef', 'peer_summary.json')
-            let peerSummary = null
-            let peerAt = ''
-            if (existsSync(summaryPath)) {
-              try {
-                const raw = JSON.parse(readFileSync(summaryPath, 'utf8'))
-                peerSummary = raw?.summary ?? {}
-                peerAt = typeof raw?.generated_at === 'string' ? raw.generated_at : ''
-              } catch {
-                peerSummary = null
-              }
-            }
-            // 结构那一行：把「健康 0/10，上帝模块 2」这种分数单，
-            // 换成「哪几处互相绕圈、改一个容易碰坏另一个」——用户要的是会不会踩坑。
-            //
-            // 读图谱有成本（7905 条调用要走一次 SQLite），所以按「库文件变了才重读」
-            // 做记忆化；没变就复用上次那一行，不让每轮注入都去扫库。
-            lines.push(archLineFor(peerRoot, peerSummary, peerAt))
-            return lines.join('\n')
-          })
-        }
 
         // 四态投影：只喂真实存在的常驻数据；没有数据源的态如实标 unknown，
         // 不编造"健康"结论。report/innovation 目前无常驻数据源。

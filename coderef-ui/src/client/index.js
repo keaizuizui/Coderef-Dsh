@@ -8,9 +8,8 @@ import { slots, SLOT, SIDEBAR, sidebar, sendPrompt, createElement, useEffect, us
 import { MetricsCard, GovCard, OperationMemoryCard, DreamCard, setElementFactory, setCardHooks } from './cards.js'
 import { CanvasCard } from './canvas-tab.js'
 import { AssistantBody, AssistantTitle, AssistantGuide } from './sidebar.js'
-import { snapshotFor, subscribe, recordObservation, publishStates, publishTestEnv } from './store.js'
+import { snapshotFor, subscribe, recordObservation, publishStates } from './store.js'
 import { observe } from './observer.js'
-import { fetchMarks } from './testenv-bridge.js'
 
 /** 业务侧使用的 Context 类型别名（类型-only，不产生运行时 import）。 */
 /** @typedef {import('../harness-api.js').PlugContext} PlugContext */
@@ -171,8 +170,6 @@ export function apply(ctx) {
    * 启动对话观察（幂等）。侧栏一打开就在看，不依赖工具被调用。
    * 观察失败只记日志，绝不影响主对话。
    */
-  /** 每个会话一个测试环境轮询定时器；重复渲染时清旧的。 */
-  const testEnvTimers = new Map()
   /** 已经启动过观察的会话：重复挂载/重渲染都不再触发一次读表与写库。 */
   const observing = new Set()
 
@@ -228,31 +225,6 @@ export function apply(ctx) {
     } catch (error) {
       fail(error)
     }
-
-    // 测试环境配对表：问 env 插件 node 半的权威路由，写进同一个 store。
-    // 失败也要落一条（ok:false），界面说「读不到」而不是「没配对」。
-    const syncTestEnv = () => {
-      void fetchMarks()
-        .then(result => {
-          publishTestEnv(sessionId, result)
-          // 路由不存在（0.3 默认不带 ui-test-env 的 node 半）就停掉轮询：
-          // 每 60 秒撞一次 404 只会在 console 里堆噪音，界面结论并不会变。
-          if (result.missing === true) {
-            const timer = testEnvTimers.get(sessionId)
-            if (timer !== undefined) {
-              clearInterval(timer)
-              testEnvTimers.delete(sessionId)
-            }
-          }
-        })
-        .catch(() => publishTestEnv(sessionId, { ok: false, marks: {} }))
-    }
-    syncTestEnv()
-    // 同一会话只保留一个轮询：侧栏重复渲染会多次进来，旧的要清掉。
-    const previous = testEnvTimers.get(sessionId)
-    if (previous !== undefined) clearInterval(previous)
-    const timer = setInterval(syncTestEnv, 60_000)
-    testEnvTimers.set(sessionId, timer)
   }
 
   // ── 常驻侧边助理（M1）：右侧栏一个标签，跨对话不消失 ──────────────────────

@@ -4,9 +4,9 @@
  * 真 GUI 上的现象：点「项目助理」后进程被内核杀掉，dmesg 里 anon-rss 7.6GB。
  * 根因不是渲染慢，是**渲染期做副作用**：
  *
- *   AssistantBody 渲染 → props.observe() → startObserving → 异步读配对表
- *   → publishTestEnv 写 store → 通知所有 listener → useSyncExternalStore 重渲染
- *   → 又调 props.observe() → 又读表 → 又写 store → …
+ *   AssistantBody 渲染 → props.observe() → startObserving → 观察事件流
+ *   → publishStates 写 store → 通知所有 listener → useSyncExternalStore 重渲染
+ *   → 又调 props.observe() → 又写 store → …
  *
  * 这条链在微任务里转，每圈都新建快照、JSON.stringify 落 localStorage、重建整棵
  * 元素树，浏览器堆就一路涨到被 cgroup 杀掉。
@@ -83,7 +83,7 @@ function makeAssistantHook(sessionId, stats) {
 /**
  * 挂载面板并等它安静下来。
  *
- * observe 复刻真实 startObserving 的关键形状：异步读一次配对表，然后写 store。
+ * observe 复刻真实 startObserving 的关键形状：异步写一次 store。
  * 观察次数设上限并在超限时熔断——否则复现用例会在微任务里转死，测试进程自己先挂。
  *
  * @param {{ unstableObserve?: boolean }} [options]
@@ -109,7 +109,7 @@ async function mountPanel(options = {}) {
       return
     }
     queueMicrotask(() => {
-      store.publishTestEnv(sessionId, { ok: false, marks: {} })
+      store.publishStates(sessionId, { audit: '正常：深检通过' })
     })
   }
   const props = {
@@ -176,20 +176,6 @@ test('订阅不重复：重渲染不会新增订阅', async () => {
   assert.equal(stats.subscribeCalls, afterMount, '重渲染重新订阅了 store')
   assert.equal(stats.activeSubscriptions, 1, `重渲染后活跃订阅 ${stats.activeSubscriptions} 份，应当仍是 1 份`)
   root.unmount()
-})
-
-test('同样的配对表重复写入不产生新快照、不通知订阅者', () => {
-  store.__reset()
-  const sessionId = 'repeat-marks'
-  store.publishTestEnv(sessionId, { ok: false, marks: {} })
-  const settled = store.snapshotFor(sessionId)
-  let notified = 0
-  const off = store.subscribe(() => { notified += 1 })
-  store.publishTestEnv(sessionId, { ok: false, marks: {} })
-  off()
-
-  assert.equal(notified, 0, '内容没变的写入仍然通知了订阅者，会引发无意义的重渲染')
-  assert.equal(store.snapshotFor(sessionId), settled, '内容没变的写入换掉了快照引用')
 })
 
 test('同样的四态注入重复写入不产生新快照、不通知订阅者', () => {

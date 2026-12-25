@@ -710,7 +710,6 @@ fs.watch 监听文件变化
 │   └── test/            161 个测试文件（含诚实门）
 ├── coderef-ui/          Client 侧插件（侧栏）
 ├── patches/             内核补丁
-├── route/               测试环境分层路由（开发空间 / 测试空间分流）
 ├── *.patch.yml          profile 补丁
 ├── docs-claims.json     声明-证据对照表（被测试校验）
 ├── sync-profile.mjs     改插件后同步 profile

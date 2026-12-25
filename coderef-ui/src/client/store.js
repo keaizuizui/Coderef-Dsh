@@ -35,7 +35,7 @@ const listeners = new Set()
 
 const empty = () => ({
   metrics: null, gov: null, memory: null, dream: null, canvas: null, observations: [],
-  states: null, testEnv: null,
+  states: null,
   // 四态开关：跟着会话快照走（这样刷新/水合都还在），并由全局记录播种。
   statePrefs: { hidden: readGlobalHidden() },
   at: 0,
@@ -147,10 +147,6 @@ function parseSnapshot(raw) {
     if (typeof parsed.states !== 'object' || Array.isArray(parsed.states)) return null
     snap.states = parsed.states
   }
-  if (parsed.testEnv !== undefined && parsed.testEnv !== null) {
-    if (typeof parsed.testEnv !== 'object' || Array.isArray(parsed.testEnv)) return null
-    snap.testEnv = parsed.testEnv
-  }
   // statePrefs 同样是后加字段：旧记录没有它就用全局默认，不判整条损坏。
   if (parsed.statePrefs !== undefined && parsed.statePrefs !== null) {
     snap.statePrefs = normalizePrefs(parsed.statePrefs)
@@ -190,7 +186,6 @@ function persist(sessionId, snapshot) {
   const out = { v: VERSION }
   for (const kind of KINDS) out[kind] = trimEntry(snapshot[kind])
   if (snapshot.states) out.states = snapshot.states
-  if (snapshot.testEnv) out.testEnv = snapshot.testEnv
   if (snapshot.statePrefs) out.statePrefs = normalizePrefs(snapshot.statePrefs)
   out.at = typeof snapshot.at === 'number' ? snapshot.at : 0
   try { s.setItem(storageKey(sessionId), JSON.stringify(out)) } catch { /* 写不进就算了，内存还有 */ }
@@ -288,54 +283,6 @@ function sameStates(left, right) {
     if (a[key] !== b[key]) return false
   }
   return true
-}
-
-/**
- * 两份配对表是否等价（浅比较：值都是目录字符串）。
- * @param {unknown} left
- * @param {unknown} right
- */
-function sameMarks(left, right) {
-  const a = left !== null && typeof left === 'object' ? left : {}
-  const b = right !== null && typeof right === 'object' ? right : {}
-  const keys = Object.keys(a)
-  if (keys.length !== Object.keys(b).length) return false
-  for (const key of keys) {
-    if (a[key] !== b[key]) return false
-  }
-  return true
-}
-
-/**
- * 写入测试环境配对表（来自宿主 `/plugin/test-env/marks`）。
- *
- * 与 states 的分工：states 是 Host 每轮注入的自述，这里是从 env 插件的
- * 权威路由读到的配对事实。两者都存，界面上以 marks 为准、注入作回退。
- *
- * @param {string} sessionId
- * @param {{ok: boolean, marks: Record<string, string>}} payload
- */
-export function publishTestEnv(sessionId, payload) {
-  if (typeof sessionId !== 'string' || sessionId.length === 0) return
-  if (payload === null || typeof payload !== 'object') return
-  const at = Date.now()
-  const previous = bySession.get(sessionId) ?? empty()
-  const ok = payload.ok === true
-  const marks = payload.marks ?? {}
-  // 内容没变的重复写入必须变成空操作：不换快照引用、不写盘、不通知。
-  // 否则「读表 → 写 store → 通知 → 重渲染 → 再读表」会一直转下去（真 GUI 上 OOM）。
-  if (previous.testEnv !== null && previous.testEnv !== undefined
-    && previous.testEnv.ok === ok && sameMarks(previous.testEnv.marks, marks)) return
-  const next = {
-    ...previous,
-    testEnv: { ok, marks, at },
-    at,
-  }
-  bySession.set(sessionId, next)
-  persist(sessionId, next)
-  for (const listener of listeners) {
-    try { listener(sessionId) } catch { /* 侧栏渲染错误不影响主对话 */ }
-  }
 }
 
 /**

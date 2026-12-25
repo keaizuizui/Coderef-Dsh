@@ -44,8 +44,6 @@ const STATE_LINE = [
   ['资产链：', 'asset'],
   ['专项改造：', 'retrofit'],
   ['意图守卫：', 'intentGuard'],
-  ['测试端报告：', 'peer'],
-  ['当前环境：', 'environment'],
   ['报告高危：', 'reportTop'],
   ['报告页：', 'reportPage'],
   // 可选的结构化四态明细（单行 JSON，Host 侧尚未注入时这一行就不存在）。

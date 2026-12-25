@@ -14,7 +14,6 @@ import { publishStates, snapshotFor, __reset } from '../src/client/store.js'
 
 /** 实测的真实注入文本形状（顺序即 Host 的拼装顺序）。 */
 const REAL_INJECTION = [
-  '当前环境：开发空间 D:\CodeRef-Dsh',
   '[常驻] 深检通过：未发现变更退化',
   '[coderef-dsh · 项目意图]',
   '未找到意图目录 intent：当前没有任何已确认意图，不要假设存在约束。',
@@ -28,7 +27,6 @@ const REAL_INJECTION = [
   '意图守卫：尚无人类意图，无从盘查',
   '报告高危：命令注入（collector.js）；硬编码凭据（index.js）',
   String.raw`报告页：D:\CodeRef-Dsh\mods\coderef-dsh\.coderef\report\plain\index.html`,
-  '测试端报告：审计 22 文件，高危 1 / 中危 0 / 低危 1（数据 2026-11-26 14:37:31）',
 ].join('\n')
 
 test('解析真实注入文本：四态齐全', () => {
@@ -47,17 +45,6 @@ test('解析真实注入文本：流程与意图', () => {
   assert.equal(states.retrofit, '未闭环（0/4 步）')
   assert.equal(states.intentGuard, '尚无人类意图，无从盘查')
   assert.equal(states.resident, '深检通过：未发现变更退化')
-})
-
-test('环境标记单独成字段', () => {
-  const states = parseInjection(REAL_INJECTION)
-  assert.match(states.environment, /开发空间/)
-})
-
-test('测试端数据带来源与时间，不与开发端混同', () => {
-  const states = parseInjection(REAL_INJECTION)
-  assert.match(states.peer, /审计 22 文件/)
-  assert.match(states.peer, /2026-11-26/)
 })
 
 test('非注入文本不误判', () => {
