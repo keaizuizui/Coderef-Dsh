@@ -46,7 +46,7 @@ after(() => {
 /** 与 coderef_canvas_board 的 render 同形状：路径 + 口径 + 计数 + 回放。 */
 const TEXT = [
   '业务画布已生成：/proj/.coderef/canvas/boards.html',
-  '打开方式：点这张卡片的「打开画布」，或在右侧「项目助理 → 画布」列表里点文件名打开。',
+  '打开方式：点这张卡片的「打开画布」，或在右侧「项目审计官 → 画布」列表里点文件名打开。',
   '业务口径：人写的 .coderef/target_arch.json（板 = 角色，卡 = 业务动作）',
   '板 3 块 · 卡 9 张 · 板间方向 2 个 · 冲突 1 条',
   '内容指纹：abc123',
@@ -323,7 +323,7 @@ test('真没有路径：不画「打开画布」，也不写「点下方打开�
   const card = container.querySelector('[data-call-id="call-canvas"]')
   assert.equal(buttonByText(card, '打开画布'), undefined, '没有路径却画了「打开画布」')
   assert.doesNotMatch(card.textContent, /点下方「打开画布」/, '正文指向一个不存在的按钮')
-  assert.match(card.textContent, /项目助理 → 画布/, '侧栏常驻入口必须写明')
+  assert.match(card.textContent, /项目审计官 → 画布/, '侧栏常驻入口必须写明')
   await unmount(root)
   container.remove()
 })

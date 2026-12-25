@@ -1,6 +1,6 @@
 {
   "name": "coderef-dsh",
-  "version": "6.6.2",
+  "version": "6.6.3",
   "private": true,
   "description": "CodeRef 代码治理：确定性代码审计、变更守卫与侧栏人话报告。",
   "icon": "./icon.svg",

@@ -20,7 +20,7 @@ import { CanvasList } from './canvas-list.js'
 
 /** 内置文案：dsh 只加载 conversation namespace，自定义 locale 不加载时 t() 会返回 key。 */
 const COPIES = {
-  'assistant.title': '项目助理',
+  'assistant.title': '项目审计官',
   'canvasList.title': '画布',
   'assistant.guideDesc': '这个项目的情况、我注意到的事、以及数字从哪来。',
   'assistant.states': '项目状态',

@@ -3,7 +3,7 @@
  *
  * 卡片承担两个入口，任选其一都能打开：
  *   1. 卡片自己的「打开画布」按钮（走宿主 `openFile`，右侧栏 iframe 打开）；
- *   2. 右侧「项目助理 → 画布」列表（常驻、可刷新，作为第二入口保留）。
+ *   2. 右侧「项目审计官 → 画布」列表（常驻、可刷新，作为第二入口保留）。
  *
  * 第三个入口是回合头部的「画布」徽标（见 `mountTurnBadge`）：卡片把同一份
  * 解析出的路径挂到「已完成，用时 N 秒」那一行旁边，点一下即展开该回合并在
@@ -23,7 +23,7 @@
  *
  * 纪律：
  *   - 不硬抢宿主的回合折叠：展开只做有限几层；宿主回合结束后仍折叠时，
- *     侧栏「项目助理 → 画布」是常驻可见入口（卡片摘要与工具结果正文都写明）；
+ *     侧栏「项目审计官 → 画布」是常驻可见入口（卡片摘要与工具结果正文都写明）；
  *   - 打不开的入口不画：没有 openFile 或没有路径就不画「打开画布」；
  *   - 没有路径时也不写「点下方打开画布」——不指向一个不存在的按钮；
  *   - 缺文案不回退 key 原文：COPY 里没有的 key 一律当空串，按钮随之隐藏；
@@ -41,7 +41,7 @@ const COPY = {
   'canvas.open': '打开画布',
   'canvas.openFailed': '没能打开画布：',
   'canvas.openHere': '也可以点下方「打开画布」。',
-  'canvas.whereToOpen': '右侧「项目助理 → 画布」列表是常驻入口：这张卡随回合折叠后，仍可从那里按文件名打开。',
+  'canvas.whereToOpen': '右侧「项目审计官 → 画布」列表是常驻入口：这张卡随回合折叠后，仍可从那里按文件名打开。',
   'canvas.heuristic': '这个项目还没有业务定义（target_arch）：板来自启发式，不是业务方确认。',
   'canvas.noReplay': '这次没跑路径：卡片都标「未跑路径」，不是「正常」。',
   'canvas.failed': '这次画布没生成，先看原因再重试。',
@@ -613,7 +613,7 @@ export function CanvasCard(props) {
     if (parsed.noReplay) summaryBits.push(t('canvas.noReplay'))
     if (parsed.replaySteps !== null) summaryBits.push(`回放 ${parsed.replaySteps} 步`)
     // 有路径才有「点下方打开画布」；没路径不指向一个不存在（也不画）的按钮。
-    // 侧栏「项目助理 → 画布」是常驻入口，无论有没有路径都写。
+    // 侧栏「项目审计官 → 画布」是常驻入口，无论有没有路径都写。
     if (path.length > 0) summaryBits.push(t('canvas.openHere'))
     summaryBits.push(t('canvas.whereToOpen'))
   }

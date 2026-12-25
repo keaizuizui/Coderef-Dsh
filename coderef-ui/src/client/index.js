@@ -23,7 +23,7 @@ const TOOL_CARDS = [
   ['coderef_gov_report', GovCard, 'coderef-ui.gov-toolview'],
   ['coderef_operation_memory', OperationMemoryCard, 'coderef-ui.operation-memory-toolview'],
   ['coderef_dream', DreamCard, 'coderef-ui.dream-toolview'],
-  // 业务画布：不做侧栏内嵌（12b §一.7），卡片只给摘要 + 「项目助理 → 画布」入口指引。
+  // 业务画布：不做侧栏内嵌（12b §一.7），卡片只给摘要 + 「项目审计官 → 画布」入口指引。
   ['coderef_canvas_board', CanvasCard, 'coderef-ui.canvas-toolview'],
 ]
 
@@ -298,11 +298,11 @@ export function apply(ctx) {
     kind: SIDEBAR.TAB_KIND,
     multiple: false,
     priority: 'extension',
-    title: () => '项目助理',
+    title: () => '项目审计官',
     guide: [{
       id: 'open-assistant',
       order: 30,
-      title: () => '项目助理',
+      title: () => '项目审计官',
       description: () => '这个项目的情况、我注意到的事、以及数字从哪来。',
     }],
   })
@@ -329,7 +329,7 @@ export function apply(ctx) {
         locale: 'coderefUi',
         // 卡片要把结果写进按会话分桶的快照，侧栏助理才能读到。
         // 画布卡额外注入 openFile：卡片自己的「打开画布」走宿主 openResource
-        // （右侧栏 iframe），侧栏「项目助理 → 画布」列表保留为第二入口。
+        // （右侧栏 iframe），侧栏「项目审计官 → 画布」列表保留为第二入口。
         inject: (sessionId) => (wireName === 'coderef_canvas_board'
           ? { sessionId, openFile: openFileFor(sessionId) }
           : { sessionId }),

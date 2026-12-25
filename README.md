@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.2** ｜ 判定层 CodeRef 6.6.2 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.3** ｜ 判定层 CodeRef 6.6.3 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.2。**
+> **当前版本 6.6.3。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -49,7 +49,7 @@
 ```
 ┌───────────────────────────────────────────────────────────────┐
 │  coderef-ui       Client 侧插件（@local/dsh-coderef-ui）       │
-│                   侧栏「项目助理」：四态卡片 / 流程 / 环境标记  │
+│                   侧栏「项目审计官」：四态卡片 / 流程 / 环境标记│
 ├───────────────────────────────────────────────────────────────┤
 │  coderef-dsh      Host 侧插件（coderef-dsh）                   │
 │   工具面   60 条内核声明（src/tools/declarations/）             │
@@ -354,7 +354,7 @@ export DSH_ROOT=$HOME/.dsh-root-030
 ### 安装后速查：去哪找、怎么改配置、更新与卸载
 
 - **去哪找到它**：
-  - **侧栏**：打开侧栏找 **「项目助理」** 面板（面板标题是中文「项目助理」，不叫 coderef）。
+  - **侧栏**：打开侧栏找 **「项目审计官」** 面板（面板标题是中文「项目审计官」，不叫 coderef）。
   - **设置 → 插件**：组合包列表里找中文卡片 **「CodeRef 代码治理」**（包名 `coderef-dsh`，带蓝底盾牌图标）。卡片详情里能看到它挂载的两个插件行（Host 侧 `coderef-dsh` 与侧栏 `coderef-ui`；详情列表里这两行显示为包内文件路径，属正常现象）。
 - **怎么改配置**：dsh 0.3 的设置页不会为插件自动生成配置表单。改配置写到该 profile 目录下的 `cordis.patch.yml`（通常是 `<用户目录>/.dsh/profiles/<profile>/cordis.patch.yml`），按 id 覆盖 `coderef-dsh` 的 `config`，改完重启 dsh：
 
@@ -376,7 +376,7 @@ export DSH_ROOT=$HOME/.dsh-root-030
     dsh plugin --profile web add "github:keaizuizui/Coderef-Dsh"
     ```
 
-  - **官方 Git 更新接口（带失败自动回滚）的条件**（本机用 `dsh-plugin-manager` 实测）：仅当依赖记录里的地址固定了完整 40 位 commit（`#<sha>`，例如市场安装器安装时会自动固定）时，官方更新接口才接管 git 更新；且目标版本的 `package.json` `version` 必须比当前大（如 6.6.2 → 6.6.3），否则会被拒绝或触发回滚。用命令行 `github:owner/repo` 不带 commit 直接安装的不走该接口，按上面两条命令更新最稳。
+  - **官方 Git 更新接口（带失败自动回滚）的条件**（本机用 `dsh-plugin-manager` 实测）：仅当依赖记录里的地址固定了完整 40 位 commit（`#<sha>`，例如市场安装器安装时会自动固定）时，官方更新接口才接管 git 更新；且目标版本的 `package.json` `version` 必须比当前大（如 6.6.3 → 6.6.4），否则会被拒绝或触发回滚。用命令行 `github:owner/repo` 不带 commit 直接安装的不走该接口，按上面两条命令更新最稳。
 - **怎么卸载**：
   - 界面：**设置 → 插件** 找到「CodeRef 代码治理」点卸载。
   - 命令：`dsh plugin --profile web remove coderef-dsh`。
@@ -731,7 +731,7 @@ fs.watch 监听文件变化
 
 | 入口 | 从哪来 | 看什么 |
 |---|---|---|
-| **侧栏「项目助理」** | `coderef-ui` 的 Client 插件 | 四态卡片（审计/报告/治理/创新）/ 流程展示 / 环境标记。**不开浏览器也能看**；在 web 端它挂在**右侧边栏**，默认收起，点会话右上角的「打开右侧边栏」才会出现（E2E 里曾把它当成「插件没渲染」，实际是这个折叠状态） |
+| **侧栏「项目审计官」** | `coderef-ui` 的 Client 插件 | 四态卡片（审计/报告/治理/创新）/ 流程展示 / 环境标记。**不开浏览器也能看**；在 web 端它挂在**右侧边栏**，默认收起，点会话右上角的「打开右侧边栏」才会出现（E2E 里曾把它当成「插件没渲染」，实际是这个折叠状态） |
 | **人话报告页** | `src/report/plain-page.js` 渲染 | 架构 / 技术 / 流程 / 创新四类，规则→人话靠确定性映射，**不靠模型编** |
 
 > 两种页面，两个读者：`.coderef/report/plain/index.html`（人话报告）是**用户入口**；
@@ -846,6 +846,13 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.3 更新（仓库根一键安装、侧栏更名「项目审计官」、设置卡片中文化）
+
+- **仓库根一键安装（根组合包）**：根 `package.json` 声明 `dsh.bundle`，根 `cordis.patch.yml` 一次挂上 Host（`coderef-dsh`）与侧栏（`coderef-ui`）：`dsh plugin --profile web add "github:keaizuizui/Coderef-Dsh"`。包内自带 `coderef-ai/` 会被内核查找逻辑自动识别，`CODEREF_HOME` 可不设。
+- **侧栏面板更名「项目审计官」**：右侧栏标签与标题由「项目助理」改为「项目审计官」，工具卡/工具结果里的画布指路文案同步改为「项目审计官 → 画布」（英文 `Project Auditor`）。
+- **设置页卡片中文化**：根包新增 `locale/zh.json` / `locale/en.json` 与 `icon.svg`，「设置 → 插件」中显示中文名称「CodeRef 代码治理」、简介与图标。
+- **市场收录准备**：README 加入 DSH Plugin（dsh-plugin.org）收录声明与安装后速查（找 / 改配置 / 更新 / 卸载）；market-submission 备妥主列表条目文件，已提交主列表 PR。
 
 ## 6.6.2 更新（安全边界、工具契约与 dsh 0.3.0-rc.5）
 

@@ -253,10 +253,10 @@ export function renderCanvasBoard(result) {
     unchanged
       ? `业务画布内容未变化，本次未重写（沿用已有产物）：${pathText}`
       : `业务画布已生成：${pathText}`,
-    // 卡片被宿主折叠时，侧栏「项目助理 → 画布」仍是常驻入口；有路径才提卡片按钮。
+    // 卡片被宿主折叠时，侧栏「项目审计官 → 画布」仍是常驻入口；有路径才提卡片按钮。
     resultPath.length > 0
-      ? '打开方式：点这张卡片的「打开画布」，或在右侧「项目助理 → 画布」列表里点文件名打开；卡片被回合折叠时也从侧栏进。'
-      : '打开方式：这次没拿到产物路径，卡片不画「打开画布」；右侧「项目助理 → 画布」列表里可按文件名打开。',
+      ? '打开方式：点这张卡片的「打开画布」，或在右侧「项目审计官 → 画布」列表里点文件名打开；卡片被回合折叠时也从侧栏进。'
+      : '打开方式：这次没拿到产物路径，卡片不画「打开画布」；右侧「项目审计官 → 画布」列表里可按文件名打开。',
     `业务口径：${result.mode === 'declared'
       ? '人写的 .coderef/target_arch.json（板 = 角色，卡 = 业务动作）'
       : '启发式（没有 target_arch：板来自 business_semantics 的 actor，不是业务方确认）'}`,
@@ -283,7 +283,7 @@ export function renderCanvasBoard(result) {
     for (const note of notes.slice(0, 8)) lines.push(`- ${note}`)
     if (notes.length > 8) lines.push(`- 还有 ${notes.length - 8} 条说明，见页面页脚`)
   }
-  lines.push('HTML 正文未载入上下文；原件不会随本回复返回，请点卡片上的「打开画布」或在右侧「项目助理 → 画布」打开。')
+  lines.push('HTML 正文未载入上下文；原件不会随本回复返回，请点卡片上的「打开画布」或在右侧「项目审计官 → 画布」打开。')
   return [{ type: 'text', text: lines.join('\n') }]
 }
 

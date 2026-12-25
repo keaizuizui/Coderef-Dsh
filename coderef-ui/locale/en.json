@@ -56,7 +56,7 @@
     "canvas.ok": "The canvas was generated.",
     "canvas.open": "Open canvas",
     "canvas.openFailed": "Could not open the canvas: ",
-    "canvas.whereToOpen": "Use \"Open canvas\" below, or open it by file name from the \"Project assistant → Canvases\" list on the right.",
+    "canvas.whereToOpen": "Use \"Open canvas\" below, or open it by file name from the \"Project Auditor → Canvases\" list on the right.",
     "canvas.heuristic": "This project has no business definition (target_arch): boards are heuristic, not confirmed by the business owner.",
     "canvas.noReplay": "No path was replayed this time: cards say \"path not run\", not \"normal\".",
     "canvas.failed": "The canvas was not generated this time. Read the reason before retrying.",

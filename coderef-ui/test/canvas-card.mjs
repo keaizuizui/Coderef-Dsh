@@ -2,7 +2,7 @@
  * 业务画布卡（`coderef_canvas_board`）的形态与两个入口。
  *
  * 侧栏里不内嵌画布（12b §一.7）。卡片负责：摘要 + 口径披露 + 打开画布
- * （宿主 openFile）+ 指路「项目助理 → 画布」；侧栏列表保留为第二入口。
+ * （宿主 openFile）+ 指路「项目审计官 → 画布」；侧栏列表保留为第二入口。
  * 另外锁定两条纪律：文案缺 key 时不回退 key 原文；没有 openFile 就不画按钮。
  */
 import assert from 'node:assert/strict'
@@ -91,7 +91,7 @@ await check('2. 正常结果：摘要带计数，并给出卡片 + 侧栏两个�
   assert.equal(element.props['data-state'], 'ok')
   const summary = textOf(element)
   assert.match(summary, /板 3 块 · 卡 9 张/)
-  assert.match(summary, /项目助理 → 画布/)
+  assert.match(summary, /项目审计官 → 画布/)
   const buttons = findAll(element, node => node?.type === 'button')
   assert.equal(buttons.some(node => /打开画布/.test(textOf(node))), true,
     '有路径且宿主给了 openFile 时必须画出「打开画布」')
@@ -113,7 +113,7 @@ await check('2b. 第二次生成「内容未变化」：仍有「打开画布」
   const text = textOf(element)
   assert.match(text, /内容未变化/)
   assert.match(text, /板 3 块 · 卡 9 张/)
-  assert.match(text, /项目助理 → 画布/)
+  assert.match(text, /项目审计官 → 画布/)
   assert.match(text, /点下方「打开画布」/, '有路径时正文可以指向卡片按钮')
   const buttons = findAll(element, node => node?.type === 'button')
   assert.equal(buttons.some(node => textOf(node) === '打开画布'), true,
@@ -134,7 +134,7 @@ await check('2c. 真没有路径：隐藏按钮，并删掉「点下方打开画
   const text = textOf(element)
   assert.equal(findAll(element, node => node?.type === 'button').length, 0, '没有路径就不画按钮')
   assert.doesNotMatch(text, /点下方「打开画布」/, '没有按钮却还叫人点下方按钮')
-  assert.match(text, /项目助理 → 画布/, '侧栏常驻入口必须仍然写明')
+  assert.match(text, /项目审计官 → 画布/, '侧栏常驻入口必须仍然写明')
 })
 
 await check('3. 卡片不依赖 openFile：没注入就不画打开入口（不画点不到的按钮）', () => {
@@ -212,7 +212,7 @@ await check('9. 真实 dsh 0.3 形状：block.content + 「打开画布」按钮
   assert.equal(element.props['data-state'], 'ok')
   const text = textOf(element)
   assert.match(text, /板 3 块 · 卡 9 张/)
-  assert.match(text, /项目助理 → 画布/)
+  assert.match(text, /项目审计官 → 画布/)
   const buttons = findAll(element, node => node?.type === 'button')
   assert.equal(buttons.some(node => textOf(node) === '打开画布'), true)
 })

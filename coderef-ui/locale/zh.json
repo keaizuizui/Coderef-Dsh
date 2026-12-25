@@ -56,7 +56,7 @@
     "canvas.ok": "画布已生成。",
     "canvas.open": "打开画布",
     "canvas.openFailed": "没能打开画布：",
-    "canvas.whereToOpen": "也可以点下方「打开画布」，或在右侧「项目助理 → 画布」列表里按文件名打开。",
+    "canvas.whereToOpen": "也可以点下方「打开画布」，或在右侧「项目审计官 → 画布」列表里按文件名打开。",
     "canvas.heuristic": "这个项目还没有业务定义（target_arch）：板来自启发式，不是业务方确认。",
     "canvas.noReplay": "这次没跑路径：卡片都标「未跑路径」，不是「正常」。",
     "canvas.failed": "这次画布没生成，先看原因再重试。",
