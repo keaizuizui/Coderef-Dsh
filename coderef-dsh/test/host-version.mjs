@@ -85,6 +85,16 @@ console.log('\n# 探针结论三分')
     assert.equal(verdict.supported, true)
     assert.equal(verdict.line, '')
   })
+  check('0.3.0-rc.5 在区间内：同样不注入噪音', () => {
+    const verdict = probeHost({ env: { DSH_VERSION: '0.3.0-rc.5' }, range: RANGE })
+    assert.equal(verdict.supported, true)
+    assert.equal(verdict.line, '')
+  })
+  check('0.4.0-alpha.1 在区间外：明确告警', () => {
+    const verdict = probeHost({ env: { DSH_VERSION: '0.4.0-alpha.1' }, range: RANGE })
+    assert.equal(verdict.supported, false)
+    assert.match(verdict.line, /不在实测区间/)
+  })
   check('区间外：给出明确告警，并承认判定仍照常执行', () => {
     const verdict = probeHost({ env: { DSH_VERSION: '0.4.0' }, range: RANGE })
     assert.equal(verdict.supported, false)

@@ -26,8 +26,9 @@ const UI = resolve(PKG, '..', 'coderef-ui')
 const ROOT_README = resolve(PKG, '..', 'README.md')
 
 /**
- * 实测通过的 0.3 线版本。npm 上当前没有 0.3.0 正式版，latest 就是 rc.3；
- * 区间允许 0.3.0 正式版进入是因为它落在已实测的 0.3 线上，不是因为单独验过。
+ * 实测通过的 0.3 线版本。npm 上当前没有 0.3.0 正式版（2026-12-23 起 latest 是 rc.4、
+ * next 是 rc.5，alpha 已出 0.4.0-alpha.1）；区间允许 0.3.0 正式版进入是因为它落在
+ * 已实测的 0.3 线上，不是因为单独验过。rc.4 / rc.5 尚未逐版真宿主复跑，只按区间语义放行。
  */
 const VERIFIED = ['0.3.0-rc.2', '0.3.0-rc.3']
 /** 改这里必须同时改两个 package.json（含 lock）与 README。 */
@@ -103,6 +104,12 @@ console.log('\n# R2 区间判定（includePrerelease: true，与宿主同口径�
   })
   check('0.3.0-rc.4 这类同线后续 rc 仍在区间内', () => {
     assert.ok(satisfiesRange('0.3.0-rc.4', RANGE))
+  })
+  check('0.3.0-rc.5 仍在区间内（区间语义放行，不等于已实测）', () => {
+    assert.ok(satisfiesRange('0.3.0-rc.5', RANGE))
+  })
+  check('0.4.0-alpha.1 同样被 <0.4.0-0 挡住', () => {
+    assert.ok(!satisfiesRange('0.4.0-alpha.1', RANGE))
   })
   check('0.4 线被拒：0.4.0-rc.1', () => assert.ok(!satisfiesRange('0.4.0-rc.1', RANGE)))
   check('0.4 线被拒：0.4.0', () => assert.ok(!satisfiesRange('0.4.0', RANGE)))
