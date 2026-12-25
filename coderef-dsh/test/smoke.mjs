@@ -237,6 +237,25 @@ check('interpreter inline code without a forbidden fragment stays allowed', () =
   // `-c` 只在解释器后算写动作：tar/awk 之类的 -c 不能误伤。
   assert.equal(shell({ name: 'bash', arguments: { command: 'tar -c notes' } }), undefined)
 })
+check('interpreter inline code that only reads is allowed even when the fragment appears', () => {
+  // 2026-12-25 收窄：只读打印（没有写入迹象）不再被当写动作。
+  for (const command of [
+    `python3 -c "print('src/mcp/report')"`,
+    `python3 -c "print(open('src/mcp/report.py').read())"`,
+    `node -e "console.log('mcp')"`,
+  ]) {
+    assert.equal(shell({ name: 'bash', arguments: { command } }), undefined, command)
+  }
+})
+check('interpreter inline code that writes is still denied after narrowing', () => {
+  for (const command of [
+    `python3 -c "import shutil; shutil.rmtree('mcp')"`,
+    `python3 -c "from pathlib import Path; Path('mcp/x').write_text('x')"`,
+    `python3 -c "import os; os.system('rm -rf mcp')"`,
+  ]) {
+    assert.ok(shell({ name: 'bash', arguments: { command } }), command)
+  }
+})
 
 console.log('\n# change guard')
 const work = mkdtempSync(join(tmpdir(), 'coderef-change-'))

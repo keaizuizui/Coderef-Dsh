@@ -36,9 +36,28 @@ const INTERPRETER_INLINE_CODE = new RegExp(
   'i',
 )
 
-/** 命令里有没有「写」的语义（写动词，或解释器内联代码）。 */
+/**
+ * 内联代码里出现「写」的迹象（2026-12-25 收窄）。
+ *
+ * 解释器内联代码不再一律算写动作：`python3 -c "print('src/mcp/report')"` 只是只读打印，
+ * 之前也会被拒。现在只有代码里出现写入迹象才算写；写动作的关键词按 Python / Node /
+ * Perl / PowerShell 常见 API 列出。写入迹象的关键词按「宁可多认」列，漏一个=绕过。
+ */
+const INLINE_WRITE_SIGN = new RegExp(
+  String.raw`(?:open\s*\([^)]*['"][rwabtx+]{1,4}['"]` // python: open(..., 'w'/'a'/'x'/'r+')
+  + String.raw`|write\w*\s*\(|writeFile\w*|appendFile\w*|createWriteStream`
+  + String.raw`|unlink|remove\s*\(|rmtree|rmdir|rename\w*\s*\(|makedirs|mkdir\s*\(|truncate|chmod`
+  + String.raw`|copy\w*\s*\(|move\w*\s*\(`
+  + String.raw`|Set-Content|Add-Content|Out-File|Remove-Item|Copy-Item|Move-Item|New-Item`
+  + String.raw`|subprocess|system\s*\(|popen|exec\w*\s*\(|eval\s*\(|spawn\w*\s*\(|fs\.\w+)`,
+  'i',
+)
+
+/** 命令里有没有「写」的语义（写动词；或解释器内联代码里出现写入迹象）。 */
 function isWriteCommand(command) {
-  return MUTATION_VERB.test(command) || INTERPRETER_INLINE_CODE.test(command)
+  if (MUTATION_VERB.test(command)) return true
+  if (!INTERPRETER_INLINE_CODE.test(command)) return false
+  return INLINE_WRITE_SIGN.test(command)
 }
 
 /**
