@@ -23,7 +23,7 @@ import {
 } from '../src/health/host.js'
 
 const PKG = dirname(dirname(fileURLToPath(import.meta.url)))
-const RANGE = '>=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0'
+const RANGE = '>=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2'
 
 let passed = 0
 const failures = []
@@ -90,10 +90,11 @@ console.log('\n# 探针结论三分')
     assert.equal(verdict.supported, true)
     assert.equal(verdict.line, '')
   })
-  check('0.4.0-alpha.1 在区间外：明确告警', () => {
+  check('0.4.0-alpha.1 已实测在区间内：不注入噪音，且未测的 alpha.2 仍被拒', () => {
     const verdict = probeHost({ env: { DSH_VERSION: '0.4.0-alpha.1' }, range: RANGE })
-    assert.equal(verdict.supported, false)
-    assert.match(verdict.line, /不在实测区间/)
+    assert.equal(verdict.supported, true)
+    assert.equal(verdict.line, '')
+    assert.equal(satisfiesRange('0.4.0-alpha.2', RANGE), false)
   })
   check('区间外：给出明确告警，并承认判定仍照常执行', () => {
     const verdict = probeHost({ env: { DSH_VERSION: '0.4.0' }, range: RANGE })

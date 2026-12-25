@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.3** ｜ 判定层 CodeRef 6.6.3 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.4** ｜ 判定层 CodeRef 6.6.4 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.3。**
+> **当前版本 6.6.4。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -275,7 +275,7 @@ This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repos
 
 ### Requirements（运行要求）
 
-- **宿主 DeepSeek Harness（dsh）**：`>=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0`（与 `package.json` 的 `engines.dsh` 一致；逐版实测 `0.3.0-rc.2` / `0.3.0-rc.3`）。
+- **宿主 DeepSeek Harness（dsh）**：`>=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2`（与 `package.json` 的 `engines.dsh` 一致；逐版实测 `0.3.0-rc.2` / `0.3.0-rc.3` / `0.4.0-alpha.1`）。
 - **Node**：`24`（Host 与 Client 插件运行时）。
 - **Python**：`3.10+`（判定层内核运行环境）。
 
@@ -283,7 +283,7 @@ This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repos
 
 本仓不含宿主。另需一份 dsh（`apps/cli/src/bin.ts` 可运行，或 npm 发行版）。
 
-**实测版本：`0.3.0-rc.2` / `0.3.0-rc.3`**，`engines.dsh = ">=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"`（`coderef-dsh`、`coderef-ui` 与仓库根 `package.json` 一致，lock 同步）。npm 上目前没有 0.3.0 正式版（截至 2026-12-25：`latest` 为 `0.3.0-rc.4`、`next` 为 `0.3.0-rc.5`、`alpha` 为 `0.4.0-alpha.1`，后者被 `<0.4.0-0` 拒绝）；`rc.4` / `rc.5` 尚未逐版真宿主复跑，只按区间语义放行；区间允许 0.3.0 正式版进入的是已实测的 0.3 线，不是单独验过正式版。第一段上界写成 `<0.3.0-0` 而不是 `<0.3.0`：预发布版在 semver 里小于同名正式版，旧写法会把 `0.3.0-rc.*` 静默放行。**两个插件包必须一起改**——只改 Host 会出现「工具在、侧栏没了」。区间判定由 `coderef-dsh/test/host-range.mjs` 守着（与宿主同口径的 `includePrerelease: true` + `||` 并集）。
+**实测版本：`0.3.0-rc.2` / `0.3.0-rc.3` / `0.4.0-alpha.1`**，`engines.dsh = ">=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2"`（`coderef-dsh`、`coderef-ui`、仓库根 `package.json` 与 lock 一致）。npm 上当前 `latest` 为 `0.3.0-rc.4`、`next` 为 `0.3.0-rc.5`、`alpha` 为 `0.4.0-alpha.1`（截至 2026-12-25，尚无 0.3.0 / 0.4.0 正式版）；`rc.4` / `rc.5` 按区间语义放行、未逐版真宿主复跑；`0.4.0-alpha.1` 已于 2026-12-25 在官方 npm 发行版真启动 web 宿主实测（安装激活、66 条工具注册、侧栏 bundle 下发、画布路由鉴权 200/401 通过；未跑真实模型多轮对话）。第三段 `>=0.4.0-alpha.1 <0.4.0-alpha.2` 只放行这一个已实测的 alpha，未测的 `0.4.0-alpha.2` / `0.4.0` 仍拒绝。**注意 `0.4.0-alpha.1` 会把工作区存储升级为版本 3，升级后旧版 0.3 会拒绝读取该工作区，升 0.4 前请备份数据目录**。第一段上界写成 `<0.3.0-0` 而不是 `<0.3.0`：预发布版在 semver 里小于同名正式版，旧写法会把 `0.3.0-rc.*` 静默放行。**两个插件包必须一起改**——只改 Host 会出现「工具在、侧栏没了」。区间判定由 `coderef-dsh/test/host-range.mjs` 守着（与宿主同口径的 `includePrerelease: true` + `||` 并集）。
 
 
 ### 2. 装插件进 profile
@@ -852,6 +852,12 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.4 更新（真宿主实测适配 dsh 0.4.0-alpha.1）
+
+- **新增实测支持 `dsh 0.4.0-alpha.1`**：在本机用官方 npm 发行的 `@deepseek-ai/dsh@0.4.0-alpha.1` 真启动 web 宿主验证（Windows + Node 24 + 完整内核 Python 环境）——安装进入 profile bundles、配置组合无跳过、66 条 `coderef_*` 工具全部注册、`coderef-dsh` 与 `coderef-ui` 均激活（`error: null`）、侧栏 `client.js` 与画布路由（未认证 401 / 认证 200）实测通过。未跑真实大模型多轮对话。
+- **兼容区间精确放行单个 alpha**：第三段写为 `>=0.4.0-alpha.1 <0.4.0-alpha.2`——只放行已实测的 `0.4.0-alpha.1`，未实测的 `0.4.0-alpha.2`、`0.4.0-rc.*` 与 `0.4.0` 正式版仍拒绝。根 package.json、两个插件包、lock 与 README 同步。
+- **测试同步**：`host-range`（23 项）与 `host-version`（25 项）边界断言更新；文档更正「CLI add 不校验 engines」的过时描述（0.4 的 `plugin add` 已会直接拒绝不兼容插件）。
 
 ## 6.6.3 更新（仓库根一键安装、侧栏更名「项目审计官」、设置卡片中文化）
 

@@ -14,7 +14,7 @@ dsh 插件（JS 薄壳，不 import 任何 @deepseek-ai/dsh-*）
   ├── agent/pre-step    每轮注入意图与梦   ← 5.x 靠模型自觉
   ├── tools/execute     观测真实执行       ← 5.x 完全看不见
   ├── resident          回合结束后自己跑     ← 5.x 要模型调用
-  └── 内嵌 stdio client ──▶ CodeRef 6.6.3（判定层）
+  └── 内嵌 stdio client ──▶ CodeRef 6.6.4（判定层）
                              audit / scan / architecture / flow_verify
                              dream（job 契约、五种证据核验、DREAM.md 六节）
                              memory_index / operation_memory
@@ -251,7 +251,7 @@ config:
 
 ## 内核补丁
 
-内核按 6.6.3 **原样使用**，例外是 5 个内核补丁（`coderef-dsh/patches/` 4 个 + `mods/patches/` 1 个）：
+内核按 6.6.4 **原样使用**，例外是 5 个内核补丁（`coderef-dsh/patches/` 4 个 + `mods/patches/` 1 个）：
 
 | 补丁 | 内容 | 为什么必须改 |
 |---|---|---|
@@ -316,12 +316,12 @@ dsh plugin --profile web add "file:<此目录绝对路径>"
 
 ### 宿主版本：区间是实测出来的，不是猜的
 
-`engines.dsh = ">=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0"`（`coderef-dsh`、`coderef-ui` 与仓库根 `package.json` 一致，lock 同步）。
+`engines.dsh = ">=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2"`（`coderef-dsh`、`coderef-ui` 与仓库根 `package.json` 一致，lock 同步）。
 
-- 已实测：`0.3.0-rc.2` / `0.3.0-rc.3`（实测时的 npm `latest`；截至 2026-12-25：`latest` 为 rc.4、`next` 为 rc.5、`alpha` 为 0.4.0-alpha.1，尚无 0.3.0 正式版；rc.4 / rc.5 未逐版真宿主复跑，只按区间语义放行）。两个插件包必须一起改；只改 Host 会得到「工具在、侧栏没了」。
-- 宿主用 `semver.satisfies(version, range, { includePrerelease: true })` 判定。预发布版在 semver 里**小于**同名正式版，所以旧写法 `<0.3.0` 会把 `0.3.0-rc.*` 静默放行——声明看起来封了板，实际没封。第一段上界因此写成 `<0.3.0-0`（连 `0.3.0-0` 本身都不含），0.3 线单独开第二段；`<0.4.0-0` 挡住未实测的 0.4 线。
+- 已实测：`0.3.0-rc.2` / `0.3.0-rc.3` / `0.4.0-alpha.1`（`rc.4` / `rc.5` 未逐版真宿主复跑，只按区间语义放行；`0.4.0-alpha.1` 已实测安装激活、66 工具注册、侧栏 bundle 与画布路由，未跑真实模型多轮对话）。两个插件包必须一起改；只改 Host 会得到「工具在、侧栏没了」。
+- 宿主用 `semver.satisfies(version, range, { includePrerelease: true })` 判定。预发布版在 semver 里**小于**同名正式版，所以旧写法 `<0.3.0` 会把 `0.3.0-rc.*` 静默放行——声明看起来封了板，实际没封。第一段上界因此写成 `<0.3.0-0`（连 `0.3.0-0` 本身都不含），0.3 线单独开第二段；`<0.4.0-0` 隔开 0.4 线，再用第三段 `>=0.4.0-alpha.1 <0.4.0-alpha.2` 只放行实测过的 `0.4.0-alpha.1`。
 - `test/host-range.mjs` 把这条区间变成判据：用与宿主同口径的比较逐条断言哪些版本进得来、哪些进不来，并核对两个插件包、根 package.json、lock 与 README 的声明没有漂移。
-- **`dsh plugin add` 不校验 engines**。CLI 这条路只是把参数转给 pnpm；校验发生在插件管理器的市场/升级路径上（带「同版本对」的豁免）。所以「装上了」不等于「被支持」，别拿安装成功当兼容性证据。
+- **CLI 校验随版本不同**：早期版本（如 `0.3.0-rc.1`）的 `dsh plugin add` 只转发参数给 pnpm 不校验 `engines`；实测 `0.4.0-alpha.1` 的 `dsh plugin add` 已会直接校验并在不匹配时拒绝安装（`installation rejected: ... incompatible ... nothing was installed`）。插件内探针仍会核对自身声明区间并在不支持时明确告警。
 
 ## 配置
 
@@ -521,6 +521,11 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 - Linux CI 入口：`.github/workflows/ci-linux.yml`。它先安装 `coderef-ai/requirements-test.txt`，再跑 Node 全量与内核 pytest；`httpx` 与 tree-sitter 语法包由该文件统一提供，避免 Windows 本机依赖掩盖 Linux 缺件。tree-sitter 用 `>=0.25.2,<0.28` 区间：0.27.0 在真实 PyPI 存在（早前"0.27.0 装不上"是审计沙箱旧镜像造成的误判），上界只挡尚未验证的 0.28+。
 - `test/declarations-arch.mjs` 的真内核段要跑 8 次内核调用（含一次 `background:false` 全量 memory sync 与 scan）。**需要热缓存，首次冷缓存可能 >300s**；测试自身在末行输出耗时。可按维度分片：`ARCH_SHARD=audit|scan|verify node test/declarations-arch.mjs`（默认 `all`，全跑，断言一条不少）。
 
+## 6.6.4 更新
+
+- **实测适配 `dsh 0.4.0-alpha.1`**：`engines.dsh` 第三段新增 `>=0.4.0-alpha.1 <0.4.0-alpha.2`（两个插件包、根 package.json、lock、README 同步），只精确放行已实测的该版本。在官方 `@deepseek-ai/dsh@0.4.0-alpha.1` 真启动 web 宿主实测：66 条 `coderef_*` 工具全部注册，`coderef-dsh` 与 `coderef-ui` 插件均激活无报错，侧栏 `client.js` 下发正常，画布路由未认证 401 / 认证 200。
+- **测试与过时描述更正**：`host-range`（23 项）、`host-version`（25 项）更新 0.4 边界；更正「`dsh plugin add` 不校验 engines」的旧说法——实测 `0.4.0-alpha.1` 的 CLI `plugin add` 会直接拒绝 `engines.dsh` 不匹配的插件并提示 `installation rejected`。
+
 ## 6.6.3 更新
 
 - **侧栏更名「项目审计官」**：面板标题与画布指路文案同步更新（`canvas-board` 输出「项目审计官 → 画布」），重新打包侧栏产物 `lib/client.js`。
@@ -585,7 +590,7 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 
 宿主接缝的实测版本是 `0.3.0-rc.2` / `0.3.0-rc.3`（实测时的 npm latest；截至 2026-12-25 latest 为 rc.4、next 为 rc.5，尚无 0.3.0 正式版；rc.4 / rc.5 未逐版复跑，按区间语义放行）；该记录出自 6.3.0，6.4.0–6.4.4 未改宿主接缝与 `engines.dsh` 区间，沿用同一支持范围。下表保留 `0.3.0-rc.1` 的首次详细接缝记录，作为同一条接缝的基线；rc.2 / rc.3 复跑同一套判定。
 
-环境：`@deepseek-ai/dsh@0.3.0-rc.1`（npm 发行，非检出）+ Node 24.22.3；两个插件以 `file:` 装进 profile；判定层用当时的 CodeRef 5.21 内核（`core.mcp_server` stdio 入口，默认 `lite` 工具面；当前随插件发布的是 6.6.3 快照，入口不变）。宿主本身没有可用的离线模型，所以用一个进程内**替身 adapter**（按剧本产 chunk、不发网络请求）把真实回合跑起来——验证的是宿主接缝，不是模型质量。
+环境：`@deepseek-ai/dsh@0.3.0-rc.1`（npm 发行，非检出）+ Node 24.22.3；两个插件以 `file:` 装进 profile；判定层用当时的 CodeRef 5.21 内核（`core.mcp_server` stdio 入口，默认 `lite` 工具面；当前随插件发布的是 6.6.4 快照，入口不变）。宿主本身没有可用的离线模型，所以用一个进程内**替身 adapter**（按剧本产 chunk、不发网络请求）把真实回合跑起来——验证的是宿主接缝，不是模型质量。
 
 | 接缝 | 怎么验的 | 结果 |
 |---|---|---|
