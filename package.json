@@ -1,6 +1,6 @@
 {
   "name": "coderef-dsh",
-  "version": "6.6.5",
+  "version": "6.6.6",
   "private": true,
   "description": "CodeRef 代码治理：确定性代码审计、变更守卫与侧栏人话报告。",
   "icon": "./icon.svg",
@@ -23,6 +23,12 @@
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
+  },
+  "main": "./coderef-dsh/src/index.js",
+  "exports": {
+    ".": "./coderef-dsh/src/index.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
   },
   "files": [
     "cordis.patch.yml",

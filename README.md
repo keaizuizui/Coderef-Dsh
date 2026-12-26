@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.5** ｜ 判定层 CodeRef 6.6.5 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.6** ｜ 判定层 CodeRef 6.6.6 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.5。**
+> **当前版本 6.6.6。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -852,6 +852,11 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.6 更新（修复根包缺少 main 入口导致桌面版按包名启用失败）
+
+- **根 `package.json` 新增 `main` 与 `exports`**：`main` 指向 `./coderef-dsh/src/index.js`。原因：部分宿主/桌面版插件管理在「启用」时会以裸包名 `coderef-dsh` 去加载入口，而 Node 对未声明 `main` 的包默认找包根下的 `index.js`（不存在），导致报 `Cannot find package .../node_modules/coderef-dsh/index.js`。补上后按包名加载与根 bundle 补丁加载都能直达正确的 Host 入口；`exports` 同步导出 `./package.json` 与 `./locale/*.json` 供卡片元数据读取。
+- 根 `cordis.patch.yml` 保持不变（Host 与侧栏挂载方式不变）。
 
 ## 6.6.5 更新（宿主下限提高到 0.2.3，对齐宿主路由准入）
 
