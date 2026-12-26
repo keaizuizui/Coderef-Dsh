@@ -65,7 +65,7 @@ const SCORECARD_DIM_IDS = new Set([
  * @param {any} status report-probe 的状态（用于判断记分卡是否比本轮检查旧）
  * @returns {Array<Record<string, unknown>>}
  */
-function scorecardDimensions(io, base, status) {
+function scorecardDimensions(io, base, status, criteriaDigestNow = null) {
   if (typeof io.readFileSync !== 'function') return []
   let card
   try {
@@ -80,6 +80,12 @@ function scorecardDimensions(io, base, status) {
   const scanTs = typeof status?.scanTs === 'string' ? status.scanTs : ''
   const stale = isOlderThan(generatedAt, scanTs)
 
+  // 口径指纹比对：卡片是按当时的口径（权重/阈值/等级线）算的。口径改了以后，
+  // 旧卡片里的分不再代表现行口径——标「按旧口径、需重算」，不当现行结论读。
+  // 卡片没有 criteria_digest（旧版内核产出）→ 无法比较，不装作比过。
+  const cardDigest = typeof card.criteria_digest === 'string' ? card.criteria_digest : ''
+  const criteriaChanged = Boolean(cardDigest && criteriaDigestNow && cardDigest !== criteriaDigestNow)
+
   const dims = []
   for (const item of card.dimensions) {
     if (!item || typeof item !== 'object') continue
@@ -87,6 +93,16 @@ function scorecardDimensions(io, base, status) {
     if (!SCORECARD_DIM_IDS.has(id)) continue
     const score = typeof item.score === 'number' && Number.isFinite(item.score) ? item.score : null
     const reason = typeof item.reason === 'string' && item.reason.trim() ? item.reason.trim() : ''
+    if (criteriaChanged) {
+      // 口径变了：分数保留但明确说清它按的是旧口径，需重算后再信。
+      dims.push({
+        id,
+        score: null,
+        status: 'unknown',
+        reason: `记分卡按旧口径（${cardDigest.slice(0, 24)}…）算出，与当前口径不一致：口径已改，请重新生成记分卡后再读分`,
+      })
+      continue
+    }
     if (stale) {
       // 旧分数不能冒充本轮结论：保留 id，让渲染层说清「无法判断」的原因，
       // 而不是回退成「这次没检查」——那也不符合事实。
@@ -139,8 +155,10 @@ function isOlderThan(generatedAt, scanTs) {
  * @param {any} [options.fs] 可注入（测试用假 fs 验「失败不留半截」），默认 node:fs
  * @returns {{ regenerate: () => { ok: boolean, path?: string, key?: string, reason?: string, bytes?: number, skipped?: boolean } }}
  */
-export function createPlainReportWriter({ projectRoot, probe, chains, archData, log, fs } = {}) {
+export function createPlainReportWriter({ projectRoot, probe, chains, archData, log, fs, criteriaDigestNow } = {}) {
   const io = fs && typeof fs === 'object' ? fs : nodeFs
+  /** 当前口径指纹（可选；拿不到就不比对，不装作比过）。 */
+  const digestNow = typeof criteriaDigestNow === 'function' ? criteriaDigestNow : (() => (typeof criteriaDigestNow === 'string' ? criteriaDigestNow : null))
   /** 上次生成时的指纹：纯内存优化，数据没变就不必再读一次盘。 */
   let lastKey = ''
   /** 上次结果，供调用方复读（避免同一轮重复生成）。 */
@@ -186,7 +204,7 @@ export function createPlainReportWriter({ projectRoot, probe, chains, archData, 
     // 读盘失败已被 scorecardDimensions 吞掉并降级，不能让报告页因为一个可选产物挂掉。
     const dimensions = hasDimensions(arch.dimensions)
       ? arch.dimensions
-      : scorecardDimensions(io, base, status)
+      : scorecardDimensions(io, base, status, digestNow())
     let assembled
     // 误报登记：读不出来就带着原因进报告头，绝不悄悄按「没有误报」处理。
     let fpMatcher = null

@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.6** ｜ 判定层 CodeRef 6.6.6 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.7** ｜ 判定层 CodeRef 6.6.7 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.6。**
+> **当前版本 6.6.7。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -852,6 +852,13 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.7 更新（证据指纹 / 口径指纹 / 声明收紧）
+
+- **证据指纹（新增 `src/report/evidence-fingerprint.js`）**：给「引用了某文件」的结论绑一个可复算的 `sha256`（只读被引用的那个文件，不做全仓快照），三态复验（current / stale / unproven）：文件改动或消失即判 `stale` → 旧结论过期、需复检；越界路径拒收；读不到不冒充「未变」。`coderef_verify_findings` 的每条可定位论断输出补一行「引用指纹」。
+- **口径指纹（新增 `src/report/criteria-fingerprint.js` + 内核 `scorecard.py` 落 `criteria_digest`）**：`.coderef/scorecard.json` 记下按哪套口径（权重/阈值/等级线/描述）算出的指纹；报告页读取时比对当前口径，口径变了就把旧分数标「按旧口径、需重算」，不当现行结论读。Node 与 Python 两侧同构，实测算出同一串 `sha256`。
+- **声明收紧（测试 `test/declarations-strict-params.mjs`）**：所有带参数的声明写死 `additionalProperties: false`（`coderef_gov_confirm` 与 `coderef_retrofit_sign` 补齐），`action` 一律带 enum——让「塞未声明参数 / 自造动作」在协议层写不出来。
+- 新增测试：`evidence-fingerprint`（18）、`criteria-fingerprint`（12）、`declarations-strict-params`（4）。
 
 ## 6.6.6 更新（修复根包缺少 main 入口导致桌面版按包名启用失败）
 

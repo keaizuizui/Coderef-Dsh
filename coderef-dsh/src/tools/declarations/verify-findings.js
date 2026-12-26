@@ -23,6 +23,7 @@
  */
 import { createKernelTool } from '../factory.js'
 import { kernelErrorReason } from '../registry.js'
+import { describeFingerprint, fingerprintFile } from '../../report/evidence-fingerprint.js'
 
 /** Every verdict the kernel's deterministic labeller may produce. */
 export const VERDICTS = Object.freeze([
@@ -520,6 +521,12 @@ export function shapeVerifyFindings(result, options = {}) {
     const evidence = shapeEvidence(finding.evidence, options.projectRoot)
     if (evidence.length > 0) headline.push(`   证据：${evidence}`)
     headline.push(`   定位：${SPAN_LABEL[span.status](span)}`)
+    // 引用指纹（可复算）：把「当时那份文件」钉下来。文件之后再改，复算这个
+    // 哈希就能知道旧结论还成不成立（见 report/evidence-fingerprint.js）。
+    if (span.status !== 'none' && span.file.length > 0) {
+      const fp = fingerprintFile(options.projectRoot ?? '', span.file)
+      headline.push(`   ${describeFingerprint({ ...fp, line: span.start_line })}`)
+    }
   })
 
   headline.push('')

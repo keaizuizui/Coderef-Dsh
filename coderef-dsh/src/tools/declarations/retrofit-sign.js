@@ -62,6 +62,7 @@ export function buildRetrofitSignTool({ retrofitChain, journal } = {}) {
         },
       },
       required: [],
+      additionalProperties: false,
     },
     /**
      * @param {{ mode?: string, confirmedBy?: string }} args

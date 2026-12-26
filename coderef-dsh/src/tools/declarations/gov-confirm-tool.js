@@ -74,6 +74,7 @@ export function buildGovConfirmTool({ backend, projectRoot, timeoutMs = 120_000 
         },
       },
       required: [],
+      additionalProperties: false,
     },
     /**
      * @param {{ mode?: string, issue_id?: string, confirmedBy?: string }} args

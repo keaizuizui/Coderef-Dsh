@@ -14,6 +14,7 @@
 """
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -607,7 +608,39 @@ def _aggregate(project_path: str, cfg: dict, results: Dict[str, dict]) -> dict:
                  "pass": None if overall is None else overall >= th["min_score"]},
         "notes": notes,
         "weights": {d["id"]: d["weight"] for d in dims},
+        # 口径指纹（确定性）：dimensions 的权重/描述/来源工具 + thresholds + grades。
+        # 只取影响语义的字段；升版后同名口径不再相同 → 旧卡片里的分数是按旧口径
+        # 算的，读取侧据此提示「口径已变、需重算」，而不是当现行结论继续读。
+        "criteria_digest": _criteria_digest(cfg),
     }
+
+
+def _criteria_digest(cfg: dict) -> str:
+    """记分口径的语义指纹（sha256 hex）。只纳入影响打分语义的字段。
+
+    与 Node 侧 `report/criteria-fingerprint.js::criteriaDigest` 同构：两边
+    必须是同一串字节，所以数值统一归一（整数型 float 落成 int，避免
+    Python 输出 "85.0" 而 Node 输出 "85" 造成比对永远不等）。
+    """
+    def _num(v):
+        if isinstance(v, bool):
+            return v
+        if isinstance(v, (int, float)):
+            f = float(v)
+            return int(f) if f.is_integer() else f
+        return v
+
+    semantic = {
+        "dimensions": [
+            {"id": d.get("id"), "name": d.get("name"), "weight": _num(d.get("weight")),
+             "desc": d.get("desc"), "source_tool": d.get("source_tool")}
+            for d in cfg.get("dimensions", [])
+        ],
+        "thresholds": {k: _num(v) for k, v in (cfg.get("thresholds", {}) or {}).items()},
+        "grades": {k: _num(v) for k, v in (cfg.get("grades", {}) or {}).items()},
+    }
+    canonical = json.dumps(semantic, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def compute(project_path: str, config: Optional[dict] = None) -> dict:

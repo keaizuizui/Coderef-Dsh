@@ -94,6 +94,7 @@ import { buildStateDetail } from './context/state-detail.js'
 import { renderReportDetail } from './context/report-detail.js'
 import { mineInnovation } from './report/innovation-digest.js'
 import { createPlainReportWriter } from './report/plain-page.js'
+import { criteriaDigest } from './report/criteria-fingerprint.js'
 import { createRetrofitChain, RETROFIT_STAGES, renderRetrofit, renderRetrofitPending } from './skill/retrofit.js'
 import { createRetrofitJournal } from './skill/retrofit-journal.js'
 import { createReportProbe } from './resident/report-probe.js'
@@ -1676,6 +1677,17 @@ export async function apply(ctx, config = {}) {
       retrofit: retrofitChain.status(''),
       governance: typeof governanceDigest?.status === 'function' ? governanceDigest.status() : {},
     }),
+    // 当前记分口径指纹（读内核的 scorecard_weights.json 算）：报告页读旧记分卡时
+    // 用它比对，口径变过就把旧分数标「按旧口径、需重算」，不当现行结论读。
+    criteriaDigestNow: () => {
+      try {
+        if (kernelHome?.cwd === undefined) return null
+        const weights = readFileSync(join(kernelHome.cwd, 'core', 'scorecard_weights.json'), 'utf8')
+        return criteriaDigest(JSON.parse(weights))
+      } catch {
+        return null // 读不到口径文件：不比，不装作比过
+      }
+    },
     log,
   })
   // 创新传播的常驻探针已不再需要：四态改为从人话报告里挖（见 four-states 段）。
