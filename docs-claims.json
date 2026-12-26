@@ -105,5 +105,12 @@
       "test": "coderef-dsh/test/governance-status.mjs",
       "label": "已确认 L0 的 forbid 模式进入清单；无意图 →「无生效禁令」"
     }
+  },
+  {
+    "claim": "Agent 工具设计契约已定稿：14 条自检清单、7 个触发面 4/1/2、发件箱三出口口径与代码实现一致",
+    "evidence": {
+      "test": "coderef-dsh/test/agent-tool-contract.mjs",
+      "label": "agent tool contract: 14 checklist items, 7 triggers 4/1/2, 3 outbox outcomes"
+    }
   }
 ]

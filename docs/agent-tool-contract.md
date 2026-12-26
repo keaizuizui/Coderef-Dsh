@@ -1,4 +1,4 @@
-# Agent 工具设计契约（草案）
+# Agent 工具设计契约
 
 > **draft** ｜ 依据与来源：参考 agy-staff `DESIGN.md`（keli-wen/agy-staff，仓库外参考资料，本快照未收录）；CodeRef 6.6.1，`keaizuizui/Coderef-Dsh` main `5ebdc809`。
 >

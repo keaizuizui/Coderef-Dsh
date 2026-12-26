@@ -139,7 +139,7 @@ cd coderef-dsh && node scripts/install-skills.mjs --check
   「0 条」才是结论；空数据、建图失败、结果落盘读不回，都必须如实写成「未覆盖/无法判断」。
 - **单维度扫描不等于全量审计**。`coderef_scan` 只回答一个维度，不能拿它替代 `coderef_audit`。
 
-证据包建议使用固定字段，方便盲复核员逐条复跑：
+**给盲复核员的证据包只含客观事实字段**，方便逐条复跑；`class`（已修 / 已知边界 / 新问题）、`severity` 的理由与修复建议另存「审计员记录」，**不进证据包**：
 
 | 字段 | 内容 |
 |---|---|
@@ -147,10 +147,13 @@ cd coderef-dsh && node scripts/install-skills.mjs --check
 | `baseline` | 上一轮基线（提交、时间或报告路径） |
 | `tool` | 实际调用的工具名与关键参数 |
 | `file` / `line` | 证据位置 |
-| `rule` / `severity` | 规则标识与严重级别 |
-| `repro` | 一条可独立复跑的只读命令 |
-| `class` | 已修 / 已知边界 / 新问题 |
+| `rule` | 规则标识 |
+| `sha256` | 被引用文件的当前内容指纹（`evidence-fingerprint.js` 口径），文件一变即判过期 |
+| `sink_token` | 原始输出声明的汇记号（如 `read_text` / `unlinkSync`），供确定性复验 |
+| `repro` | 一条可独立复跑的只读命令（复算指纹并打印证据行） |
 | `raw` | 工具原始输出的关键片段，不贴整份报告 |
+
+大结果会被协议层以 spill 信封 `{note,file_path,chars}` 落盘：**必须先读回载荷再判断**，不能把信封里的 `status=undefined` 误报成「0 条」或「扫描失败」。
 
 ### 2.2 盲复核员
 
@@ -166,6 +169,8 @@ cd coderef-dsh && node scripts/install-skills.mjs --check
 | `BLOCKED` | 环境缺件（如没有知识图谱、没有依赖），无法判断 | 交人工确认，决定补环境还是终止 |
 
 复核员不修代码、不提修复方案、不和审计员讨论结论；`FAIL` 直接打回，不辩论。
+
+「盲」靠**物理隔离**保证：证据包与审计员记录分成两份文件落盘，复核程序只读前者。把分类和证据写在同一份文件里、只靠一句「请不要看结论」不算盲。
 
 ### 2.3 协调器
 
@@ -229,6 +234,11 @@ cd coderef-dsh && node scripts/install-skills.mjs --check
 触发入口（文件卡 / `POST /trigger`）只能发起单次 `audit` / `governance` / `dream` / `recover`
 动作，**不会自动把四个角色串起来**；编排仍由人或外部协调器负责。事件与触发接口默认全关，
 需要在环境变量里显式开启，详见 `coderef-dsh/README.md` 的「事件出口与外部触发」一节。
+
+**全量 `coderef_audit` 是异步长任务**：调用先返回 `status=running` 与 `task_id`，须在**同一个内核会话**里用
+`coderef_task_status` 轮询（任务表在内核进程内存里，换个进程会报「不存在: <task_id>」）。
+实测对 429 文件 / 158423 行的快照轮询 5 分钟仅到 5/14 阶段；超时未完要如实记 `running`，
+不得写成「0 条」或「已完成」。要快速拿到可复跑证据时，可改用单维度 `coderef_scan` 并明写「不等于全量审计」。
 
 如果你挂的是平台提供的 GitHub 触发器，注意：**它只认 PR 事件，Issue 事件不支持**。
 Issue 场景请手动发起本流程，不要指望 Issue 事件自动触发。
@@ -372,3 +382,15 @@ Issue 场景请手动发起本流程，不要指望 Issue 事件自动触发。
 - 任何未公开的环境地址或人员信息。
 
 需要留档的内容放内部归档，不进公开仓；对外只写公开可披露的部分。
+
+## 8. 实跑记录（6.6.8 四段配方验证）
+
+在一份 CodeRef 6.6.8 完整代码快照（429 文件 / 158423 行，只读）上完整跑过一轮，产物分七份留档：
+`01-auditor-notes.md`（审计员分类与理由）、`01-evidence-pack.json`（仅事实，供盲复核）、
+`02-blind-review.json` / `.md`（盲复核）、`03-coordinator.md`（协调器三问与公开草稿）、
+`04-human-confirmation.md`（人工确认栏，留空）、`05-run-findings.md`（坑位清单）。
+
+- 全量 `coderef_audit` 5 分钟仅到 5/14 阶段；改用单维度 `coderef_scan(tool="agent")`，56.5 秒完成，43 条发现（high 9）。
+- 抽样 3 条不同文件的 `AGENT-SEC-PT` 发现，证据包带 `sha256` 与 `sink_token`；盲复核仅读证据包并逐条执行 `repro`，**3 条全 PASS**（指纹一致、行号存在、汇记号命中）。
+- 协调器判定「本轮只记录、不自动改代码」，人工确认栏留空——事实成立不等于必须修复，也不等于有人同意修改。
+- 跑通暴露的 5 处坑位已回写进 2.1、2.2、3.3 节与 `05-run-findings.md`：异步长任务跨进程丢任务表、spill 信封需读回载荷、盲复核需物理隔离、证据包需带内容指纹、PASS 不等于修复指令。
