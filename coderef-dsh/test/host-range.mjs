@@ -32,7 +32,7 @@ const ROOT_README = resolve(PKG, '..', 'README.md')
  */
 const VERIFIED = ['0.3.0-rc.2', '0.3.0-rc.3', '0.4.0-alpha.1']
 /** 改这里必须同时改两个插件包 package.json（含 lock）、仓库根 package.json 与 README。 */
-const RANGE = '>=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2'
+const RANGE = '>=0.2.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2'
 
 let passed = 0
 const failures = []
@@ -96,8 +96,11 @@ console.log('\n# R2 区间判定（includePrerelease: true，与宿主同口径�
     check(`实测版本 ${version} 在区间内`, () => assert.ok(satisfiesRange(version, RANGE), '实测通过的版本反而进不来'))
   }
   check('0.3 线起点 0.3.0-rc.1 在区间内', () => assert.ok(satisfiesRange('0.3.0-rc.1', RANGE)))
-  check('下界 0.2.2-rc.3 含端点在内', () => assert.ok(satisfiesRange('0.2.2-rc.3', RANGE)))
-  check('下界之前的 0.2.2-rc.2 被拒', () => assert.ok(!satisfiesRange('0.2.2-rc.2', RANGE)))
+  check('新下界 0.2.3 含端点在内', () => assert.ok(satisfiesRange('0.2.3', RANGE)))
+  check('旧下界 0.2.2-rc.3 / 0.2.2 被拒（宿主路由准入需 >=0.2.3）', () => {
+    assert.ok(!satisfiesRange('0.2.2-rc.3', RANGE))
+    assert.ok(!satisfiesRange('0.2.2', RANGE))
+  })
   check('0.2.1 被拒', () => assert.ok(!satisfiesRange('0.2.1', RANGE)))
   check('0.2.5 这类未逐版实测的补丁版仍在区间内（区间语义如此，不是断言它被实测过）', () => {
     assert.ok(satisfiesRange('0.2.5', RANGE))

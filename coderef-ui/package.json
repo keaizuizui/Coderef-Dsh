@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-coderef-ui",
-  "version": "6.6.4",
+  "version": "6.6.5",
   "private": true,
   "license": "LicenseRef-CodeRef-DSH",
   "type": "module",
@@ -24,7 +24,7 @@
     "bundle": "node build/client-bundle.mjs"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2"
+    "dsh": ">=0.2.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2"
   },
   "dsh": {
     "bundle": {

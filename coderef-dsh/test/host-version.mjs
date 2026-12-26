@@ -23,7 +23,7 @@ import {
 } from '../src/health/host.js'
 
 const PKG = dirname(dirname(fileURLToPath(import.meta.url)))
-const RANGE = '>=0.2.2-rc.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2'
+const RANGE = '>=0.2.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2'
 
 let passed = 0
 const failures = []
