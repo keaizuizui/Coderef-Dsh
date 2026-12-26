@@ -1,4 +1,5 @@
 import { withReportOutput, toReport } from './host-tool-output.js'
+import { checkHumanConfirmProof } from '../../skill/human-confirm-proof.js'
 /**
  * 治理的「签字」工具：`coderef_gov_confirm`（**宿主侧**工具，不进内核表）。
  *
@@ -45,9 +46,10 @@ function describeIssue(issue) {
  * @param {{ call: Function }} options.backend 内核桥
  * @param {() => string} options.projectRoot
  * @param {number} [options.timeoutMs]
+ * @param {any} [options.confirmation] 确认门（用来校验签字人是否真的回答过这道门）
  * @returns {any} 工具定义
  */
-export function buildGovConfirmTool({ backend, projectRoot, timeoutMs = 120_000 } = {}) {
+export function buildGovConfirmTool({ backend, projectRoot, timeoutMs = 120_000, confirmation } = {}) {
   const def = {
     name: 'coderef_gov_confirm',
     description: [
@@ -80,7 +82,7 @@ export function buildGovConfirmTool({ backend, projectRoot, timeoutMs = 120_000 
      * @param {{ mode?: string, issue_id?: string, confirmedBy?: string }} args
      * @returns {Promise<any>}
      */
-    async execute(args = {}) {
+    async execute(args = {}, exec = undefined) {
       const mode = String(args.mode ?? 'preview')
       const root = typeof projectRoot === 'function' ? projectRoot() : projectRoot
       if (typeof backend?.call !== 'function') {
@@ -148,6 +150,15 @@ export function buildGovConfirmTool({ backend, projectRoot, timeoutMs = 120_000 
           ok: false,
           reason: '缺少确认人：这一步要由人确认，请写出你的称呼；AI 不能替你签。',
           issue_id: issueId,
+        }
+      }
+      // 人门凭证：名字必须真的回答过这道确认门（确认门记录里的 answeredBy），
+      // 否则模型自己编一个名字就能把字签了。没有确认门就拒，不靠角色配置兜底。
+      if (confirmation !== undefined && confirmation !== null) {
+        const sessionId = typeof exec?.agent?.session?.id === 'string' ? exec.agent.session.id : ''
+        const proof = checkHumanConfirmProof({ confirmation, sessionId, confirmedBy })
+        if (!proof.ok) {
+          return { ok: false, reason: proof.reason, issue_id: issueId }
         }
       }
       // 只能签清单里真的存在的那条：防止拼错 id 签到一个看不见的项上

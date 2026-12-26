@@ -33,6 +33,7 @@ import {
   FP_SOURCES,
   activeEntries,
   defaultExpiresAt,
+  disabledRevivedBy,
   entryState,
   filteredRatio,
   fingerprintOf,
@@ -197,6 +198,17 @@ function buildEntry({ kind, ruleId, file, lineHint, fingerprint, snippet, reason
 
 /** 追加一条并写盘；预算不过就退出。 */
 function commit(entries, entry, extraNote) {
+  // 不许默默复活被停用的条目：同一处靶子上有一条人停用过的记录，就拒绝新增，
+  // 让人显式处理（复核为什么停用不再成立，或换新的判据）。
+  const revived = disabledRevivedBy(entries, entry)
+  if (revived !== null) {
+    fail(
+      `拒绝新增：这处靶子上有一条已停用的条目 ${revived.id}`
+      + `（停用于 ${String(revived.disabled_at ?? '未知时间')}，原因：${String(revived.disabled_reason ?? '未写')}）。`
+      + '一点新登记就会把那个停用决定无声推翻——先复核那条为什么被停用，'
+      + '确认判据已变后再加一条带有新理由的记录，或改用别的规则。',
+    )
+  }
   const guard = budgetGuard(entries, entry)
   if (!guard.ok) fail(`拒绝新增：${guard.reason}`)
   entry.id = entry.id.length > 0 ? entry.id : newId(entries)

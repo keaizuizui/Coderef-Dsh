@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.7** ｜ 判定层 CodeRef 6.6.7 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.8** ｜ 判定层 CodeRef 6.6.8 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.7。**
+> **当前版本 6.6.8。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -852,6 +852,18 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.8 更新（适用范围 / 评审隔离 / 人门凭证 / 撤回黏性）
+
+对标 ClearAI 后落地的 P1 + P2 六项，全部为纯静态、零模型额度、不破 `L0-0005` 铁律：
+
+- **P1 适用范围（新增 `src/report/scope-match.js`）**：误报登记可带 `scope`（路径 / 项目 / 规则范围），五态匹配 `applies / out_of_scope / out_of_range / undeclared / unscoped`；不在适用范围内的登记不能用来过滤当前发现，防止「旧模块成立的结论拿去判新模块」。
+- **P1 评审角色工具面隔离（新增 `src/roles/reviewer-guard.js`）**：评审角色只读工具放行、写仅限自己的评审报告目录；声明式白名单 + 单调 guard 双保险，拒绝时写明理由。
+- **P1 A/B 预注册模板（新增 `docs/experiment-preregistration-template.md`）**：先写判据、止损线、样本与统计口径，失败也保留、不事后追加挑选。
+- **P2 人门凭证（新增 `src/skill/human-confirm-proof.js`，接入 `coderef_gov_confirm` 与 `coderef_retrofit_sign`）**：`confirmedBy` 必须是该会话确认门记录里 `answeredBy` 的人，堵住「AI 自己编个名字代签」的缝隙；未接入确认门记录时明确拒绝，不放行。
+- **P2 负向知识不可复活（`src/report/fp-store.js` + `scripts/fp-entry.mjs`）**：`add` / `promote` 遇到同靶已 `disabled` 的条目直接拒绝新增，要求人显式处理，不许用「再登记一次」绕过停用。
+- **P2 撤回黏性（`writeFpStore` 写盘守卫）**：已 `disabled` 条目不得被静默改回 `active`；撤回与转正只能由人工脚本完成，模型没有写入口。
+- 新增测试：`scope-match`（17）、`reviewer-guard`（11）、`human-confirm-proof`（11）、`disabled-revival`（13）。
 
 ## 6.6.7 更新（证据指纹 / 口径指纹 / 声明收紧）
 

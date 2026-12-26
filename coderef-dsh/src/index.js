@@ -1452,7 +1452,7 @@ export async function apply(ctx, config = {}) {
   // 它是宿主侧工具（不走内核）：签字是人做的动作，不该混进「模型能调」的内核工具表。
   try {
     if (typeof ctx.tools?.register === 'function') {
-      ctx.tools.register(buildRetrofitSignTool({ retrofitChain, journal: retrofitJournal }))
+      ctx.tools.register(buildRetrofitSignTool({ retrofitChain, journal: retrofitJournal, confirmation }))
       log.info?.('coderef-dsh: coderef_retrofit_sign registered')
     }
   } catch (error) {
@@ -1464,7 +1464,7 @@ export async function apply(ctx, config = {}) {
   // 治理那边的签字入口。缺了它，同一句「等你拿主意」就一半能办、一半办不了。
   try {
     if (typeof ctx.tools?.register === 'function') {
-      ctx.tools.register(buildGovConfirmTool({ backend, projectRoot: () => projectRoot }))
+      ctx.tools.register(buildGovConfirmTool({ backend, projectRoot: () => projectRoot, confirmation }))
       log.info?.('coderef-dsh: coderef_gov_confirm registered')
     }
   } catch (error) {

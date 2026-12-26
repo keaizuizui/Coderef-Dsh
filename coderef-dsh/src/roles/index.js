@@ -21,6 +21,7 @@
 export { createAuditorGuard } from './auditor.js'
 export { assertSubagentPrerequisites } from './subagent.js'
 export { createWriteScopeGuard, DRAFT_CHANNEL, EMPTY_SCOPE } from './write-scope.js'
+export { createReviewerGuard, REVIEWER_ROLE, REVIEW_ALLOWED, REVIEW_DENIED } from './reviewer-guard.js'
 
 /**
  * 子 agent 角色值。它不是默认角色：只有 roles 映射显式写出该值、且显式开启

@@ -30,6 +30,7 @@ import * as nodeFs from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
 import { ruleIdOfTitle } from './known-false-positives.js'
+import { compareScope } from './scope-match.js'
 
 /** 数据文件版本。结构变动必须升版本，不认识的版本直接报错。 */
 export const FP_STORE_VERSION = 1
@@ -279,6 +280,15 @@ export function matchEntry(entry, finding, context = {}) {
   const entryRule = asText(entry.rule_id).toUpperCase()
   if (entryRule.length > 0 && ruleId !== entryRule) return null
 
+  // 适用范围：登记写了 scope 就只在该范围内生效——当前 finding 不在适用范围
+  // 内就不能拿这条登记去过滤（不把旧范围成立的豁免套到新范围头上）。
+  // 没写 scope 的旧条目保持原有行为（宽口径按 kind 匹配，不因缺 scope 被拒）。
+  if (entry.scope !== undefined && entry.scope !== null) {
+    const findingFile = relPathOfFinding(finding, asText(context.root))
+    const verdict = compareScope(entry.scope, { path: findingFile })
+    if (verdict.state !== 'applies') return null
+  }
+
   if (entry.kind === 'rule') {
     // 规则级登记必须写 rule_id：没有规则的「整个规则」没有意义。
     return entryRule.length === 0 ? null : { entry, state }
@@ -408,6 +418,31 @@ export function writeFpStore({ root, fs, entries } = {}) {
   const path = fpStorePath(base)
   const list = asArray(entries)
   list.forEach((entry, index) => validateEntry(entry, index, path))
+  // 撤回黏性（吸收 ClearAI 的 retracted 只能人做）：一条已被停用的登记，
+  // 不允许被某次写盘静默改回 active（哪怕是「新增一条同 id 的 active」）。
+  // 要重新启用，必须由人显式做（删掉旧 disabled 记录或换新 id 并写明理由），
+  // 不能靠一次普通的写表把它「洗白」。
+  try {
+    const previous = loadFpStore({ root: base, fs: io }).entries
+    const disabledBefore = new Map()
+    for (const old of previous) {
+      if (old?.status === 'disabled' && asText(old.id).length > 0) disabledBefore.set(asText(old.id), old)
+    }
+    for (const next of list) {
+      const id = asText(next?.id)
+      const old = disabledBefore.get(id)
+      if (old === undefined) continue
+      if (next?.status !== 'disabled') {
+        throw new FpStoreError(
+          `误报登记写入拒绝：条目 ${id} 已被停用（人做的撤回），不得静默改回 ${String(next?.status ?? '未填')}；`
+          + '要重新启用必须由人显式处理（写下新的理由并换新条目 id），不能靠一次普通写表复活。',
+        )
+      }
+    }
+  } catch (error) {
+    if (error instanceof FpStoreError) throw error
+    // 旧表读不出来（第一次写/坏文件）：不阻断写入，交给 loadFpStore 的正常错误路径。
+  }
   const payload = `${JSON.stringify({ version: FP_STORE_VERSION, entries: list }, null, 2)}\n`
   const tmp = `${path}.tmp`
   try {
@@ -579,6 +614,48 @@ function asArray(value) {
 /** 给调用方构造「默认过期时间」用（+180 天，ISO 日期时间）。 */
 export function defaultExpiresAt(now = Date.now()) {
   return new Date(now + FP_DEFAULT_TTL_DAYS * DAY_MS).toISOString()
+}
+
+/**
+ * 「被停用的条目能不能被新登记静默复活」检查（吸收 ClearAI 的 refuted/retracted 黏性）。
+ *
+ * 停用（`status:'disabled'`）是人做过的判断：「这条判据已不成立 / 已修，不再放过」。
+ * 之后再 `add` 一条同样靶子的新条目（同指纹、同 rule+file、同 rule），如果
+ * 不拦，就等于把人的停用决定无声地推翻了——台账上看不出「停用又被激活」。
+ *
+ * 这里给出判定：新条目和某条**已停用**条目打在同一处靶子上时，不算「可自动新增」，
+ * 返回那条被停用的条目，由调用方要求人显式处理（复核、改判据、或换 id 写明为什么
+ * 上一次停用不再成立）。`disabled` 永远不会被基于这个新条目自动改回 active。
+ *
+ * 靶子相同 = 判据相同（rule_id 同）+ 位置相同：
+ *   - occurrence：fingerprint 相同（同一文件同一片段同一规则）；
+ *   - file：file 相同（可再按 rule 收窄）；
+ *   - rule：rule_id 相同。
+ *
+ * @param {any[]} entries 现有条目（含 disabled）
+ * @param {any} candidate 拟新增条目
+ * @returns {any | null} 命中的被停用条目，或 null
+ */
+export function disabledRevivedBy(entries, candidate) {
+  if (candidate === null || typeof candidate !== 'object') return null
+  const cRule = asText(candidate.rule_id).toUpperCase()
+  const cKind = candidate.kind
+  const cFp = asText(candidate.fingerprint).toLowerCase()
+  const cFile = toPosix(asText(candidate.file))
+  for (const entry of asArray(entries)) {
+    if (entry?.status !== 'disabled') continue
+    const eRule = asText(entry.rule_id).toUpperCase()
+    if (cRule.length > 0 && eRule.length > 0 && cRule !== eRule) continue
+    if (cKind === 'occurrence' && eRule === cRule && cFp.length > 0 && cFp === asText(entry.fingerprint).toLowerCase()) {
+      return entry
+    }
+    if (cKind === 'file' && cFile.length > 0 && sameFile(cFile, toPosix(asText(entry.file)))
+      && (eRule.length === 0 || cRule === eRule)) {
+      return entry
+    }
+    if (cKind === 'rule' && eRule === cRule && cRule.length > 0) return entry
+  }
+  return null
 }
 
 export { DAY_MS, SNIPPET_LIMIT, FP_FINGERPRINT_RE }
