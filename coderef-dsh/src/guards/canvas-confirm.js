@@ -17,11 +17,14 @@
  * @param {(exec: any) => string} options.mappedRoleFor 当前调用者的角色（人/机器）
  * @param {string[]} [options.humanRoles] 算「人」的角色名
  * @param {() => boolean} [options.hasRoleSystem] 有没有配角色体系（默认没配 = 这道闸不生效）
- * @param {boolean} [options.forbidSelfSign] strict 模式：没配角色体系时拒绝而不是放行
+ * @param {boolean | (() => boolean)} [options.forbidSelfSign] strict 模式：没配角色体系时拒绝而不是放行；可传函数以支持配置页动态生效
+ * @param {() => boolean} [options.enabled] 运行时开关（auto 下不放行任何拦截），默认恒开
  * @returns {(exec: any) => string | undefined}
  */
-export function createCanvasConfirmGuard({ mappedRoleFor, humanRoles = ['human'], hasRoleSystem, forbidSelfSign = false } = {}) {
+export function createCanvasConfirmGuard({ mappedRoleFor, humanRoles = ['human'], hasRoleSystem, forbidSelfSign = false, enabled } = {}) {
   return function canvasConfirmGuard(exec) {
+    if (typeof enabled === 'function' && enabled() === false) return undefined
+    const forbid = typeof forbidSelfSign === 'function' ? forbidSelfSign() : forbidSelfSign
     if (String(exec?.name ?? '') !== 'coderef_canvas_annotate') return undefined
 
     const args = exec?.arguments ?? exec?.args ?? {}
@@ -30,7 +33,7 @@ export function createCanvasConfirmGuard({ mappedRoleFor, humanRoles = ['human']
 
     const roleSystemOn = typeof hasRoleSystem === 'function' && hasRoleSystem() === true
     if (!roleSystemOn) {
-      if (!forbidSelfSign) return undefined
+      if (!forbid) return undefined
       return [
         '画布标注写回当前是 strict 模式（不许 AI 代签），但没有配置角色映射，判不出谁是「人」。',
         '被拦下的动作：把草案写进 .coderef/target_arch.json（savedBy=human）。',

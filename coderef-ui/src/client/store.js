@@ -313,6 +313,25 @@ export function setStateHidden(sessionId, key, hidden) {
 }
 
 /**
+ * 左侧「CodeRef 配置」页保存四态显示偏好后，同步全局默认与所有已缓存会话。
+ * 右侧栏不再自己改开关，只消费这里写入的偏好。
+ * @param {string[]} hidden 被隐藏的四态 key
+ */
+export function setGlobalHidden(hidden) {
+  const nextHidden = normalizePrefs({ hidden }).hidden
+  writeGlobalHidden(nextHidden)
+  for (const sessionId of bySession.keys()) {
+    const previous = bySession.get(sessionId) ?? empty()
+    const next = { ...previous, statePrefs: { hidden: nextHidden }, at: Date.now() }
+    bySession.set(sessionId, next)
+    persist(sessionId, next)
+    for (const listener of listeners) {
+      try { listener(sessionId) } catch { /* 单个订阅者出错不影响其它 */ }
+    }
+  }
+}
+
+/**
  * 清空某个会话的缓存与持久化记录（"清空"按钮 / 测试用）。
  * @param {string} sessionId
  */

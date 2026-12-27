@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.9** ｜ 判定层 CodeRef 6.6.9 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.10** ｜ 判定层 CodeRef 6.6.10 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.9。**
+> **当前版本 6.6.10。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -362,7 +362,9 @@ export DSH_ROOT=$HOME/.dsh-root-030
 - **去哪找到它**：
   - **侧栏**：打开侧栏找 **「项目审计官」** 面板（面板标题是中文「项目审计官」，不叫 coderef）。
   - **设置 → 插件**：组合包列表里找中文卡片 **「CodeRef 代码治理」**（包名 `coderef-dsh`，带蓝底盾牌图标）。卡片详情里能看到它挂载的两个插件行（Host 侧 `coderef-dsh` 与侧栏 `coderef-ui`；详情列表里这两行显示为包内文件路径，属正常现象）。
-- **怎么改配置**：dsh 0.3 的设置页不会为插件自动生成配置表单。改配置写到该 profile 目录下的 `cordis.patch.yml`（通常是 `<用户目录>/.dsh/profiles/<profile>/cordis.patch.yml`），按 id 覆盖 `coderef-dsh` 的 `config`，改完重启 dsh：
+- **怎么改配置**：左侧主导航点 **「CodeRef 配置」**（齿轮图标），一页管理 `confirm`、`auditAuto` 与右侧「项目审计官」四态显示开关；点「保存配置」写入当前项目的 `.coderef/settings.json`，四态显示与自动审计立即生效，`confirm` 人闸的挂载变更需重启宿主后生效。
+
+  更高级的挂载参数（`projectRoot`、`intentDir` 等）仍可在 profile 的 `cordis.patch.yml` 里按 id 覆盖 `coderef-dsh` 的 `config`，改完重启 dsh：
 
   ```yaml
   # 在 profile 的 cordis.patch.yml 里加（与原有内容合并，别整文件覆盖掉别的插件）：
@@ -852,6 +854,13 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.10 更新（左侧配置页 / 右侧栏滚动修复）
+
+- **左侧「CodeRef 配置」页**：左侧主导航新增齿轮入口与同 id 主面板，一页管理 `confirm`（auto/review/strict）、`auditAuto`（auto/manual）与右侧「项目审计官」四态显示开关；保存经 Host 的 `GET/POST /plugin/coderef/config` 写入 `<projectRoot>/.coderef/settings.json`（白名单校验、原子写盘），四态显示与自动审计即时生效，`confirm` 人闸挂载变更需重启宿主。
+- **四态开关搬出右侧栏**：右侧「项目审计官」四态卡片不再画「开/关」按钮，统一由左侧配置页管理；右侧栏显示偏好保存后同步刷新，数据照常计算、不删结论。
+- **右侧栏滚动修复**：助理容器补 `min-height:0;flex:1 1 auto;overflow-y:auto;overscroll-behavior:contain`，解决内容超出时看不到下方文本的问题。
+- 新增测试：`config-store`（9）、`config-route`（6）、`coderef-ui/test/config-page.mjs`（6）；真 `dsh 0.4.0-alpha.1` 宿主端到端验证 GET/POST 与侧栏资源下发通过。
 
 ## 6.6.9 更新（四段审计配方实跑 / 工具契约定稿）
 

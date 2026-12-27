@@ -729,17 +729,19 @@ function fourStateRow(item, ctx) {
     : null,
   h('span', { className: 'coderef-states__summary' },
     isHidden ? t('states.off') : item.summary),
-  // 开关必须自己吃掉点击，否则点一下就顺手展开了整行。
-  h('button', {
-    type: 'button',
-    className: isHidden ? 'coderef-states__switch is-off' : 'coderef-states__switch',
-    'aria-pressed': !isHidden,
-    title: isHidden ? t('states.turnOn') : t('states.turnOff'),
-    onClick: (event) => {
-      if (typeof event.stopPropagation === 'function') event.stopPropagation()
-      ctx.onToggleHidden(item.key)
-    },
-  }, isHidden ? t('states.offTag') : t('states.onTag')))
+  // 开关统一搬到左侧「CodeRef 配置」页管理；只有明确给了回调时才画。
+  typeof ctx.onToggleHidden === 'function'
+    ? h('button', {
+        type: 'button',
+        className: isHidden ? 'coderef-states__switch is-off' : 'coderef-states__switch',
+        'aria-pressed': !isHidden,
+        title: isHidden ? t('states.turnOn') : t('states.turnOff'),
+        onClick: (event) => {
+          if (typeof event.stopPropagation === 'function') event.stopPropagation()
+          ctx.onToggleHidden(item.key)
+        },
+      }, isHidden ? t('states.offTag') : t('states.onTag'))
+    : null)
 
   const layer2 = isOpen
     ? h('div', { className: 'coderef-states__layer2' },

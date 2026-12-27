@@ -26,13 +26,16 @@ const HUMAN_ONLY_STATES = new Set(['Confirmed', 'Fixing', 'Verified', 'Archived'
  * @param {(exec: any) => string} options.mappedRoleFor 当前调用者的角色（人/机器）
  * @param {string[]} [options.humanRoles] 算「人」的角色名
  * @param {() => boolean} [options.hasRoleSystem] 有没有配角色体系（默认没配 = 这道闸不生效）
- * @param {boolean} [options.forbidSelfSign] strict 模式：没配角色体系时**拒绝**而不是放行
+ * @param {boolean | (() => boolean)} [options.forbidSelfSign] strict 模式：没配角色体系时**拒绝**而不是放行；可传函数以支持配置页动态生效
+ * @param {() => boolean} [options.enabled] 运行时开关（auto 下不放行任何拦截），默认恒开
  * @returns {(exec: any) => string | undefined} 返回拒绝理由；undefined 表示放行
  *   （**不能返回空串**：Host 的 checkGuards 只看 `!== undefined` 就判拒绝，
  *    空串会变成「拒绝但没理由」，错误消息空白。）
  */
-export function createGovConfirmGuard({ mappedRoleFor, humanRoles = ['human'], hasRoleSystem, forbidSelfSign = false } = {}) {
+export function createGovConfirmGuard({ mappedRoleFor, humanRoles = ['human'], hasRoleSystem, forbidSelfSign = false, enabled } = {}) {
   return function govConfirmGuard(exec) {
+    if (typeof enabled === 'function' && enabled() === false) return undefined
+    const forbid = typeof forbidSelfSign === 'function' ? forbidSelfSign() : forbidSelfSign
     const name = String(exec?.name ?? '')
     const isRetrofitSign = name === 'coderef_retrofit_sign'
     // 三个入口都要卡，否则新加的签字工具就是一道侧门：
@@ -51,7 +54,7 @@ export function createGovConfirmGuard({ mappedRoleFor, humanRoles = ['human'], h
     // 而不是悄悄降级成一个听起来很严、实际不拦的闸。
     const roleSystemOn = typeof hasRoleSystem === 'function' && hasRoleSystem() === true
     if (!roleSystemOn) {
-      if (!forbidSelfSign) return undefined
+      if (!forbid) return undefined
       return [
         '治理确认当前是 strict 模式（不许 AI 代签），但没有配置角色映射，判不出谁是「人」。',
         `被拦下的动作：${isRetrofitSign ? '给专项改造签字' : '改治理状态'}。`,

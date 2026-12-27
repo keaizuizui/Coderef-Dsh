@@ -13,7 +13,6 @@ import {
   h, FourStatesCard, buildFourStateItems, buildRetrofitFlow,
   formatWhen, invokeGovConfirm,
 } from './cards.js'
-import { setStateHidden } from './store.js'
 import { SIDEBAR, useEffect, useRef, useState } from '../harness-api.js'
 import { CanvasList } from './canvas-list.js'
 
@@ -250,8 +249,7 @@ export function AssistantBody(props) {
         deep: deepStates,
         onToggleOpen: key => flip(openStates, setOpenStates, key),
         onToggleDeep: key => flip(deepStates, setDeepStates, key),
-        // 关掉/打开只改「看不看」：states 原样留在快照里，再打开立刻是当前值。
-        onToggleHidden: key => setStateHidden(props.sessionId, key, !hiddenStates.includes(key)),
+        // 四态显示开关统一在左侧「CodeRef 配置」页管理，这里不再画开关按钮。
         onOpenPage: async (path) => {
           const result = await props.openFile?.(path)
           if (result !== undefined && result.ok === false) {

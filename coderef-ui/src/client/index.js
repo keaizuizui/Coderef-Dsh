@@ -8,6 +8,7 @@ import { slots, SLOT, SIDEBAR, sidebar, sendPrompt, createElement, useEffect, us
 import { MetricsCard, GovCard, OperationMemoryCard, DreamCard, setElementFactory, setCardHooks } from './cards.js'
 import { CanvasCard } from './canvas-tab.js'
 import { AssistantBody, AssistantTitle, AssistantGuide } from './sidebar.js'
+import { registerConfigPage } from './config-page.js'
 import { snapshotFor, subscribe, recordObservation, publishStates } from './store.js'
 import { observe } from './observer.js'
 
@@ -39,7 +40,7 @@ setCardHooks({ useEffect, useRef, useState })
 
 /** 侧栏助理的样式：一次注入，不依赖构建期的 CSS modules。导出供用例断言规则存在。 */
 export const ASSISTANT_CSS = `
-.coderef-assistant{padding:12px 14px;font-size:13px;line-height:1.6;color:inherit;display:flex;flex-direction:column;gap:18px}
+.coderef-assistant{padding:12px 14px;font-size:13px;line-height:1.6;color:inherit;display:flex;flex-direction:column;gap:18px;min-height:0;flex:1 1 auto;overflow-y:auto;overscroll-behavior:contain}
 .coderef-assistant__section-title{font-weight:600;font-size:12px;opacity:.62;letter-spacing:.02em;margin-bottom:8px}
 .coderef-assistant__metrics{display:flex;flex-direction:column;gap:6px}
 .coderef-assistant__env{font-size:12px;opacity:.62;padding:0 0 8px;border-bottom:1px solid rgba(0,0,0,.06);margin-bottom:10px}
@@ -337,4 +338,7 @@ export function apply(ctx) {
       effectKey,
     )
   }
+
+  // 左侧主导航「CodeRef 配置」页：四态显示开关与两个策略开关统一管理。
+  registerConfigPage(ctx)
 }

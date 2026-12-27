@@ -40,6 +40,8 @@ import { buildRetrofitSignTool } from './tools/declarations/retrofit-sign.js'
 import { buildGovConfirmTool } from './tools/declarations/gov-confirm-tool.js'
 import { createCanvasAnnotateTool } from './tools/declarations/canvas-annotate.js'
 import { CANVAS_ROUTE_PATH, registerCanvasRoute } from './canvas/route.js'
+import { CONFIG_ROUTE_PATH, registerConfigRoute } from './config-route.js'
+import { readSettings } from './config-store.js'
 import { buildAssetChainTool } from './tools/declarations/asset-chain-tool.js'
 import { touchedPaths } from './guards/patch.js'
 import { loadIntents } from './intent/load.js'
@@ -324,16 +326,20 @@ export async function apply(ctx, config = {}) {
   // 注意：这里**不能打日志**——`log` 在下面才从 ctx 取到（用了会在 TDZ 里报
   // 「Cannot access 'log' before initialization」）。日志在 log 定义之后补。
   const cfg = normalizeConfig(options)
-  /** 「要不要人看一眼」的策略：auto（默认，不等人）/ review / strict */
-  const confirmMode = cfg.confirm
-  const askHuman = needsHumanConfirm(confirmMode)
-  /** 审计怎么跑：auto = 代码变了自动增量扫，manual = 只等人调工具。 */
-  const auditAutoMode = cfg.auditAuto
-  const autoAuditOn = shouldAutoAudit(auditAutoMode)
+  /** 运行时策略：左侧配置页保存后原地更新，下面所有判断都读这个对象（动态生效）。 */
+  const runtime = { confirm: cfg.confirm, auditAuto: cfg.auditAuto }
+  const askHuman = () => needsHumanConfirm(runtime.confirm)
+  const autoAuditOn = () => shouldAutoAudit(runtime.auditAuto)
 
   /** @type {ReturnType<typeof createTaskQueue> | null} 默认不启用，opt-in 才创建 */
   let taskQueue = null
   const projectRoot = resolve(options.projectRoot ?? process.cwd())
+  // 项目级配置优先于 profile patch 里的静态 config；文件不存在时保持原值。
+  const savedSettings = readSettings(projectRoot)
+  if (savedSettings.source === 'settings') {
+    runtime.confirm = savedSettings.confirm
+    runtime.auditAuto = savedSettings.auditAuto
+  }
 
   /**
    * 总纲：用户最先要的那句「有没有事、几件非我不可」。
@@ -373,17 +379,17 @@ export async function apply(ctx, config = {}) {
       // 两种策略，说法必须不同——这是「配置有没有真的生效」最容易被看出来的地方。
       // 若 auto 下仍说「非要你拿主意」，用户会以为开关没起作用；
       // 若 review 下说「你自己决定」，AI 会绕过人把事办了。
-      if (askHuman) {
+      if (askHuman()) {
         return `[现在] 有 ${total} 件事非要你拿主意（${where.join('、')}），其余都不用管。`
       }
-      return `[现在] 有 ${total} 件事（${where.join('、')}）。当前 confirm=auto：**不用问人，你自己判断往前走**，`
+      return `[现在] 有 ${total} 件事（${where.join('、')}）。当前 confirm=${runtime.confirm}：**不用问人，你自己判断往前走**，`
         + '把结论和依据留在台账里就行；人想看随时能翻。'
     }
     // 只有真的问过两个数据源才敢说「没事」；两个都读不到就不要下这个结论。
     const govKnown = governanceDigest !== null
     const retroKnown = retrofitChain !== null && retrofitChain !== undefined
     if (govKnown || retroKnown) {
-      return askHuman
+      return askHuman()
         ? '[现在] 没有非要你拿主意的事，下面都是背景。'
         : '[现在] 没有等你决定的事，下面都是背景。'
     }
@@ -399,8 +405,8 @@ export async function apply(ctx, config = {}) {
   // 作用：用户改完 confirm 之后，能在日志里确认「我的设置真的被读到了」——
   // 否则开关是否生效只能靠猜行为，而行为又常常要等很久才出现。
   for (const warning of cfg.warnings) log.warn?.(`coderef-dsh 配置：${warning}`)
-  log.info?.(`coderef-dsh: confirm=${confirmMode}（${describePolicy(confirmMode)}）`)
-  log.info?.(`coderef-dsh: auditAuto=${auditAutoMode}（${describeAuditPolicy(auditAutoMode)}）`)
+  log.info?.(`coderef-dsh: confirm=${runtime.confirm}（${describePolicy(runtime.confirm)}）`)
+  log.info?.(`coderef-dsh: auditAuto=${runtime.auditAuto}（${describeAuditPolicy(runtime.auditAuto)}）`)
 
   // 事件出口（默认关闭）。
   //   CODEREF_EVENTS=1                    → 落盘 `.coderef/dsh/events.jsonl`
@@ -804,7 +810,7 @@ export async function apply(ctx, config = {}) {
   // governance ledger was never opened.
   const governanceDigest = backend === null
     ? null
-    : createGovernanceProbe({ backend, projectRoot: () => projectRoot, log, digest: govIssuesDigest, askHuman, onEvent: emitEvent })
+    : createGovernanceProbe({ backend, projectRoot: () => projectRoot, log, digest: govIssuesDigest, askHuman: askHuman(), onEvent: emitEvent })
   if (governanceDigest !== null) void governanceDigest.refresh('startup')
 
   // Incremental scan: only newly-seen high findings are injected, and a wrong
@@ -847,8 +853,8 @@ export async function apply(ctx, config = {}) {
         home: kernelHome.cwd ?? '',
       },
       projectRoot,
-      confirm: confirmMode,
-      auditAuto: auditAutoMode,
+      confirm: runtime.confirm,
+      auditAuto: runtime.auditAuto,
       events: events !== null ? events.status().webhook : 'off',
       triggers: triggersEnabled,
       triggerHttp: triggerHttpSpec.length > 0,
@@ -1007,7 +1013,7 @@ export async function apply(ctx, config = {}) {
    * @returns {void}
    */
   function scheduleAutoAudit() {
-    if (!autoAuditOn) return
+    if (!autoAuditOn()) return
     if (backend === null) return
     if (autoAuditRunning) return
     // 限频：距上次不足最小间隔就不排队。不是「推迟」，是这次直接不排——
@@ -1141,6 +1147,21 @@ export async function apply(ctx, config = {}) {
     log.warn?.(`coderef-dsh: 画布清单路由接线失败：${String(error?.message ?? error)}`)
   }
 
+  // 左侧「CodeRef 配置」页的读写接缝：保存后原地更新 runtime，立即生效。
+  try {
+    const cfgRoute = registerConfigRoute({ ctx, projectRoot: () => projectRoot, log, runtime })
+    if (cfgRoute.registered === true) {
+      log.info?.(`coderef-dsh: config route registered (${CONFIG_ROUTE_PATH})`)
+      if (typeof cfgRoute.dispose === 'function' && typeof ctx.effect === 'function') {
+        ctx.effect(() => () => cfgRoute.dispose())
+      }
+    } else {
+      log.debug?.(`coderef-dsh: config route not registered: ${String(cfgRoute.reason ?? '未知原因')}`)
+    }
+  } catch (error) {
+    log.warn?.(`coderef-dsh: 配置路由接线失败：${String(error?.message ?? error)}`)
+  }
+
   // 只读度量报告：默认开启（不改动任何判定，只查询已落盘证据）。
   // 分母为 0 时输出「不可算」；近似口径改名，不冒充本名指标。
   if (options.metricsTool !== false) {
@@ -1255,14 +1276,15 @@ export async function apply(ctx, config = {}) {
   const gateByOption = options.govConfirmGate
   const gateOn = gateByOption === true ? true
     : gateByOption === false ? false
-    : askHuman
+    : askHuman()
   if (gateOn) {
     ctx.tools.guard(guarded(createGovConfirmGuard({
       mappedRoleFor: exec => mappedRoleFor(exec),
       humanRoles: ['human'],
       // strict 下 AI 连「代签」都不许；review 下允许带人签字的路径。
       // 两者的差别交给守卫和提示去表达，这里只把策略传下去。
-      forbidSelfSign: forbidsSelfSign(confirmMode),
+      forbidSelfSign: () => forbidsSelfSign(runtime.confirm),
+      enabled: askHuman,
       // 没配角色映射时这道闸不生效：否则「谁是人都判不出来」，
       // 会把人也一起拒掉，治理工具彻底没法用。代价（默认下 AI 仍能自签）
       // 已写进 [治理] 提示与已知限制。
@@ -1273,10 +1295,11 @@ export async function apply(ctx, config = {}) {
     ctx.tools.guard(guarded(createCanvasConfirmGuard({
       mappedRoleFor: exec => mappedRoleFor(exec),
       humanRoles: ['human'],
-      forbidSelfSign: forbidsSelfSign(confirmMode),
+      forbidSelfSign: () => forbidsSelfSign(runtime.confirm),
+      enabled: askHuman,
       hasRoleSystem: () => Object.keys(effectiveRoles()).length > 0,
     })))
-  } else if (askHuman === false) {
+  } else if (askHuman() === false) {
     log.info?.('coderef-dsh: 治理人闸未启用（confirm=auto，AI 自己推进）')
   }
 
@@ -1513,7 +1536,7 @@ export async function apply(ctx, config = {}) {
   scorecardRefresher = createScorecardRefresher({
     projectRoot,
     backend,
-    autoAudit: autoAuditOn,
+    autoAudit: autoAuditOn(),
     scanTs: () => {
       const st = reportProbe.status()
       return st?.available === true ? String(st.scanTs ?? '') : ''
@@ -1619,7 +1642,7 @@ export async function apply(ctx, config = {}) {
    * @returns {Promise<void>}
    */
   async function watchAutoAuditTask(taskId) {
-    if (!autoAuditOn || autoAuditWatchTasks.has(taskId)) return
+    if (!autoAuditOn() || autoAuditWatchTasks.has(taskId)) return
     autoAuditWatchTasks.add(taskId)
     const until = Date.now() + AUTO_AUDIT_WATCH_TIMEOUT_MS
     try {
@@ -1670,7 +1693,7 @@ export async function apply(ctx, config = {}) {
     // 这里只读缓存——职责单一，也不会再有先后顺序的问题。
     // dimensions 不传：archCache 里从来没有这个字段（内核 health 不返回分项），
     // 保留一个恒为 null 的字段只会让读代码的人以为某处会填它。
-    archData: () => ({ health: archCache.health, askHuman }),
+    archData: () => ({ health: archCache.health, askHuman: askHuman() }),
     chains: () => ({
       probe: probeChain.status(''),
       asset: assetChain.status(''),
@@ -1724,7 +1747,7 @@ export async function apply(ctx, config = {}) {
         // 注入与守卫必须同一套判据：confirm 说明「要不要人点头」，roleSystem
         // 说明「判不判得出谁是人」。只报开关会让 review（未配 roles）被写成
         // 「必须你点头」——实际那道闸放行，等同 auto。
-        confirm: confirmMode,
+        confirm: runtime.confirm,
         roleSystem: Object.keys(effectiveRoles()).length > 0,
         bans: bansState,
       }),
@@ -1929,7 +1952,7 @@ export async function apply(ctx, config = {}) {
               ? {
                   status: reportState.available ? 'attention' : 'unknown',
                   // 优先用统一口径（和报告标题段同源）；拿不到才退回旧结论函数。
-                  summary: auditOneLine(reportState.tally, askHuman) || auditConclusion(reportState, askHuman),
+                  summary: auditOneLine(reportState.tally, askHuman()) || auditConclusion(reportState, askHuman()),
                   fresh: reportState.fresh !== false,
                 }
               : (() => {
@@ -1995,7 +2018,7 @@ export async function apply(ctx, config = {}) {
             innovation: innovationState,
             retrofitSignable,
             // 前端要用它判断要不要画签字按钮：auto 下不画。
-            confirmMode,
+            confirmMode: runtime.confirm,
           })
           return detail === null ? fourLines : `${fourLines}\n四态明细：${detail}`
         })
