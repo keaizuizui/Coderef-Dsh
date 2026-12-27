@@ -9,6 +9,7 @@ import { MetricsCard, GovCard, OperationMemoryCard, DreamCard, setElementFactory
 import { CanvasCard } from './canvas-tab.js'
 import { AssistantBody, AssistantTitle, AssistantGuide } from './sidebar.js'
 import { registerConfigPage } from './config-page.js'
+import { registerBottomEntry } from './bottom-entry.js'
 import { snapshotFor, subscribe, recordObservation, publishStates } from './store.js'
 import { observe } from './observer.js'
 
@@ -341,4 +342,6 @@ export function apply(ctx) {
 
   // 左侧主导航「CodeRef 配置」页：四态显示开关与两个策略开关统一管理。
   registerConfigPage(ctx)
+  // 底部状态栏快捷入口：一键打开/收起右侧「项目审计官」面板。
+  registerBottomEntry(ctx)
 }
