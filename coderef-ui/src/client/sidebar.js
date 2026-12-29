@@ -139,6 +139,10 @@ function shortValue(raw) {
 
 /**
  * 从记忆原文里取「- 标题（N 项）」分段下的条目。
+ *
+ * 除梦笔记的 5 种标签外，还要识别 coderef_operation_memory 的恢复输出
+ * `[操作记忆] 环境事实（N 项，确定性扫描）`（issue #29）：卡片那边一直能显示，
+ * 侧栏旧解析只认 5 个标签，整段环境事实被丢掉后只剩空态。
  * @param {string} text 工具返回原文
  */
 function parseMemorySections(text) {
@@ -146,6 +150,11 @@ function parseMemorySections(text) {
   const sections = []
   let current = null
   for (const line of lines) {
+    if (/^\[操作记忆\]\s*环境事实（/.test(line.trim())) {
+      current = { label: '环境事实', items: [] }
+      sections.push(current)
+      continue
+    }
     const section = MEMORY_LABELS.find(([raw]) => line.startsWith(`- ${raw}（`))
     if (section !== undefined) {
       current = { label: section[1], items: [] }
@@ -338,11 +347,14 @@ export function AssistantBody(props) {
       observations.push(emptyHint(t('assistant.noObservations')))
     } else {
       for (const item of sections) {
+        // 环境事实是确定性扫描的短清单（如 git/python/node 各一条），完整展示；
+        // 梦笔记仍按原密度最多列 4 条（issue #29 要求 recover 的 6 条事实都能看到）。
+        const shown = item.label === '环境事实' ? item.items : item.items.slice(0, 4)
         observations.push(h('div', { className: 'coderef-assistant__group' },
           h('div', { className: 'coderef-assistant__group-title' },
             item.label,
             h('span', { className: 'coderef-assistant__tag' }, t('assistant.observeTag'))),
-          ...item.items.slice(0, 4).map(text => h('div', { className: 'coderef-assistant__item' }, text))))
+          ...shown.map(text => h('div', { className: 'coderef-assistant__item' }, text))))
       }
     }
   } else {

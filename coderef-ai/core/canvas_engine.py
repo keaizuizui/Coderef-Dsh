@@ -1559,10 +1559,26 @@ function redo(){
 // ═══════════ 自动布局（JS 端） ═══════════
 const MIN_READABLE_PX = 24;   // ：「适应」缩放后节点最小可辨像素下限
 const MAX_ROW_NODES = 12;     // ：单行节点数上限（与 Python 端 MAX_NODES_PER_ROW 一致）
+// 显式自动布局的收尾：比较布局前后快照；没有节点变化时不入撤销栈、
+// 不谎报「已分层布局」，只提示「已是最新布局」（issue #30）。
+function finishLayout(pre, okMsg){
+  if (snapshot() === pre){
+    pendingPre = null;
+    toast('已是最新布局');
+    return false;
+  }
+  commitChange();
+  render();
+  fitView();
+  toast(okMsg);
+  return true;
+}
 function layoutLanes(){
   const TITLE_H = 44, GAP = 200, NGAP = 28;
   const by = {};
-  nodes.forEach(n => { if (n.x===0 && n.y===0) (by[n.tier||'default'] = by[n.tier||'default']||[]).push(n); });
+  // 显式布局重建所有自动节点；只有带 pinned 标记的节点才保留人工位置。
+  // 旧判据 x===0 && y===0 会把上次布局/力导向写入的非零坐标误当人工固定。
+  nodes.forEach(n => { if (n.pinned !== true) (by[n.tier||'default'] = by[n.tier||'default']||[]).push(n); });
   let y = 80;
   tierOrder().forEach(t => {
     const items = by[t]; if (!items || !items.length) return;
@@ -1595,7 +1611,9 @@ function layoutLanes(){
   });
 }
 function layoutLayered(){
-  if (nodes.some(n=>n.tier)){ layoutLanes(); commitChange(); render(); fitView(); toast('已分层布局(三层泳道)'); return; }
+  recordPre();
+  const pre = pendingPre;
+  if (nodes.some(n=>n.tier)){ layoutLanes(); finishLayout(pre, '已分层布局(三层泳道)'); return; }
   const order = [];
   const layers = {};
   nodes.forEach(n => {
@@ -1603,11 +1621,12 @@ function layoutLayered(){
     if (!order.includes(l)) order.push(l);
     (layers[l] = layers[l] || []).push(n);
   });
-  recordPre();
   let y = 80;
   order.forEach(l => {
-    const placed = layers[l].filter(n => !(n.x===0 && n.y===0));
-    const unpos = layers[l].filter(n => n.x===0 && n.y===0);
+    // 显式分层重建所有自动节点（不看旧 x/y 是否为零）；只有 pinned 节点保留原位，
+    // 并像旧 placed 一样占住底部位置供后续层避让（issue #30）。
+    const pinned = layers[l].filter(n => n.pinned === true);
+    const unpos = layers[l].filter(n => n.pinned !== true);
     if (!unpos.length) return;
     // 依赖 DAG 深度（Kahn）——：单层/超宽节点按深度浅→深排序再拆行
     const ids = new Set(unpos.map(n=>n.id));
@@ -1635,7 +1654,7 @@ function layoutLayered(){
     });
     if (cur.length) rows.push(cur);
     let placedBottom = 80;
-    placed.forEach(n => placedBottom = Math.max(placedBottom, n.y + n.h));
+    pinned.forEach(n => placedBottom = Math.max(placedBottom, n.y + n.h));
     y = Math.max(y, placedBottom + 150);
     rows.forEach(row => {
       const total = row.reduce((s,n)=>s+n.w,0) + 28*(row.length-1);
@@ -1645,13 +1664,11 @@ function layoutLayered(){
       y += rowH + 150;
     });
   });
-  commitChange();
-  render();
-  fitView();
-  toast('已分层布局');
+  finishLayout(pre, '已分层布局');
 }
 function layoutForce(){
   recordPre();
+  const pre = pendingPre;
   const rng = (() => { let s = 42; return () => (s = (s*9301+49297)%233280)/233280; })();
   nodes.forEach(n => { n.x = 100 + rng()*(CANVAS.width-200); n.y = 100 + rng()*(CANVAS.height-200); });
   const adj = {};
@@ -1674,10 +1691,7 @@ function layoutForce(){
     });
     nodes.forEach(n => { n.x=Math.max(20,Math.min(CANVAS.width-20,n.x)); n.y=Math.max(20,Math.min(CANVAS.height-20,n.y)); });
   }
-  commitChange();
-  render();
-  fitView();
-  toast('已力导向布局');
+  finishLayout(pre, '已力导向布局');
 }
 
 // ═══════════ 导出 / 导入 ═══════════

@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.21** ｜ 判定层 CodeRef 6.6.21 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.22** ｜ 判定层 CodeRef 6.6.22 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.21。**
+> **当前版本 6.6.22。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -855,6 +855,12 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.22 更新（侧栏环境事实 + 流程画布重新布局：#29–#30）
+
+- **#29 侧栏识别 `coderef_operation_memory` 环境事实**：`parseMemorySections()` 新增 `[操作记忆] 环境事实（N 项…）` 分段识别，按「环境事实」分组完整展示全部条目（不再受前 4 条截断），真实的 `recover` 输出不再落成「我还没记下什么值得说的事」空态；原有 5 种梦笔记标签解析与展示保持不变。
+- **#30 流程画布显式布局可重新排布**：`layoutLanes()` / `layoutLayered()` 不再以 `x===0 && y===0` 判断是否已放置，显式「分层布局」重建所有自动节点（仅 `pinned` 节点保留人工位置），力导向后可以回到确定的分层/泳道布局；布局前后无变化时不入撤销栈、只提示「已是最新布局」，不再空转却污染历史。
+- 新增回归：`coderef-ui/test/sidebar-memory-env.mjs`（3 项，真实 recover 文本 + 5 种旧标签 + 混合场景）；`coderef-ai/tests/test_canvas_layout_relayout.py`（3 项，Node 实际执行画布布局 JS 断言坐标与撤销栈，覆盖泳道/分层两态与 `pinned`）；重建 `coderef-ui/lib/client.js`。
 
 ## 6.6.21 更新（人话报告同根 + 文档任务与 Wiki 收口：#24–#28）
 
