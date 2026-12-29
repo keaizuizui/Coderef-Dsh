@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.13** ｜ 判定层 CodeRef 6.6.13 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.14** ｜ 判定层 CodeRef 6.6.14 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.13。**
+> **当前版本 6.6.14。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -855,6 +855,11 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.14 更新（文件地址归一化）
+
+- 侧栏打开本地文件时统一归一化路径：模型常按 Markdown 习惯写出 `/D:/...`，桌面版只认 `D:/...` 盘符开头，前导斜杠会拼出打不开的 `dsh-resource://file/session/<id>/D:/...`（报「文件不存在，可能已被移动或删除」）。现在自动去掉盘符前的多余斜杠。
+- 新增测试：`coderef-ui/test/file-address.mjs`（3 项）。
 
 ## 6.6.13 更新（恢复 rc.1 兼容声明 + 侧栏观察只记人话）
 

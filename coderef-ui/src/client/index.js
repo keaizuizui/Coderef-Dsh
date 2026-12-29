@@ -258,7 +258,7 @@ export function apply(ctx) {
   // （Web 下渲染在侧栏/iframe 里）。这里不碰文件系统，只构造同一个地址。
   const encodeSegment = segment => encodeURIComponent(segment).replace(/%3A/gi, ':')
   const fileAddress = (sessionId, path) => {
-    const normalized = String(path ?? '').replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
+    const normalized = normalizeFileAddressPath(path)
     const encoded = normalized.split('/').map(encodeSegment).join('/')
     return `dsh-resource://file/session/${encodeSegment(sessionId)}/${encoded}`
   }
@@ -344,4 +344,16 @@ export function apply(ctx) {
   registerConfigPage(ctx)
   // 底部状态栏快捷入口：一键打开/收起右侧「项目审计官」面板。
   registerBottomEntry(ctx)
+}
+
+/**
+ * 归一化交给 sidebarRight.openResource 的文件路径。
+ * 模型常按 Markdown 绝对路径习惯写出 `/D:/...`，桌面版只认 `D:/...` 盘符开头；
+ * 多了前导斜杠会拼出 `dsh-resource://file/session/<id>/D:/...`，预览报「文件不存在」。
+ */
+export function normalizeFileAddressPath(path) {
+  return String(path ?? '').trim()
+    .replace(/\\/g, '/')
+    .replace(/^(?:\.\/)+/, '')
+    .replace(/^\/(?=[A-Za-z]:\/)/, '')
 }
