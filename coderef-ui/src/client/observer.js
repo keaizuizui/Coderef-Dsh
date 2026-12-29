@@ -170,7 +170,9 @@ export function observe(remote, sessionId, record, report, recordStates) {
       }
     }
     const role = roleOf(type)
-    if (role === null) return
+    // 观察只记「人说的话」：工具结果与助理长文属于原始输出，不是人定下的约定/决定/坑，
+    // 截成 220 字塞进侧栏只会显示半截 JSON 与命令日志（不是梦的观察）。
+    if (role !== 'you') return
     const raw = textOf(data).trim()
     if (raw.length === 0) return
     // 工具结果与模型长文只取第一段，侧栏不搬运全文
