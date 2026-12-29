@@ -14,7 +14,7 @@ dsh 插件（JS 薄壳，不 import 任何 @deepseek-ai/dsh-*）
   ├── agent/pre-step    每轮注入意图与梦   ← 5.x 靠模型自觉
   ├── tools/execute     观测真实执行       ← 5.x 完全看不见
   ├── resident          回合结束后自己跑     ← 5.x 要模型调用
-  └── 内嵌 stdio client ──▶ CodeRef 6.6.18（判定层）
+  └── 内嵌 stdio client ──▶ CodeRef 6.6.19（判定层）
                              audit / scan / architecture / flow_verify
                              dream（job 契约、五种证据核验、DREAM.md 六节）
                              memory_index / operation_memory
@@ -251,7 +251,7 @@ config:
 
 ## 内核补丁
 
-内核按 6.6.18 **原样使用**，例外是 5 个内核补丁（`coderef-dsh/patches/` 4 个 + `mods/patches/` 1 个）：
+内核按 6.6.19 **原样使用**，例外是 5 个内核补丁（`coderef-dsh/patches/` 4 个 + `mods/patches/` 1 个）：
 
 | 补丁 | 内容 | 为什么必须改 |
 |---|---|---|
@@ -521,6 +521,10 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 - Linux CI 入口：`.github/workflows/ci-linux.yml`。它先安装 `coderef-ai/requirements-test.txt`，再跑 Node 全量与内核 pytest；`httpx` 与 tree-sitter 语法包由该文件统一提供，避免 Windows 本机依赖掩盖 Linux 缺件。tree-sitter 用 `>=0.25.2,<0.28` 区间：0.27.0 在真实 PyPI 存在（早前"0.27.0 装不上"是审计沙箱旧镜像造成的误判），上界只挡尚未验证的 0.28+。
 - `test/declarations-arch.mjs` 的真内核段要跑 8 次内核调用（含一次 `background:false` 全量 memory sync 与 scan）。**需要热缓存，首次冷缓存可能 >300s**；测试自身在末行输出耗时。可按维度分片：`ARCH_SHARD=audit|scan|verify node test/declarations-arch.mjs`（默认 `all`，全跑，断言一条不少）。
 
+## 6.6.19 更新
+
+- **内核误报与漏报收口（#13–#14）**：`IRON-SEC-01` 不再把 `short.skill.center.label` 等静态 i18n 键误报为硬编码凭据；`AGENT-SEC-SECRET` 用 AST 常量传播补回 `Path(".env").write_text(...)`、变量路径写入、`.open("w")` 与 `open(Path(".env"), "w")` 的召回。
+
 ## 6.6.18 更新
 
 - **内核误报收口（#7–#12）**：scope 过滤 findings（含目录级与复用路径）；`AGENT-SEC-37` 放过 `client.eval()`；`AGENT-SEC-06` 忽略字符串字面量；`AGENT-SEC-36` 识别 `process.execPath` 等静态可执行 + 参数数组；`dead_link` 只认显式 Markdown 链接；Node 项目的成熟度/韧性规则按 JS 栈判定。
@@ -657,7 +661,7 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 
 宿主接缝的实测版本是 `0.3.0-rc.2` / `0.3.0-rc.3`（实测时的 npm latest；截至 2026-12-25 latest 为 rc.4、next 为 rc.5，尚无 0.3.0 正式版；rc.4 / rc.5 未逐版复跑，按区间语义放行）；该记录出自 6.3.0，6.4.0–6.4.4 未改宿主接缝与 `engines.dsh` 区间，沿用同一支持范围。下表保留 `0.3.0-rc.1` 的首次详细接缝记录，作为同一条接缝的基线；rc.2 / rc.3 复跑同一套判定。
 
-环境：`@deepseek-ai/dsh@0.3.0-rc.1`（npm 发行，非检出）+ Node 24.22.3；两个插件以 `file:` 装进 profile；判定层用当时的 CodeRef 5.21 内核（`core.mcp_server` stdio 入口，默认 `lite` 工具面；当前随插件发布的是 6.6.18 快照，入口不变）。宿主本身没有可用的离线模型，所以用一个进程内**替身 adapter**（按剧本产 chunk、不发网络请求）把真实回合跑起来——验证的是宿主接缝，不是模型质量。
+环境：`@deepseek-ai/dsh@0.3.0-rc.1`（npm 发行，非检出）+ Node 24.22.3；两个插件以 `file:` 装进 profile；判定层用当时的 CodeRef 5.21 内核（`core.mcp_server` stdio 入口，默认 `lite` 工具面；当前随插件发布的是 6.6.19 快照，入口不变）。宿主本身没有可用的离线模型，所以用一个进程内**替身 adapter**（按剧本产 chunk、不发网络请求）把真实回合跑起来——验证的是宿主接缝，不是模型质量。
 
 | 接缝 | 怎么验的 | 结果 |
 |---|---|---|

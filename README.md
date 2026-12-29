@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.18** ｜ 判定层 CodeRef 6.6.18 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.19** ｜ 判定层 CodeRef 6.6.19 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.18。**
+> **当前版本 6.6.19。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -855,6 +855,12 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.19 更新（内核误报与漏报收口：#13–#14）
+
+- **#13 `IRON-SEC-01` 不再把静态 i18n 键当硬编码凭据**：`core/governance_checks.py` 的名称判断支持前缀写法（`shortKey` 等），并排除「全小写 + 点/连字符/下划线/斜杠分词的纯字母低熵串」（`short.skill.center.label` / `short-skill-center-label` / `shortskillcenterlabel`）；真实高熵密钥（`apiKey = 'QwXK…'`）仍报 critical。
+- **#14 `AGENT-SEC-SECRET` 补回 `.env` 写入召回**：`core/asa_scan.py` 新增 AST + 轻量常量传播 `_env_write_risks`，识别 `Path(".env").write_text(...)`、`env_path = Path(".env")` 后 `env_path.write_text(payload)`、`Path(base) / ".env"`、`Path(".env").open("w")`、`open(Path(".env"), "w")`；`conf.write_text(...)`（redis.conf）、`path.write_text(...)`（Review.lean）、源码字符串里的 `write_text`、仅凭变量名 `env_path` 的无来源写入均不报。
+- 新增测试：`test_credential_i18n_key`（4）、`test_env_write_ast`（10）。
 
 ## 6.6.18 更新（内核误报与 scope 收口：#7–#12）
 

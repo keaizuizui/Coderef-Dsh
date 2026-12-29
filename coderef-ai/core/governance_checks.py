@@ -90,7 +90,7 @@ def _is_credential_false_positive(line: str) -> bool:
     #     占位符/示例/规则串：复用 CREDENTIAL_VALUE 提取的值，排除
     #     your_xxx/changeme/REPLACE 等占位符，以及纯字母/纯数字/重复字符等
     #     非随机串，避免把普通标识符常量误报为密钥。
-    if re.search(r'\b(?:Key|Secret|Token|Credential|Passwd|Pwd)\w*\s*[:=]\s*[`"\']', line, re.IGNORECASE):
+    if re.search(r'\b\w*(?:Key|Secret|Token|Credential|Passwd|Pwd)\w*\s*[:=]\s*[`"\']', line, re.IGNORECASE):
         m = CREDENTIAL_VALUE.search(line)
         if m:
             v = m.group(2)
@@ -98,6 +98,9 @@ def _is_credential_false_positive(line: str) -> bool:
                 return True
             if re.fullmatch(r'[a-z]+', v) or re.fullmatch(r'[A-Z]+', v) \
                     or re.fullmatch(r'\d+', v) or re.fullmatch(r'(.)\1{15,}', v):
+                return True
+            # 全小写 + 点/连字符/下划线/斜杠分词的低熵串（i18n 键、路径式名字），不是随机密钥
+            if re.fullmatch(r'[a-z]+(?:[._\-/][a-z]+)+', v):
                 return True
     return False
 

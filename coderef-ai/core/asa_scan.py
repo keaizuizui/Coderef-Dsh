@@ -423,6 +423,10 @@ def _scan_file(filepath: str, content: str, ext: str = ".py",
                         suggestion=suggestion,
                     ))
 
+    # AST 补充：逐行正则覆盖不到的 .env 写入（Path(".env").write_text、
+    # 赋值变量回溯、Path(".env").open("w")、open(Path(".env"), "w")，issue #14）
+    risks.extend(_env_write_risks(filepath, content, lines))
+
     # 同一源行、同一风险族/类别保留最高严重性的一条，避免同行同类重复罗列。
     # 多个规则对同一行命中（如同一行 SSRF+INFO_LEAK 各模式）只取最严重项。
     best: dict = {}
@@ -970,6 +974,212 @@ def _refine_secret(lines: List[str], cur_idx: int, stripped: str) -> "tuple":
     return ("low",
             "检测到 API Key 赋值，但仅为读取配置到局部变量，"
             "本行及后 2 行未见落盘调用，已降级为提示")
+
+
+def _is_env_path_literal(value: str) -> bool:
+    """字符串字面量是否指向 .env 文件（.env / ./.env / a/b/.env / .env.local）。"""
+    s = (value or "").strip()
+    if not s:
+        return False
+    leaf = s.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    return leaf == ".env" or leaf.startswith(".env.")
+
+
+def _write_mode_is_write(mode_node) -> bool:
+    """open(..., mode) 的 mode 是否为写模式（w/a/x/+）；非常量无法确证，不报。"""
+    if isinstance(mode_node, ast.Constant) and isinstance(mode_node.value, str):
+        return any(ch in mode_node.value for ch in "wax+")
+    return False
+
+
+def _resolve_env_path(node, env: dict, depth: int = 0) -> bool:
+    """轻量常量传播：判断路径表达式是否能追溯到 .env 字面量。
+
+    支持：字符串字面量、f-string 尾部常量、局部变量（env 映射）、
+    Path(...)/os.path.join(...) 包裹、Path(base) / ".env" 除法拼接、
+    .resolve()/.expanduser()/joinpath(...)。不可追溯时返回 False，
+    不凭变量名（如 env_path）猜测。
+    """
+    if node is None or depth > 8:
+        return False
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return _is_env_path_literal(node.value)
+    if isinstance(node, ast.JoinedStr):
+        parts = [v.value for v in node.values
+                 if isinstance(v, ast.Constant) and isinstance(v.value, str)]
+        return bool(parts) and _is_env_path_literal(parts[-1])
+    if isinstance(node, ast.Name):
+        return bool(env.get(node.id, False))
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        # Path(base) / ".env"：只认右操作数（Path(".env") / "sub" 是目录）
+        return _resolve_env_path(node.right, env, depth + 1)
+    if isinstance(node, ast.Call):
+        fn = node.func
+        fname = fn.id if isinstance(fn, ast.Name) else (
+            fn.attr if isinstance(fn, ast.Attribute) else "")
+        if fname in ("Path", "PurePath", "PosixPath", "WindowsPath",
+                     "PurePosixPath", "PureWindowsPath"):
+            return bool(node.args) and _resolve_env_path(node.args[-1], env, depth + 1)
+        if fname in ("join", "joinpath"):
+            return bool(node.args) and _resolve_env_path(node.args[-1], env, depth + 1)
+        if fname in ("resolve", "expanduser", "absolute") \
+                and isinstance(fn, ast.Attribute) and not node.args:
+            return _resolve_env_path(fn.value, env, depth + 1)
+    return False
+
+
+def _env_write_risks(filepath: str, content: str,
+                     lines: List[str]) -> List[AgentSecurityRisk]:
+    """AST 识别指向 .env 的写入（issue #14）。
+
+    逐行正则收窄后漏掉 Path(".env").write_text(...)、经局部变量赋值的
+    env_path.write_text(...)、Path(".env").open("w") 与 open(Path(".env"), "w")。
+    此处用 AST + 轻量常量传播判定目标路径是否可追溯到 .env 字面量，只认
+    可追溯的写操作：conf.write_text(...)（redis.conf）、path.write_text(...)
+    （Review.lean）、源码字符串里的 write_text、仅变量名含 env 的无来源写入
+    均不报。
+    """
+    try:
+        tree = ast.parse(content)
+    except SyntaxError:
+        return []
+
+    hits: List[int] = []
+
+    def is_env_write_call(call: ast.Call, env: dict) -> bool:
+        fn = call.func
+        if isinstance(fn, ast.Name):
+            if fn.id != "open":
+                return False
+            if not call.args or not _resolve_env_path(call.args[0], env):
+                return False
+            mode = call.args[1] if len(call.args) > 1 else None
+            if mode is None:
+                for kw in call.keywords:
+                    if kw.arg == "mode":
+                        mode = kw.value
+            return _write_mode_is_write(mode)
+        if isinstance(fn, ast.Attribute):
+            if fn.attr == "write_text":
+                return _resolve_env_path(fn.value, env)
+            if fn.attr == "open":
+                if not _resolve_env_path(fn.value, env):
+                    return False
+                mode = call.args[0] if call.args else None
+                if mode is None:
+                    for kw in call.keywords:
+                        if kw.arg == "mode":
+                            mode = kw.value
+                return _write_mode_is_write(mode)
+        return False
+
+    def scan_expr(node, env: dict) -> None:
+        """扫描表达式中的调用（不进入嵌套 lambda/def 体，避免作用域误判）。"""
+        stack = [node]
+        while stack:
+            n = stack.pop()
+            if isinstance(n, (ast.Lambda, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if isinstance(n, ast.Call) and is_env_write_call(n, env):
+                hits.append(n.lineno)
+            stack.extend(ast.iter_child_nodes(n))
+
+    def visit_block(stmts, env: dict) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for deco in stmt.decorator_list:
+                    scan_expr(deco, env)
+                a = stmt.args
+                for d in list(a.defaults) + [k for k in a.kw_defaults if k is not None]:
+                    scan_expr(d, env)
+                local = dict(env)
+                params = [x.arg for x in list(a.posonlyargs) + list(a.args) + list(a.kwonlyargs)]
+                if a.vararg:
+                    params.append(a.vararg.arg)
+                if a.kwarg:
+                    params.append(a.kwarg.arg)
+                for p in params:
+                    local.pop(p, None)
+                visit_block(stmt.body, local)
+                continue
+            if isinstance(stmt, ast.ClassDef):
+                for deco in stmt.decorator_list:
+                    scan_expr(deco, env)
+                visit_block(stmt.body, dict(env))
+                continue
+            if isinstance(stmt, ast.Assign):
+                scan_expr(stmt.value, env)
+                for t in stmt.targets:
+                    if isinstance(t, ast.Name):
+                        env[t.id] = _resolve_env_path(stmt.value, env)
+                continue
+            if isinstance(stmt, ast.AnnAssign):
+                if stmt.value is not None:
+                    scan_expr(stmt.value, env)
+                    if isinstance(stmt.target, ast.Name):
+                        env[stmt.target.id] = _resolve_env_path(stmt.value, env)
+                continue
+            if isinstance(stmt, ast.If):
+                scan_expr(stmt.test, env)
+                visit_block(stmt.body, env)
+                visit_block(stmt.orelse, env)
+                continue
+            if isinstance(stmt, (ast.For, ast.AsyncFor)):
+                scan_expr(stmt.iter, env)
+                visit_block(stmt.body, env)
+                visit_block(stmt.orelse, env)
+                continue
+            if isinstance(stmt, ast.While):
+                scan_expr(stmt.test, env)
+                visit_block(stmt.body, env)
+                visit_block(stmt.orelse, env)
+                continue
+            if isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    scan_expr(item.context_expr, env)
+                    if isinstance(item.optional_vars, ast.Name) \
+                            and isinstance(item.context_expr, ast.Call) \
+                            and isinstance(item.context_expr.func, ast.Attribute) \
+                            and item.context_expr.func.attr == "open":
+                        env[item.optional_vars.id] = _resolve_env_path(
+                            item.context_expr.func.value, env)
+                visit_block(stmt.body, env)
+                continue
+            try_types = tuple(t for t in (ast.Try, getattr(ast, "TryStar", None)) if t)
+            if isinstance(stmt, try_types):
+                visit_block(stmt.body, env)
+                for h in stmt.handlers:
+                    visit_block(h.body, env)
+                visit_block(stmt.orelse, env)
+                visit_block(stmt.finalbody, env)
+                continue
+            if hasattr(ast, "Match") and isinstance(stmt, ast.Match):
+                scan_expr(stmt.subject, env)
+                for case in stmt.cases:
+                    visit_block(case.body, env)
+                continue
+            scan_expr(stmt, env)
+
+    visit_block(tree.body, {})
+
+    detail = "检测到向 .env 以写模式写入内容，若包含 API Key/密钥则明文落盘"
+    suggestion = "避免将密钥写入 .env；使用密钥管理服务并限制文件权限"
+    out: List[AgentSecurityRisk] = []
+    for ln in sorted(set(hits)):
+        if ln < 1 or ln > len(lines):
+            continue
+        out.append(AgentSecurityRisk(
+            risk_id="AGENT-SEC-SECRET",
+            risk_name="密钥明文落盘（.env 写入）",
+            category="security_config",
+            severity="high",
+            file_path=filepath,
+            line_number=ln,
+            line_content=lines[ln - 1].strip()[:150],
+            detail=detail,
+            suggestion=suggestion,
+        ))
+    return out
 
 
 def _first_js_arg(body: str) -> str:
