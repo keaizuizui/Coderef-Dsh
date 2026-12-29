@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.22** ｜ 判定层 CodeRef 6.6.22 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.23** ｜ 判定层 CodeRef 6.6.23 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.22。**
+> **当前版本 6.6.23。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -855,6 +855,11 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.23 更新（多行分层布局修复：#31）
+
+- **#31 多行布局所有行都生效**：`canvas_engine.py` 的 `layoutLanes()` / `layoutLayered()` 拆行时原来 `rows.push(cur); cur.length = 0` 复用同一个数组引用，导致 `rows` 里每行都变成最后一行——21 个节点只重排最后 7 个，其余停在力导向坐标却提示「已分层布局」。现改为推入后 `cur = []` 新建行数组（`const rows = []; let cur = []`），多行分层/泳道布局覆盖全部非 `pinned` 节点。
+- 新增回归：`test_canvas_layout_relayout.py` 补两项多行场景（21 个节点、每行 7 个共 3 行；`tier` 空与 `tier` 非空两条分支），断言全部节点从初始坐标重排、至少 3 个不同行 y、力导向后再分层每个节点都回到确定坐标、重复分层无变化不入撤销栈。
 
 ## 6.6.22 更新（侧栏环境事实 + 流程画布重新布局：#29–#30）
 

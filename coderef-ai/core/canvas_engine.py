@@ -1593,10 +1593,12 @@ function layoutLanes(){
     while(q.length){ const u=q.shift(); (succ[u]||[]).forEach(v=>{ depth[v]=Math.max(depth[v]||0,(depth[u]||0)+1); if(--indeg[v]===0) q.push(v); }); }
     items.forEach(n => { if (depth[n.id]===undefined) depth[n.id]=0; });
     const sorted = items.slice().sort((a,b)=> (depth[a.id]-depth[b.id]) || (a.label<b.label?-1:a.label>b.label?1:0));
-    const rows = [], cur = [];
+    const rows = []; let cur = [];
     sorted.forEach(n => {
       const curW = cur.reduce((s,x)=>s+x.w,0) + NGAP*(cur.length-1);
-      if (cur.length && (cur.length>=MAX_ROW_NODES || curW + n.w + NGAP > (CANVAS.width-160))){ rows.push(cur); cur.length=0; }
+      // 推入后重新开新行：rows.push(cur) 存的是引用，若再 cur.length=0 会把已入
+      // rows 的每一行都清成同一个数组（issue #31：只有最后一行被写入坐标）。
+      if (cur.length && (cur.length>=MAX_ROW_NODES || curW + n.w + NGAP > (CANVAS.width-160))){ rows.push(cur); cur = []; }
       cur.push(n);
     });
     if (cur.length) rows.push(cur);
@@ -1646,10 +1648,11 @@ function layoutLayered(){
     unpos.forEach(n => { if (depth[n.id]===undefined) depth[n.id]=0; });
     const sorted = unpos.slice().sort((a,b)=> (depth[a.id]-depth[b.id]) || (a.label<b.label?-1:a.label>b.label?1:0));
     // 拆行：每行 ≤12 且总宽 ≤ 画布可用宽
-    const rows = [], cur = [];
+    const rows = []; let cur = [];
     sorted.forEach(n => {
       const curW = cur.reduce((s,x)=>s+x.w,0) + 28*(cur.length-1);
-      if (cur.length && (cur.length>=MAX_ROW_NODES || curW + n.w + 28 > (CANVAS.width-160))){ rows.push(cur); cur.length=0; }
+      // 推入后重新开新行（rows.push(cur) 存引用，cur.length=0 会清掉旧行；issue #31）
+      if (cur.length && (cur.length>=MAX_ROW_NODES || curW + n.w + 28 > (CANVAS.width-160))){ rows.push(cur); cur = []; }
       cur.push(n);
     });
     if (cur.length) rows.push(cur);

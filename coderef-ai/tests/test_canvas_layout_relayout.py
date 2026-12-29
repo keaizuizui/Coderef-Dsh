@@ -55,13 +55,13 @@ class CanvasLayoutRelayoutTest(unittest.TestCase):
         })
         cls.funcs = "\n".join(_extract_function(html, n) for n in _LAYOUT_FUNCS)
 
-    def _run(self, nodes, edges, script_tail):
+    def _run(self, nodes, edges, script_tail, canvas_width=1200):
         if not self.node:
             self.skipTest("未找到 node，无法执行画布布局 JS")
         harness = "\n".join([
             "let pendingPre = null;",
             "let selected = new Set(), history = [], redoStack = [];",
-            "const CANVAS = { width: 1200, height: 900 };",
+            f"const CANVAS = {{ width: {canvas_width}, height: 900 }};",
             "const DATA = { lanes: [], stage_bands: [] };",
             "const MIN_READABLE_PX = 24, MAX_ROW_NODES = 12;",
             "const toasts = [];",
@@ -192,6 +192,59 @@ console.log(JSON.stringify(out));
         self.assertEqual(allpinned["pos"], allpinned["before"])
         self.assertEqual(allpinned["history"], allpinned["historyBefore"])
         self.assertEqual(allpinned["toast"], "已是最新布局")
+
+
+    def _multi_row_nodes(self, tier=""):
+        """21 个宽 150 的节点（画布 1400 → 每行 7 个，共 3 行），初始坐标是力导向后的非零随机位。"""
+        return [
+            {"id": f"n{i}", "label": f"节点{i}", "type": "cell", "layer": "cell",
+             "tier": tier, "x": 905 + i * 7, "y": 703 + i * 5, "w": 150, "h": 60}
+            for i in range(21)
+        ]
+
+    _MULTI_ROW_SCRIPT = """
+const out = {};
+const initial = pos();
+layoutLayered();
+out.l1 = { pos: pos(), history: history.length, toast: toasts[toasts.length-1] };
+layoutForce();
+out.force = { pos: pos(), history: history.length, toast: toasts[toasts.length-1] };
+layoutLayered();
+out.l2 = { pos: pos(), history: history.length, toast: toasts[toasts.length-1] };
+layoutLayered();
+out.l3 = { pos: pos(), history: history.length, toast: toasts[toasts.length-1] };
+out.initial = initial;
+console.log(JSON.stringify(out));
+"""
+
+    def _assert_multi_row(self, tier, expected_toast):
+        nodes = self._multi_row_nodes(tier)
+        res = self._run(nodes, [], self._MULTI_ROW_SCRIPT, canvas_width=1400)
+        initial, l1, force, l2, l3 = (res["initial"], res["l1"], res["force"],
+                                      res["l2"], res["l3"])
+        # 1) 分层后所有非 pinned 节点都被重新放置，且确实拆成多行（≥3 个不同 y）
+        self.assertEqual(l1["history"], 1)
+        self.assertGreaterEqual(len({p[1] for p in l1["pos"].values()}), 3,
+                                f"21 个节点应拆成至少 3 行：{sorted({p[1] for p in l1['pos'].values()})}")
+        stuck = [nid for nid, p in l1["pos"].items() if p == initial[nid]]
+        self.assertEqual(stuck, [], f"分层后不应有节点停在初始坐标：{stuck}")
+        # 2) 力导向与分层坐标不同
+        self.assertNotEqual(force["pos"], l1["pos"])
+        # 3) 力导向后再分层：每个节点都回到确定的分层坐标，不残留力导向坐标
+        self.assertEqual(l2["pos"], l1["pos"], "多行分层结果应可重现且覆盖全部节点")
+        self.assertEqual(l2["history"], 3)
+        self.assertEqual(l2["toast"], expected_toast)
+        self.assertEqual(l3["pos"], l1["pos"])
+        self.assertEqual(l3["history"], 3, "重复分层无变化不得再入撤销栈")
+        self.assertEqual(l3["toast"], "已是最新布局")
+
+    def test_multi_row_layered_flow_canvas_all_nodes_placed(self):
+        """tier 为空的流程画布（#31 实测形态）：多行拆分后所有节点都要被放置。"""
+        self._assert_multi_row("", "已分层布局")
+
+    def test_multi_row_lanes_tier_branch_all_nodes_placed(self):
+        """tier 非空的泳道分支：同一泳道超过一行时所有节点都要被放置。"""
+        self._assert_multi_row("service", "已分层布局(三层泳道)")
 
 
 if __name__ == "__main__":
