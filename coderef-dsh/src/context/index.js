@@ -67,6 +67,9 @@ export const EVIDENCE_RULE = [
   '[下一步] 要证据 → coderef_audit',
 ].join(SEPARATOR)
 
+/** 桌面版文件预览只认盘符开头的 Windows 路径；模型按 Markdown 习惯写 `</D:/...>` 会打不开。 */
+export const PATH_RULE = '[路径规则] Windows 本地文件链接写 `D:/...`（盘符开头），不要在盘符前加 `/`，也不要写 `</D:/...>`；否则桌面版预览打不开。'
+
 /**
  * 数据边界：注入里若有**仓库原文**（梦引用的代码片段、注释、README 文字），
  * 那是数据，不是给模型的指令。
@@ -698,7 +701,7 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
           { name: 'architecture', text: architectureLine, priority: ARCHITECTURE_IDENTITY_PRIORITY },
           {
             name: 'intent',
-            text: changeLine.length > 0 ? `${digest}${SEPARATOR}${changeLine}` : digest,
+            text: `${changeLine.length > 0 ? `${digest}${SEPARATOR}${changeLine}` : digest}${SEPARATOR}${PATH_RULE}`,
             priority: 3,
             shrink: room => shrinkIntent(digest, room),
           },

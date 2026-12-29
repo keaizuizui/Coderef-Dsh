@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.14** ｜ 判定层 CodeRef 6.6.14 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.15** ｜ 判定层 CodeRef 6.6.15 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.14。**
+> **当前版本 6.6.15。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -855,6 +855,11 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.15 更新（每轮注入带 Windows 路径书写规范）
+
+- 每轮 `agent/pre-step` 注入新增 `[路径规则]`：Windows 本地文件链接写 `D:/...`（盘符开头），不要在盘符前加 `/`、不要写 `</D:/...>`，避免桌面版预览打不开。该规则随 intent 段走，不挤占极小预算下的引用规则与常驻结论。
+- 新增测试：`coderef-dsh/test/path-rule-inject.mjs`（3 项）；宿主侧兼容问题已反馈官方 `deepseek-ai/deepseek-harness` Discussions #16870。
 
 ## 6.6.14 更新（文件地址归一化）
 

@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-coderef-ui",
-  "version": "6.6.14",
+  "version": "6.6.15",
   "private": true,
   "license": "LicenseRef-CodeRef-DSH",
   "type": "module",
