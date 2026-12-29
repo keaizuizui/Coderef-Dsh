@@ -93,10 +93,51 @@ EXCLUDE_DIRS = {
     "third_party", ".gitnexus", "data", "docs", "reports",
     "cache", "coderef-report", "logs", "build", "dist",
     ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox",
+    # 多语言盘点口径（issue #26）：排除 CodeRef 自身产物与临时/覆盖率目录
+    ".coderef", "tmp", "temp", "coverage", ".nyc_output", ".next", ".nuxt",
 }
 
-# 子项目指示器：包含这些文件的子目录视为独立子项目
-SUBPROJECT_INDICATORS = ["requirements.txt", "pyproject.toml", "setup.py"]
+# 子项目指示器：包含这些文件的子目录视为独立子项目（含 Node package.json）
+SUBPROJECT_INDICATORS = [
+    "requirements.txt", "pyproject.toml", "setup.py",
+    "package.json", "pnpm-workspace.yaml",
+]
+
+# 真正的用户入口函数名（issue #28：只把这些 main/cli 入口放进 ENTRIES，
+# 普通 helper 如 kill_port 不得被当成业务入口）
+ENTRY_FUNCTION_NAMES = (
+    "main", "cli", "run", "start", "entry", "launch", "serve", "app",
+)
+
+# ═══════════════════════════════════════════════════════════════════
+# 多语言代码盘点口径（issue #26）
+# ═══════════════════════════════════════════════════════════════════
+# 代码文件扩展名：与审计/知识图谱口径对齐（Python + Node/JS/TS 家族）。
+WIKI_PY_EXTS = (".py",)
+WIKI_SCRIPT_EXTS = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx")
+WIKI_CODE_EXTS = WIKI_PY_EXTS + WIKI_SCRIPT_EXTS
+
+# 前端/界面源码扩展名：计入「有网页界面」判断（但不混入代码文件总数）。
+WIKI_FRONTEND_EXTS = (".html", ".htm", ".css", ".vue", ".svelte")
+WIKI_BROWSER_MARKERS = (
+    "document.", "window.", "addeventlistener", "queryselector",
+    "getelementbyid", "reactdom", "createroot", "localstorage",
+    "sessionstorage", "navigator.", "getcontext(", "innerhtml",
+)
+
+# 扩展名 → 语言展示名（用于事实数据/文档的语言分布）
+WIKI_EXT_LANGUAGE = {
+    ".py": "Python", ".js": "JavaScript", ".mjs": "JavaScript(ESM)",
+    ".cjs": "CommonJS", ".ts": "TypeScript", ".tsx": "TSX", ".jsx": "JSX",
+    ".html": "HTML", ".htm": "HTML", ".css": "CSS",
+    ".vue": "Vue", ".svelte": "Svelte",
+}
+
+# 非 Python 语言仅做文件盘点、不做 AST 级深度文档时的统一披露文案
+WIKI_SCOPE_NOTE = (
+    "仅对 Python 模块做 AST 级文档，JS/TS 等其他语言仅计入文件盘点"
+    "（未做 AST 级深度分析）"
+)
 
 # Wiki 风格定义
 WIKI_STYLES = {

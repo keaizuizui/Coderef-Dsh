@@ -512,21 +512,54 @@ def _dim_governance(project_path: str) -> dict:
     return _dim("governance", score, "ok", raw, [_rel(project_path, db)])
 
 
+def _count_effective_wiki_md(wiki_dir: str) -> tuple:
+    """统计有效的 Wiki Markdown 文档数，排除失败/截断占位文档（issue #27）。
+
+    返回 (有效文档数, 失败占位文档数)。失败占位由 wiki_generator._emit 写入，
+    正文固定含「本文档生成失败」标记；被截断的文档在落盘时已改写为该占位，
+    不能按文件数计入「已完成文档覆盖」。
+    """
+    valid, placeholder = 0, 0
+    for root, dirs, files in os.walk(wiki_dir):
+        dirs[:] = [d for d in dirs if not d.endswith(".last-good")]
+        for fn in files:
+            if not fn.endswith(".md"):
+                continue
+            fp = os.path.join(root, fn)
+            try:
+                with open(fp, "r", encoding="utf-8", errors="ignore") as fh:
+                    head = fh.read(4096)
+            except OSError:
+                continue
+            if "本文档生成失败" in head:
+                placeholder += 1
+            else:
+                valid += 1
+    return valid, placeholder
+
+
 def _dim_docs(project_path: str, module_total: int) -> dict:
-    from core.pr_whitelist import count_md, detect_wiki_output_dir
+    from core.pr_whitelist import detect_wiki_output_dir
 
     # 只看真正的 Wiki 产物目录，不回退到通用 docs/（避免把用户文档算成 Wiki 覆盖）
     wiki_dir = detect_wiki_output_dir(project_path)
     if not wiki_dir:
         return _unknown("docs", "未生成 Wiki 文档（未发现 docs/wiki 或 .coderef/wiki），请先运行 coderef_docs")
-    md = count_md(wiki_dir)
+    md, placeholder_docs = _count_effective_wiki_md(wiki_dir)
+    if md <= 0 and placeholder_docs > 0:
+        return _unknown(
+            "docs",
+            f"Wiki 目录存在但 {placeholder_docs} 篇均为生成失败/截断占位，"
+            "尚未完成文档覆盖，请重新运行 coderef_docs",
+            {"md_files": 0, "placeholder_docs": placeholder_docs})
     if md <= 0:
         return _unknown("docs", "Wiki 目录存在但没有 Markdown 文档")
     if module_total <= 0:
         return _unknown("docs", "缺少代码模块数（需先建知识图谱），无法计算文档覆盖率",
-                        {"md_files": md})
+                        {"md_files": md, "placeholder_docs": placeholder_docs})
     score = min(100, md / module_total * 100)
-    raw = {"md_files": md, "modules": module_total}
+    raw = {"md_files": md, "modules": module_total,
+           "placeholder_docs": placeholder_docs}
     return _dim("docs", score, "ok", raw, [_rel(project_path, wiki_dir)])
 
 

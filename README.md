@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.20** ｜ 判定层 CodeRef 6.6.20 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.21** ｜ 判定层 CodeRef 6.6.21 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.20。**
+> **当前版本 6.6.21。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -855,6 +855,15 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.21 更新（人话报告同根 + 文档任务与 Wiki 收口：#24–#28）
+
+- **#24 人话报告统一使用生效根**：父工作区自动下探子项目 B 后，probe、scorecard/refresher、架构健康分、报告写入路径与 `coderef_report` 读取全部切到 B，页面标注「报告对象：B（自动定位子项目）」，不再混用 A 的架构分项与 B 的 findings/freshness；A 自己有产物时仍用 A。
+- **#25 `coderef_docs` 后台任务与超时一致**：默认预算提高到 30 分钟（不再被通用 600s 截断），统一按内核后台任务启动并轮询；显式 `background:true, wait:false` 立即返回 `task_id`；预算耗尽会取消任务并返回可追溯的 `timeout`/`cancelled` 状态，取消不再标记为 completed。
+- **#26 Wiki 多语言盘点**：识别 `.py/.js/.mjs/.cjs/.ts/.tsx/.jsx` 及 HTML/前端信号与 Node `package.json` 子项目，给出准确的文件总数、语言分布与模块清单；有前端源码时不再断言「没有网页界面」；非 Python 文件仅计入盘点并明确标注范围限制；混合/聚合工作区置信度降为 medium 并提示多项目。
+- **#27 Wiki 截断门禁**：列表项尾随空格、数量/名词悬空收尾、复句未闭合、悬空章节标题均判为截断；截断走失败占位/重试路径，不写成功 `.last-update.json` 并清除旧成功标记，`WIKI_INDEX` 标「⚠️ 生成失败」，`scorecard` 文档维度不把失败占位计为覆盖。
+- **#28 ENTRIES 入口与索引**：只把真实入口（`main`/`cli`/`run`/`start` 等、`__main__` 入口、脚本级入口）放入 ENTRIES，过滤 `kill_port` 等内部 helper；入口文档清理整篇外层代码围栏；`WIKI_INDEX` 链接统一相对路径；入口证据基于全工作区定义/调用索引（如实列出多个定义与调用，区分「已索引文件未查到」与「确定没有」，非 Python 披露范围限制）。
+- 新增回归：`report-child-root`（9 项）、`docs-background`（16 项）、`test_docs_task_cancel`（8 项）、`test_wiki_multilang`（6 项）、`test_wiki_truncation`（10 项）、`test_wiki_entries`（5 项）。
 
 ## 6.6.20 更新（扫描精度收口 + 侧栏与多工作区：#15–#23）
 

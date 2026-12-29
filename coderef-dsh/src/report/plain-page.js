@@ -147,8 +147,8 @@ function isOlderThan(generatedAt, scanTs) {
 
 /**
  * @param {object} options
- * @param {() => string} options.projectRoot
- * @param {{ allFindings?: () => any[], status?: () => any }} options.probe report-probe 实例
+ * @param {string | (() => string)} options.projectRoot 当前生效的项目根（父工作区下探到子项目后应为子项目根；每次 regenerate 重新取）
+ * @param {{ allFindings?: () => any[], status?: () => any, activeChild?: () => string }} options.probe report-probe 实例
  * @param {() => Record<string, unknown>} [options.chains] 各流程 status 快照
  * @param {() => { health?: any, dimensions?: any, askHuman?: boolean }} [options.archData] 架构汇报的数据来源
  * @param {{ warn?: Function, info?: Function }} [options.log]
@@ -178,9 +178,13 @@ export function createPlainReportWriter({ projectRoot, probe, chains, archData, 
    * @returns {{ ok: boolean, path?: string, key?: string, reason?: string, bytes?: number, skipped?: boolean }}
    */
   function regenerate() {
+    // base 必须是「当前生效根」：父工作区下探到子项目 B 后由调用方传进来的就是 B。
+    // 本页所有内容——meta.project、记分卡分项、误报登记、写盘位置——都只由这一个根决定。
     const base = root()
     if (base.length === 0) return (lastResult = { ok: false, reason: '项目根不可读' })
 
+    // 自动定位到的子项目名：只用于在页面上标明「本页报告对象是哪个项目」。
+    const child = childNameOf(probe)
     const status = typeof probe?.status === 'function' ? probe.status() : {}
     if (status?.available !== true) {
       // 没有审计数据就不该生成一份「空报告」冒充结论
@@ -243,11 +247,15 @@ export function createPlainReportWriter({ projectRoot, probe, chains, archData, 
       return (lastResult = { ok: false, reason })
     }
 
+    // 报告对象标注：父工作区自动下探到子项目时，页面必须明确写出实际报告对象是子项目，
+    // 不能让读者以为这一页讲的是会话父目录。没有下探时不加，保持原有页面字节不变。
+    const markdown = child.length > 0 ? withTargetNote(assembled.markdown, { base, child }) : assembled.markdown
+
     // 指纹只由内容算：同样的 findings/chains/meta 必然得到同一个 key。
     // 不掺时间、不掺随机数——这正是「幂等」的定义。
-    // 掺 html 与模板版本：改了渲染或页头样式后，旧页面能被认出来重写，
+    // 掺 html、报告对象标注与模板版本：改了渲染或页头样式后，旧页面能被认出来重写，
     // 而不是因为 markdown 没变就永远停在旧样式上。
-    const key = fingerprint(`${PAGE_VERSION}\u0000${assembled.markdown}\u0000${assembled.html}`)
+    const key = fingerprint(`${PAGE_VERSION}\u0000${markdown}\u0000${assembled.html}\u0000${child}`)
     const dir = join(base, PLAIN_REPORT_REL)
     const htmlPath = join(dir, 'index.html')
     const mdPath = join(dir, 'index.md')
@@ -264,12 +272,12 @@ export function createPlainReportWriter({ projectRoot, probe, chains, archData, 
       return (lastResult = { ok: true, path: htmlPath, key, bytes: sizeOf(io, htmlPath), skipped: true })
     }
 
-    const html = withFreshness(assembled.html, { key, scanTs: status.scanTs })
+    const html = withFreshness(assembled.html, { key, scanTs: status.scanTs, target: base, child })
     try {
       io.mkdirSync(dir, { recursive: true })
       // 两个文件都先写临时文件，全部写完才逐个就位（顺序见 replaceBoth 注释）。
       replaceBoth(io, [
-        { path: mdPath, content: assembled.markdown },
+        { path: mdPath, content: markdown },
         { path: htmlPath, content: html },
       ])
     } catch (error) {
@@ -341,7 +349,37 @@ function replaceBoth(io, entries) {
 }
 
 /**
- * 在页头插一行「这份数据的由来」+ 一个指纹标记。
+ * 读探针自动定位到的子项目名；探针没这个能力/读失败时返回空串。
+ * @param {any} probe
+ * @returns {string}
+ */
+function childNameOf(probe) {
+  try {
+    const value = typeof probe?.activeChild === 'function' ? probe.activeChild() : ''
+    return typeof value === 'string' ? value : ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 在 Markdown 导语后补一行「报告对象」：父工作区下探到子项目时，读者第一眼就知道
+ * 这一页讲的是哪个项目。没有下探时根本不调用，原有字节不变。
+ * @param {string} markdown
+ * @param {{ base: string, child: string }} options
+ * @returns {string}
+ */
+function withTargetNote(markdown, { base, child }) {
+  const text = String(markdown ?? '')
+  const note = `> 报告对象：${base}（会话工作区是父目录，已自动定位到子项目「${child}」；这份报告的所有内容只来自这一个项目）`
+  const at = text.indexOf('\n---\n')
+  if (at < 0) return `${note}\n\n${text}`
+  return `${text.slice(0, at)}\n${note}\n${text.slice(at)}`
+}
+
+/**
+ * 在页头插一行「这份数据的由来」+ 一个指纹标记；父工作区下探到子项目时
+ * 再插一行「本页报告对象」，避免读者以为讲的是会话父目录。
  *
  * 为什么插在 `<body>` 后而不是改 assemble 的模板：
  * 那个模板还可能被别的调用方用，改它等于替别人做决定。
@@ -351,10 +389,10 @@ function replaceBoth(io, entries) {
  * 幂等就没了。页面多新由文件 mtime 表达（`describePlainReport` 会据此判过期）。
  *
  * @param {string} html
- * @param {{ key: string, scanTs?: string }} options
+ * @param {{ key: string, scanTs?: string, target?: string, child?: string }} options
  * @returns {string}
  */
-function withFreshness(html, { key, scanTs } = { key: '' }) {
+function withFreshness(html, { key = '', scanTs, target = '', child = '' } = {}) {
   const text = String(html ?? '')
   const scanned = scanTs ? humanTime(scanTs) : ''
   const when = scanned
@@ -364,15 +402,22 @@ function withFreshness(html, { key, scanTs } = { key: '' }) {
     + `background:#F1EFE8;border:1px solid #E4E2DA;font-size:13px;color:#5F5E5A;">`
     + `这份报告：${when}；数据一更新，这一页会重写。`
     + `如果你看到的时间和侧栏显示的对不上，说明它还没刷新。</div>`
+  const targetBar = child.length > 0 && target.length > 0
+    ? `<div id="report-target" style="margin:0 0 20px;padding:10px 16px;border-radius:10px;`
+      + `background:#EEF4FF;border:1px solid #D6E2F5;font-size:13px;color:#2F4A6D;">`
+      + `本页报告对象：<strong>${escapeHtml(target)}</strong>`
+      + `（会话工作区是父目录，已自动定位到子项目「${escapeHtml(child)}」；本页所有内容只来自这一个项目）</div>`
+    : ''
+  const bars = targetBar.length > 0 ? `${bar}\n${targetBar}` : bar
   const marker = `<!-- coderef-plain-report:${key} -->`
 
   // 插在 <body ...> 之后；找不到 body 就退回插在最前面（总比不标强）
   const bodyMatch = text.match(/<body[^>]*>/i)
   if (bodyMatch && typeof bodyMatch.index === 'number') {
     const cut = bodyMatch.index + bodyMatch[0].length
-    return `${text.slice(0, cut)}\n${marker}\n${bar}\n${text.slice(cut)}`
+    return `${text.slice(0, cut)}\n${marker}\n${bars}\n${text.slice(cut)}`
   }
-  return `${marker}\n${bar}\n${text}`
+  return `${marker}\n${bars}\n${text}`
 }
 
 /** ISO 或「YYYY-MM-DD HH:mm:ss」都转成中文可读，转不了就原样返回。 */

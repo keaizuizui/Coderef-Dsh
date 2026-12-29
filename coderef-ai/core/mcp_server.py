@@ -223,6 +223,31 @@ for _tool in BUILTIN_TOOLS:
     break
 
 
+def _mark_cancelled_content(raw):
+    """取消的任务：content 若仍是 completed 的 JSON，改标 cancelled（issue #25）。
+
+    取消是协作式的：若任务在收到取消请求后、下一次检查点之前就自行跑完，
+    rc["cancelled"] 仍为 True（调用方已要求取消），但 handler 可能已写入
+    status=completed 的正文。这里把这种正文改标 cancelled/partial，保证
+    「取消后状态不是 completed」，不再把未收尾的结果当成功。
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return raw
+    try:
+        data = json.loads(raw)
+    except Exception:  # noqa: BLE001
+        return raw
+    if not isinstance(data, dict) or data.get("status") != "completed":
+        return raw
+    data["status"] = "cancelled"
+    data["partial"] = True
+    data.setdefault("message", "任务已请求取消，跑完的结果不作为完成态")
+    try:
+        return json.dumps(data, ensure_ascii=False)
+    except Exception:  # noqa: BLE001
+        return raw
+
+
 def _schema_error(n, a):
     """按 inputSchema 校验必填与 enum；返回结构化错误或 None。"""
     schema = _SCHEMAS.get(n)
@@ -1219,6 +1244,9 @@ class Server:
                     p, ["kg_db", "audit_findings"]),
             }, ensure_ascii=False)
         elif n == "coderef_docs":
+            # issue #25：返回体必须带 task_id/status/partial；取消（协作式检查点）
+            # 时绝不把未完成标成 completed。task_id 由 _call 后台化时注入（_task_id）。
+            _task_id = str(a.get("_task_id") or "")
             # 与 coderef_audit 的 strategy 一致：非法枚举显式拒绝（结构化错误），
             # 不静默回落默认值，避免调用方误以为用上了自定义风格。
             try:
@@ -1233,6 +1261,8 @@ class Server:
                 return json.dumps({
                     "status": "error",
                     "tool": n,
+                    "task_id": _task_id,
+                    "partial": False,
                     "error": (f"非法 wiki_style: {ws!r}；允许的取值为 "
                               "comprehensive / reference / tutorial / plain"),
                 }, ensure_ascii=False)
@@ -1243,17 +1273,46 @@ class Server:
                 return json.dumps({
                     "status": "error",
                     "tool": n,
+                    "task_id": _task_id,
+                    "partial": False,
                     "error": f"非法 mode: {dm!r}；允许的取值为 auto / full / incremental",
                 }, ensure_ascii=False)
-            r = Pipe().docs(p, output_dir=o,
-                            wiki_style=ws,
-                            include_subprojects=True if a.get("include_subprojects", True) else False,
-                            enable_agent_pointer=True if a.get("enable_agent_pointer", False) else False,
-                            cross_verify=True if a.get("cross_verify", True) else False,
-                            cross_entry_spec=a.get("cross_entry_spec") or "class:pipeline_runner:Pipe",
-                            # ：docs 也透传阶段进度回调，取消检查点覆盖扫描/图谱/wiki 生成阶段
-                            progress_cb=progress_cb,
-                            mode=dm)
+            # 取消检查点：_bg 注入的 progress 回调在 rc.cancelled 时抛 TaskCancelled，
+            # 经 wiki_generator / pr_stages._wiki / pipeline_runner.docs 一路透传到这里。
+            # 在 handler 层接住并回明确终态 cancelled（带 task_id/partial），
+            # 既不把未完成当 completed，也让 task_status 的 content 可追溯。
+            from core.pipeline_runner import TaskCancelled as _TaskCancelled
+            _wo = o or os.path.join(os.path.dirname(os.path.dirname(
+                os.path.abspath(__file__))), "txt")
+            try:
+                r = Pipe().docs(p, output_dir=o,
+                                wiki_style=ws,
+                                include_subprojects=True if a.get("include_subprojects", True) else False,
+                                enable_agent_pointer=True if a.get("enable_agent_pointer", False) else False,
+                                cross_verify=True if a.get("cross_verify", True) else False,
+                                cross_entry_spec=a.get("cross_entry_spec") or "class:pipeline_runner:Pipe",
+                                # ：docs 也透传阶段进度回调，取消检查点覆盖扫描/图谱/wiki 生成阶段
+                                progress_cb=progress_cb,
+                                mode=dm)
+            except _TaskCancelled:
+                return json.dumps({
+                    "status": "cancelled",
+                    "tool": n,
+                    "project_path": p,
+                    "task_id": _task_id,
+                    "partial": True,
+                    "errors": ["任务被取消：Wiki 生成未完成（已落盘的部分文件不是完整产物，不可视为文档就绪）"],
+                    "message": ("任务在阶段检查点被取消，Wiki 未生成完成；"
+                                "已落盘的部分文件不是完整产物，不能标记为成功。"),
+                    "report": "",
+                    "wiki": {
+                        "output_dir": _wo,
+                        "documents": [],
+                        "module_count": 0,
+                        "subprojects": [],
+                        "warnings": [],
+                    },
+                }, ensure_ascii=False)
             wr = getattr(r, "wiki_result", None)
             _errs = getattr(r, "errors", [])
             # 结构化返回：携带输出目录/文档清单/失败明细，让调用方能区分"全量成功"与"部分失败"，
@@ -1261,10 +1320,13 @@ class Server:
             # degraded_reasons 把「超时/预算」与「内容被丢弃」拆开：两者修复动作不同
             # （前者调预算或增量重跑，后者重试生成），混在一个 status 里无法分派。
             _warns = list(getattr(wr, "warnings", []) or []) if wr else []
+            _status = "completed" if not _errs else "partial_failed"
             return json.dumps({
-                "status": "completed" if not _errs else "partial_failed",
+                "status": _status,
                 "tool": n,
                 "project_path": p,
+                "task_id": _task_id,
+                "partial": _status != "completed",
                 "report": getattr(r, "report", ""),
                 "errors": _errs,
                 # warnings 必须回传：旧页清理、引用修复这类「成功但有动作」的记录
@@ -1473,7 +1535,8 @@ class Server:
             # ：取消后终态（协作式收尾，非 error）
             if rc.get("cancelled"):
                 return json.dumps({"status":"cancelled","task_id":tid,
-                                   "message":"任务已取消","content":rc.get("result","")}, ensure_ascii=False)
+                                   "message":"任务已取消",
+                                   "content":_mark_cancelled_content(rc.get("result",""))}, ensure_ascii=False)
             if "error" in rc:
                 return json.dumps({"status":"error","task_id":tid,"error":rc["error"]})
             r = rc.get("result","")

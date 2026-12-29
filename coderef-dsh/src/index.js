@@ -1144,6 +1144,9 @@ export async function apply(ctx, config = {}) {
       for (const definition of createKernelToolDefinitions({
         backend,
         projectRoot: activeRoot,
+        // coderef_report 读人话报告页要用「生效根」：父工作区下探到子项目 B 时
+        // 报告写在 B，工具也必须去 B 找，不能仍按会话根 A 报「尚未生成」。
+        reportRoot: reportRootForCurrentWorkspace,
         intentBinding,
         // coderef_task_list reads the opt-in queue; null means not configured
         // and its assert fails closed instead of claiming an empty queue.
@@ -1601,8 +1604,23 @@ export async function apply(ctx, config = {}) {
       sessionRoot: () => ({ root, source }),
       log,
     })
+    /**
+     * 报告上下文实际生效的项目根（issue #24）：会话工作区是父目录、探针自动下探到
+     * 子项目 B 后就是 B；没有下探时仍是会话根 A。必须在 probe.refresh() 之后取，
+     * 刷新前退回 A。记分卡刷新、架构取数、报告页写入与页面标注全部用它，
+     * 保证同一份人话报告只来自一个项目根（不能 A 的架构拼 B 的 findings）。
+     */
+    const effectiveRoot = () => {
+      try {
+        const value = typeof probe.activeRoot === 'function' ? probe.activeRoot() : ''
+        return typeof value === 'string' && value.length > 0 ? value : root
+      } catch {
+        return root
+      }
+    }
     const refresher = createScorecardRefresher({
-      projectRoot: root,
+      // 跟生效根走：B 的 findings 要配 B 的记分卡，不能拿 A 的 scorecard 当 B 的。
+      projectRoot: effectiveRoot,
       backend,
       autoAudit: autoAuditOn(),
       scanTs: () => {
@@ -1628,13 +1646,16 @@ export async function apply(ctx, config = {}) {
     const context = {
       root,
       source,
+      // 报告对象实际生效的根：下探到子项目后是子项目根（见 effectiveRoot 说明）。
+      effectiveRoot,
       probe,
       refresher,
       governance: governanceProbe,
       metrics: metricsProbe,
       scan,
-      // 架构汇报取数的缓存（5 分钟）：数据来自审计产物，本来就不会比这更新。按根隔离。
-      archCache: /** @type {{ at: number, health: any, pending: boolean }} */ ({ at: 0, health: null, pending: false }),
+      // 架构汇报取数的缓存（5 分钟）：数据来自审计产物，本来就不会比这更新。
+      // root 记录这份健康分是给哪个生效根取的（同一上下文可能从父根 A 切到子项目 B）。
+      archCache: /** @type {{ at: number, health: any, pending: boolean, root: string }} */ ({ at: 0, health: null, pending: false, root: '' }),
       /** 报告页刷新是否在进行中（防止每轮重入）。 */
       regenInFlight: false,
       memoryDigest: backend === null || options.memory === false
@@ -1644,12 +1665,18 @@ export async function apply(ctx, config = {}) {
     }
     // 报告页的生成器：数据指纹变了才重写；拿不到审计数据就不生成（不产空报告冒充结论）。
     context.writer = createPlainReportWriter({
-      projectRoot: root,
+      // 报告对象 = 生效根：下探到子项目 B 时，meta.project、记分卡分项、误报登记、
+      // 输出目录（B/.coderef/report/plain）与页面标注全部切到 B。
+      projectRoot: effectiveRoot,
       probe,
       // 架构汇报的健康分来自内核 coderef_interpret；取数由 ensureArchHealth 在
       // regenerate 之前 await 完成，这里只读本工作区的缓存。dimensions 不传
       // （内核 health 不返回五方面分项，不拿审计分级冒充）。
-      archData: () => ({ health: context.archCache.health, askHuman: askHuman() }),
+      // 缓存必须是当前生效根那一份：根切了（A↔B）就不能拿旧健康分充数。
+      archData: () => ({
+        health: context.archCache.root === effectiveRoot() ? context.archCache.health : null,
+        askHuman: askHuman(),
+      }),
       chains: () => ({
         probe: probeChain.status(''),
         asset: assetChain.status(''),
@@ -1661,6 +1688,27 @@ export async function apply(ctx, config = {}) {
     })
     workspaceContexts.set(root, context)
     return context
+  }
+  /**
+   * `coderef_report` 读取/报告人话报告页时用的「生效根」，与常驻报告生成同一口径。
+   *
+   * 为什么不能直接用 activeRoot()：它给会话根 A；父工作区 A 自己没有审计产物时，
+   * 常驻层（probe/writer/refresher）已整体切到自动下探到的子项目 B，报告落在 B。
+   * 这里让当前工作区的报告探针先刷新一次（纯本地只读 IO，不写任何文件），
+   * 再取它的 activeRoot()：会话工作区是父目录 → B；A 自己有产物/无会话 → A/配置根。
+   * 探针不可用时退回 activeRoot()，绝不猜路径。
+   * @returns {string}
+   */
+  function reportRootForCurrentWorkspace() {
+    try {
+      const target = workspaces.active()
+      const context = workspaceContextFor(target)
+      const sessionId = target?.source === 'session' && typeof target.sessionId === 'string' ? target.sessionId : ''
+      context.probe.refresh(sessionId)
+      const effective = context.effectiveRoot()
+      if (typeof effective === 'string' && effective.length > 0) return effective
+    } catch { /* 探针自己会降级；这里退回会话根 */ }
+    return activeRoot()
   }
   /**
    * 按会话（id / 工具 exec / pre-step payload）取工作区上下文。
@@ -1678,20 +1726,28 @@ export async function apply(ctx, config = {}) {
    * 而这里要 await 内核。把「取数」与「读缓存」分开，顺序才可控。
    *
    * 失败不抛：报告页降级为「没拿到健康分」，但不影响其余内容生成。
-   * @param {{ root: string, archCache: { at: number, health: any, pending: boolean } }} context 工作区上下文
+   * @param {{ root: string, effectiveRoot?: () => string, archCache: { at: number, health: any, pending: boolean, root: string } }} context 工作区上下文
    * @returns {Promise<void>}
    */
   async function ensureArchHealth(context) {
     if (backend === null) return
     const archCache = context.archCache
+    // 健康分按「当前生效根」取：父工作区下探到子项目 B 后，要的是 B 的架构健康分，
+    // 不能把 A 的分数贴到讲 B 的报告里。根变了就作废旧缓存。
+    const target = typeof context.effectiveRoot === 'function' ? context.effectiveRoot() : context.root
+    if (archCache.root !== target) {
+      archCache.root = target
+      archCache.health = null
+      archCache.at = 0
+    }
     if (archCache.at !== 0 && Date.now() - archCache.at < 300_000) return
     if (archCache.pending === true) return
     archCache.pending = true
     try {
       let answer = await backend.call('coderef_interpret', {
         action: 'health',
-        // 用该工作区自己的根取数：会话 cwd=B 时健康分来自 B，不是启动目录 A。
-        project_path: context.root,
+        // 用生效根取数：会话 cwd=B 时健康分来自 B，父工作区下探到子项目时来自子项目。
+        project_path: target,
         // 显式 false：不指定时内核按「重型工具」默认后台化，返回 task_id 而不是分数。
         background: false,
       })
@@ -1704,12 +1760,21 @@ export async function apply(ctx, config = {}) {
       // 分数可能是 0：0 分是有效结论（这项目很差），不能因为假值就丢掉。
       const score = answer?.score
       if (answer?.ok === true && (typeof score === 'number' || typeof score === 'string') && score !== '') {
-        archCache.health = answer
-        // dimensions 刻意不填：内核 health 不返回「五方面分项」，
-        // 把 tally（高危/中危/低危）摊成五个方面是错的——那是审计分级，不是架构维度。
-        // 宁可让那节照实说没拿到，也不编。
-        archCache.at = Date.now()
-        log.debug?.(`coderef-dsh: 健康分 ${String(score)}/100 已取到`)
+        // 取数期间生效根变了（例如父根刚补了自己的审计，不再下探）：这份分不属于
+        // 当前报告对象，宁可丢掉也不写进缓存冒充新根的结论。
+        if (context.effectiveRoot() !== target) {
+          archCache.root = ''
+          archCache.health = null
+          archCache.at = 0
+          log.debug?.('coderef-dsh: 取健康分期间报告对象已切换，本次分数丢弃')
+        } else {
+          archCache.health = answer
+          // dimensions 刻意不填：内核 health 不返回「五方面分项」，
+          // 把 tally（高危/中危/低危）摊成五个方面是错的——那是审计分级，不是架构维度。
+          // 宁可让那节照实说没拿到，也不编。
+          archCache.at = Date.now()
+          log.debug?.(`coderef-dsh: 健康分 ${String(score)}/100 已取到`)
+        }
       } else {
         log.debug?.(`coderef-dsh: 健康分没拿到：${String(answer?.error ?? answer?.status ?? '内核未返回分数')}`)
       }
@@ -1804,7 +1869,8 @@ export async function apply(ctx, config = {}) {
     }
   }
 
-  // 报告页写入器已按工作区根建在 workspaceContextFor 里（probe/writer/archCache 同根）。
+  // 报告页写入器已按工作区根建在 workspaceContextFor 里：probe 下探到子项目后，
+  // writer / refresher / archCache 都跟随 probe.activeRoot()（生效根），不与会话父根混用。
   // 创新传播的常驻探针已不再需要：四态改为从人话报告里挖（见 four-states 段）。
   // 内核的 coderef_innovation 工具仍在（AI 要主动深挖时还能调），
   // 但「侧栏那一行」的真相来源是报告，不是独立扫描。
@@ -2192,5 +2258,7 @@ export async function apply(ctx, config = {}) {
     taskQueue,
     taskQueueEnabled,
     assertClaimed: taskQueue === null ? undefined : taskQueue.assertClaimed,
+    // 测试环境附带：coderef_report 读取人话报告页用的生效根解析器（与生成端同源）。
+    reportRoot: reportRootForCurrentWorkspace,
   }
 }

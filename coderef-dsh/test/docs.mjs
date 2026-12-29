@@ -37,9 +37,9 @@ function fakeBackend(answer) {
   }
 }
 
-function tool(answer) {
+function tool(answer, options = {}) {
   const backend = fakeBackend(answer)
-  const spec = docsToolSpec({ backend, projectRoot: '/project', timeoutMs: 1000 })
+  const spec = docsToolSpec({ backend, projectRoot: '/project', timeoutMs: 1000, ...options })
   const { definition, call } = createKernelTool(spec)
   return { backend, spec, definition, call }
 }
@@ -71,22 +71,24 @@ try {
     assert.equal(definition.name, 'coderef_docs')
     assert.match(definition.description, /时调用本工具/)
   })
-  await check('终态枚举恰为 docs 实际终态，不含 running', () => {
-    assert.deepEqual([...DOCS_TERMINAL_STATUSES], ['completed', 'partial_failed', 'error'])
+  await check('终态枚举含 docs 实际终态（含 cancelled/timeout），不含 running', () => {
+    assert.deepEqual([...DOCS_TERMINAL_STATUSES], ['completed', 'partial_failed', 'error', 'cancelled', 'timeout'])
     assert.equal(DOCS_TERMINAL_STATUSES.includes('running'), false)
   })
 
-  console.log('\n# 2. buildArgs：强制 background:false，映射项目根')
-  await check('调用方传 background:true 也不透传，强制同步终态', async () => {
+  console.log('\n# 2. buildArgs：内核一律后台任务启动，映射项目根；显式后台用 schema 字段')
+  await check('内核调用始终 background:true（声明层自己轮询），schema 暴露 background/wait', async () => {
     const t = tool(completed)
-    await t.call({ path: '/x', wiki_style: 'tutorial', mode: 'full', background: true })
+    await t.call({ path: '/x', wiki_style: 'tutorial', mode: 'full' })
     const { name, args } = t.backend.calls[0]
     assert.equal(name, 'coderef_docs')
-    assert.equal(args.background, false, '后台化一律不允许')
+    assert.equal(args.background, true, '一律以后台任务启动，长请求不悬着')
     assert.equal(args.project_path, '/x')
     assert.equal(args.wiki_style, 'tutorial')
     assert.equal(args.mode, 'full')
-    assert.equal('background' in t.spec.parameters.properties, false, 'schema 里不该有 background')
+    assert.equal('wait' in args, false, '不把 wait 传进内核（由声明层轮询）')
+    assert.equal('background' in t.spec.parameters.properties, true, 'schema 应暴露 background')
+    assert.equal('wait' in t.spec.parameters.properties, true, 'schema 应暴露 wait')
   })
 
   console.log('\n# 3. assert：只放行终态，拒绝 running / 静默空')
@@ -106,15 +108,18 @@ try {
     assert.doesNotMatch(text, /3\/3/, '终态渲染不该依赖阶段计数')
     assert.equal(text.includes('{'), false, '不要 JSON 倒进上下文')
   })
-  await check('running + task_id + 3/3 被结构化拒绝，不写成完成', async () => {
+  await check('默认同步下 running + task_id + 3/3 永不终态：预算到点取消并结构化拒绝', async () => {
     const running = tool({
       status: 'running', task_id: 'docs-abc12345',
       stage: 'wiki生成', done: 3, total: 3, message: '3/3',
-    })
+    }, { budgetMs: 30, pollIntervalMs: 3 })
     const outcome = await running.call({})
     assert.equal(outcome.isError, true)
     assert.match(outcome.error.message, /尚未给出终态|running/)
+    assert.match(outcome.error.message, /docs-abc12345/, '失败原因必须带 task_id')
     assert.doesNotMatch(outcome.error.message, /生成完成/)
+    assert.equal(running.backend.calls.some(c => c.name === 'coderef_task_status'), true)
+    assert.equal(running.backend.calls.some(c => c.name === 'coderef_task_cancel'), true)
     const verdict = assertDocsResult({ status: 'running', task_id: 'docs-abc', done: 3 })
     assert.equal(verdict.ok, false)
   })

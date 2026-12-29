@@ -47,14 +47,16 @@ logger = logging.getLogger(__name__)
 # ═══════════════════════════════════════════════════════════════════
 from core.wiki_constants import (
     BADGE_MD, CITE_IGNORE, CORE_RULES_FILE, DEFAULT_ENTRY_FILES,
-    DEFAULT_MIN_FILES, EXCLUDE_DIRS, LARGE_REPO_SAMPLE,
+    DEFAULT_MIN_FILES, ENTRY_FUNCTION_NAMES, EXCLUDE_DIRS, LARGE_REPO_SAMPLE,
     LARGE_REPO_THRESHOLD, MAX_COLLECT_FILES_PER_MODULE, MAX_CONTEXT_CHARS,
     MAX_ENTRY_DOCS, MAX_FLOW_DOCS, METADATA_MAX_CLASSES,
     METADATA_MAX_FILES, METADATA_MAX_FUNCS, SUBPROJECT_INDICATORS,
     WIKI_AGENT_POINTER_END, WIKI_AGENT_POINTER_START,
-    WIKI_CONFIDENCE_MAP, WIKI_INCREMENTAL_MAX_CHANGED_FILES,
+    WIKI_BROWSER_MARKERS, WIKI_CODE_EXTS, WIKI_CONFIDENCE_MAP,
+    WIKI_EXT_LANGUAGE, WIKI_FRONTEND_EXTS, WIKI_INCREMENTAL_MAX_CHANGED_FILES,
     WIKI_INSTRUCTIONS_FILE, WIKI_INSTRUCTIONS_MAX_CHARS,
-    WIKI_LAST_GOOD_DIR, WIKI_LAST_UPDATE_FILE, WIKI_SRC_MARK_PREFIX,
+    WIKI_LAST_GOOD_DIR, WIKI_LAST_UPDATE_FILE, WIKI_PY_EXTS,
+    WIKI_SCRIPT_EXTS, WIKI_SCOPE_NOTE, WIKI_SRC_MARK_PREFIX,
     WIKI_STYLES,
 )
 # 配置加载机制（随常量外置；本模块保留 _cfg/_settings 符号面，供既有引用兼容）
@@ -68,8 +70,9 @@ from core.path_key import project_key
 from core.wiki_text_quality import (
     _HALF_SENTENCE_TAILS, _META_TALK_LINE_EXTRA, _META_TALK_LINE_MARKERS,
     _META_TALK_MARKERS, _META_TALK_MARKERS_EN, _META_TALK_STRONG,
-    _ends_half_sentence, _looks_like_meta_talk, _looks_truncated,
-    _sanitize_meta_talk, _unfenced_text,
+    _ends_half_sentence, _list_item_truncated, _looks_like_meta_talk,
+    _looks_truncated, _sanitize_meta_talk, _strip_outer_code_fence,
+    _unfenced_text,
 )
 
 
@@ -121,6 +124,13 @@ class WikiModule:
     # 采样只决定「喂给模型哪些文件」，绝不能改写真实文件总数，
     # 否则正文会把 302 个文件的模块写成「20 个文件」（外部实测 D-1）。
     sample_files: List[str] = field(default_factory=list)
+    # 多语言盘点口径（issue #26）：all_files 为该模块全部代码文件（Python +
+    # JS/TS 等），file_count 取它的长度；py_files 仍只含 Python 文件（AST 元数据
+    # 来源）。旧构造方式不传 all_files 时自动回退到 py_files。
+    all_files: List[str] = field(default_factory=list)
+    language_stats: Dict[str, int] = field(default_factory=dict)
+    # 前端/界面源码（html/css/vue 等），仅用于「有网页界面」判断，不计入代码文件总数
+    frontend_files: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -138,6 +148,11 @@ class WikiResult:
     subproject_results: List[Dict] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
+    # 多语言盘点结果（issue #26）：扩展名 → 文件数；范围限制披露；聚合工作区标记。
+    language_stats: Dict[str, int] = field(default_factory=dict)
+    scope_note: str = ""
+    aggregate_workspace: bool = False
+    frontend_detected: bool = False
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -154,6 +169,11 @@ class CodeFileMetadata:
     imports: List[str] = field(default_factory=list)
     has_main_block: bool = False
     is_entry_point: bool = False
+    # 语言标记：python 文件经 AST 解析；其他语言仅计入盘点（issue #26）
+    language: str = "python"
+    # `if __name__ == "__main__"` 块内直接调用的函数名（真实 CLI 入口识别，
+    # issue #28：避免把模块内首个 helper 误当入口）
+    main_calls: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -163,6 +183,7 @@ class ModuleCodeMetadata:
     path: str
     files: List[CodeFileMetadata] = field(default_factory=list)
     total_files: int = 0
+    language_stats: Dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -172,7 +193,61 @@ class ProjectCodeMetadata:
     modules: List[ModuleCodeMetadata] = field(default_factory=list)
     total_files: int = 0
     has_web_framework: bool = False
+    # 多语言盘点与界面判断（issue #26）
+    language_stats: Dict[str, int] = field(default_factory=dict)
+    has_frontend_source: bool = False
+    frontend_evidence: List[str] = field(default_factory=list)
+    non_python_files: int = 0
+    scope_note: str = ""
+    aggregate_workspace: bool = False
+    subproject_dirs: List[str] = field(default_factory=list)
 
+
+
+def _count_extensions(files: List[str]) -> Dict[str, int]:
+    """按扩展名统计代码文件数（issue #26 多语言盘点）。"""
+    stats: Dict[str, int] = {}
+    for f in files or []:
+        ext = os.path.splitext(f)[1].lower()
+        if ext:
+            stats[ext] = stats.get(ext, 0) + 1
+    return stats
+
+
+def _module_all_files(mod) -> List[str]:
+    """模块的全部代码文件；旧构造方式未填 all_files 时回退 py_files。"""
+    return list(getattr(mod, "all_files", None) or getattr(mod, "py_files", []) or [])
+
+
+def _format_lang_stats(stats: Dict[str, int]) -> str:
+    """把扩展名统计渲染成人类可读的语言分布（如 `Python 16、JavaScript 48`）。"""
+    if not stats:
+        return ""
+    order = {ext: i for i, ext in enumerate(
+        (".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"))}
+    parts = []
+    for ext in sorted(stats, key=lambda e: (order.get(e, 99), e)):
+        n = stats.get(ext) or 0
+        if not n:
+            continue
+        label = WIKI_EXT_LANGUAGE.get(ext, ext or "其他")
+        parts.append(f"{label} {n}")
+    return "、".join(parts)
+
+
+def _merge_lang_stats(stats_list: List[Dict[str, int]]) -> Dict[str, int]:
+    """合并多个模块的语言分布统计。"""
+    merged: Dict[str, int] = {}
+    for stats in stats_list or []:
+        for ext, n in (stats or {}).items():
+            merged[ext] = merged.get(ext, 0) + int(n or 0)
+    return merged
+
+
+def _has_non_python(stats: Dict[str, int]) -> int:
+    """返回非 Python 代码文件数量（范围限制/置信度降级判据）。"""
+    return sum(int(n or 0) for ext, n in (stats or {}).items()
+               if ext not in WIKI_PY_EXTS)
 
 
 def _whitelist_exclude_dirs(project_path: str) -> List[str]:
@@ -385,8 +460,27 @@ class _WikiGitMixin:
         modules = self._discover_modules(project_path)
         result.total_files = sum(m.file_count for m in modules)
         if not modules:
-            result.errors.append("未发现任何 Python 模块")
+            result.errors.append("未发现任何可识别的代码模块（支持 .py/.js/.mjs/.cjs/.ts/.tsx/.jsx）")
             return []
+        result.language_stats = _merge_lang_stats(
+            [m.language_stats for m in modules])
+        subprojects = self._discover_subprojects(project_path)
+        self._subproject_dirs = list(subprojects)
+        # 聚合工作区判定与全量路径保持一致
+        root_has_code = False
+        try:
+            for entry in os.scandir(project_path):
+                if entry.is_file() and not entry.name.startswith(("_", ".")):
+                    if os.path.splitext(entry.name)[1].lower() in WIKI_CODE_EXTS:
+                        root_has_code = True
+                        break
+        except OSError:
+            root_has_code = False
+        self._aggregate_workspace = (not root_has_code) and len(subprojects) >= 2
+        result.aggregate_workspace = self._aggregate_workspace
+        if _has_non_python(result.language_stats):
+            result.scope_note = WIKI_SCOPE_NOTE
+            result.warnings.append(f"范围限制：{WIKI_SCOPE_NOTE}。")
         if result.total_files > self.LARGE_REPO_THRESHOLD:
             result.large_repo = True
             modules = self._sample_large_repo(modules)
@@ -403,7 +497,8 @@ class _WikiGitMixin:
                 # relpath 失败（跨盘符）时跳过该模块
                 continue
             for rel in changed_set:
-                if not rel.endswith(".py"):
+                # 多语言代码文件的变更同样归属模块（issue #26）
+                if os.path.splitext(rel)[1].lower() not in WIKI_CODE_EXTS:
                     continue
                 parent = os.path.normpath(os.path.dirname(rel)) or "."
                 if mod.name == "root":
@@ -642,26 +737,47 @@ class _WikiMetaMixin:
 
 
     def _discover_modules(self, project_path: str) -> List[WikiModule]:
-        """发现项目中的 Python 模块"""
+        """发现项目中的模块（多语言盘点口径，issue #26）。
+
+        旧实现只认 `.py`：混合 Node/JS 工作区被写成「16 个 Python 文件、
+        1 个模块、没有网页界面」。现在按 WIKI_CODE_EXTS（.py/.js/.mjs/.cjs/
+        .ts/.tsx/.jsx）盘点全部代码文件；py_files 仍只存 Python 文件供 AST
+        级元数据使用，all_files/file_count/language_stats 反映真实盘点结果。
+        """
         modules = []
 
-        # 先检查根目录下的 .py 文件
-        root_py_files = []
+        # 先检查根目录下的代码文件（多语言；下划线/点开头视为内部/隐藏文件）
+        root_code_files, root_frontend = [], []
         for entry in os.scandir(project_path):
-            if entry.is_file() and entry.name.endswith(".py") and not entry.name.startswith("_"):
-                root_py_files.append(entry.path)
+            if not entry.is_file():
+                continue
+            if entry.name.startswith(("_", ".")):
+                continue
+            ext = os.path.splitext(entry.name)[1].lower()
+            if ext in WIKI_CODE_EXTS:
+                root_code_files.append(entry.path)
+            elif ext in WIKI_FRONTEND_EXTS:
+                root_frontend.append(entry.path)
 
-        if root_py_files:
+        if root_code_files:
+            root_py = [f for f in root_code_files if f.lower().endswith(".py")]
             modules.append(WikiModule(
                 name="root",
                 path=project_path,
-                py_files=root_py_files,
-                file_count=len(root_py_files),
+                py_files=root_py,
+                file_count=len(root_code_files),
                 is_core=True,
+                all_files=root_code_files,
+                language_stats=_count_extensions(root_code_files),
+                frontend_files=root_frontend,
             ))
 
-        # 再检查子目录
+        # 再检查子目录（含只有 JS/TS 的 Node 模块目录）
         self._ensure_wl_exclude(project_path)
+        core_rules = self._load_core_rules(project_path)
+        entry_files = core_rules.get("entry_files", self.DEFAULT_ENTRY_FILES)
+        core_names = core_rules.get("core_names", [])
+        min_files = core_rules.get("min_files", self.DEFAULT_MIN_FILES)
         for entry in os.scandir(project_path):
             if not entry.is_dir():
                 continue
@@ -674,29 +790,32 @@ class _WikiMetaMixin:
             if entry.name.startswith(("Python3.", "Python2.", "pypy", ".git")):
                 continue
 
-            py_files = self._collect_py_files(entry.path, project_path)
-            if py_files:
-                # 加载可配置的核心模块判定规则
-                core_rules = self._load_core_rules(project_path)
-                entry_files = core_rules.get("entry_files", self.DEFAULT_ENTRY_FILES)
-                core_names = core_rules.get("core_names", [])
-                min_files = core_rules.get("min_files", self.DEFAULT_MIN_FILES)
-
+            code_files = self._collect_code_files(entry.path, project_path)
+            if code_files:
+                py_files = [f for f in code_files if f.lower().endswith(".py")]
+                frontend = self._collect_frontend_files(entry.path, project_path)
+                has_package_json = os.path.isfile(
+                    os.path.join(entry.path, "package.json"))
                 # 判断是否核心模块：
                 # 1. 模块名在 AI 指定的 core_names 中
                 # 2. 包含入口文件（可配置列表）
-                # 3. 文件数量 >= min_files 阈值
+                # 3. Node 包（含 package.json）
+                # 4. 文件数量 >= min_files 阈值（按全部语言代码文件计）
                 is_core = (
                     entry.name in core_names or
-                    any(os.path.basename(f) in entry_files for f in py_files) or
-                    len(py_files) >= min_files
+                    any(os.path.basename(f) in entry_files for f in code_files) or
+                    has_package_json or
+                    len(code_files) >= min_files
                 )
                 modules.append(WikiModule(
                     name=entry.name,
                     path=entry.path,
                     py_files=py_files,
-                    file_count=len(py_files),
+                    file_count=len(code_files),
                     is_core=is_core,
+                    all_files=code_files,
+                    language_stats=_count_extensions(code_files),
+                    frontend_files=frontend,
                 ))
 
         return modules
@@ -721,12 +840,64 @@ class _WikiMetaMixin:
         return py_files
 
 
+    def _collect_code_files(self, dir_path: str,
+                            project_path: str = None) -> List[str]:
+        """收集目录下全部语言的代码文件（WIKI_CODE_EXTS，issue #26）。
+
+        与 _collect_py_files 同样的目录排除口径（EXCLUDE_DIRS + whitelist），
+        并额外跳过隐藏文件与 Python 下划线内部文件（保持旧 Python 行为）。
+        """
+        base = project_path or os.path.dirname(dir_path)
+        self._ensure_wl_exclude(base)
+        code_files = []
+        for root, dirs, files in os.walk(dir_path):
+            dirs[:] = [d for d in dirs
+                       if not d.startswith(".")
+                       and d not in self.EXCLUDE_DIRS
+                       and not _is_wl_excluded(os.path.join(root, d), base,
+                                               self._wl_exclude_dirs)]
+            for f in files:
+                if f.startswith("."):
+                    continue
+                ext = os.path.splitext(f)[1].lower()
+                if ext not in WIKI_CODE_EXTS:
+                    continue
+                if ext in WIKI_PY_EXTS and f.startswith("_"):
+                    continue
+                code_files.append(os.path.join(root, f))
+            if len(code_files) > self.MAX_COLLECT_FILES_PER_MODULE:
+                break
+        return code_files
+
+
+    def _collect_frontend_files(self, dir_path: str,
+                                project_path: str = None) -> List[str]:
+        """收集目录下的前端/界面源码（html/css/vue/svelte 等，仅用于界面判断）。"""
+        base = project_path or os.path.dirname(dir_path)
+        self._ensure_wl_exclude(base)
+        out = []
+        for root, dirs, files in os.walk(dir_path):
+            dirs[:] = [d for d in dirs
+                       if not d.startswith(".")
+                       and d not in self.EXCLUDE_DIRS
+                       and not _is_wl_excluded(os.path.join(root, d), base,
+                                               self._wl_exclude_dirs)]
+            for f in files:
+                if f.startswith("."):
+                    continue
+                if os.path.splitext(f)[1].lower() in WIKI_FRONTEND_EXTS:
+                    out.append(os.path.join(root, f))
+            if len(out) > self.MAX_COLLECT_FILES_PER_MODULE:
+                break
+        return out
+
+
     def _discover_subprojects(self, project_path: str) -> List[str]:
         """发现大项目中的子项目（monorepo 支持）
 
         检测子目录中是否包含独立的依赖文件（requirements.txt /
-        pyproject.toml / setup.py），如果有则视为独立子项目。
-        限定深度为 2 层，避免过度递归。
+        pyproject.toml / setup.py / package.json / pnpm-workspace.yaml），
+        如果有则视为独立子项目。限定深度为 2 层，避免过度递归。
         """
         subprojects = []
         max_depth = 2
@@ -759,6 +930,18 @@ class _WikiMetaMixin:
         return subprojects
 
 
+    def _apply_meta_scope(self, meta: ProjectCodeMetadata) -> None:
+        """把多语言范围限制/聚合工作区标记同步进元数据（issue #26）。"""
+        if meta is None:
+            return
+        if not getattr(meta, "scope_note", "") and getattr(meta, "non_python_files", 0):
+            meta.scope_note = WIKI_SCOPE_NOTE
+        if getattr(self, "_aggregate_workspace", False):
+            meta.aggregate_workspace = True
+        if getattr(self, "_subproject_dirs", None):
+            meta.subproject_dirs = list(self._subproject_dirs)
+
+
     def _coderef_cache_dir(self) -> str:
         """返回 CodeRef 自身的 cache 目录（用于存元数据，不污染目标项目）"""
         script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -777,10 +960,12 @@ class _WikiMetaMixin:
 
     def _build_code_metadata(self, modules: List[WikiModule], project_path: str,
                              skip_cache: bool = False) -> ProjectCodeMetadata:
-        """Stage 1：对全部 .py 文件执行 AST 扫描，输出结构化元数据
+        """Stage 1：对全部 Python 文件执行 AST 扫描，多语言文件仅计入盘点
 
         - 不采样、不截断，所有文件全部扫描
         - 元数据约为原始代码 5-10% 体积
+        - JS/TS 等其他语言文件只生成盘点条目（language 字段），不做 AST 解析；
+          只有 Python 模块的符号级描述进入 LLM 文档（issue #26 范围限制）
         - 缓存到 CodeRef cache 目录，重复调用不重复扫描
         """
         cache_dir = self._project_cache_path(project_path)
@@ -803,40 +988,118 @@ class _WikiMetaMixin:
         web_framework_kws = {"fastapi", "django", "flask", "sanic", "tornado",
                              "aiohttp", "starlette", "bottle", "falcon"}
         has_web = False
+        has_frontend = False
+        frontend_evidence: List[str] = []
         mod_metas: List[ModuleCodeMetadata] = []
+        all_lang_stats: Dict[str, int] = {}
+
+        def _mark_frontend(rel: str, reason: str):
+            nonlocal has_frontend
+            has_frontend = True
+            tag = f"{rel}（{reason}）" if reason else rel
+            if tag not in frontend_evidence and len(frontend_evidence) < 8:
+                frontend_evidence.append(tag)
 
         for mod in modules:
             files_meta: List[CodeFileMetadata] = []
-            for fpath in sorted(mod.py_files):
+            all_files = _module_all_files(mod)
+            py_set = {os.path.normcase(os.path.normpath(p)) for p in mod.py_files}
+            mod_stats = _count_extensions(all_files) or dict(
+                getattr(mod, "language_stats", {}) or {})
+            for fpath in sorted(all_files):
                 rel = os.path.relpath(fpath, mod.path)
-                try:
-                    with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
-                        content = f.read()
-                except (OSError, IOError):
+                ext = os.path.splitext(fpath)[1].lower()
+                key = os.path.normcase(os.path.normpath(fpath))
+                if ext in WIKI_PY_EXTS and key in py_set:
+                    try:
+                        with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                            content = f.read()
+                    except (OSError, IOError):
+                        continue
+                    fm = self._extract_file_metadata(content, rel)
+                    fm.language = "python"
+                    files_meta.append(fm)
+
+                    # 检查 Web 框架
+                    if not has_web:
+                        for imp in fm.imports:
+                            if imp.lower() in web_framework_kws:
+                                has_web = True
+                                break
                     continue
 
-                fm = self._extract_file_metadata(content, rel)
+                # 非 Python（或未被纳入 py_files 的）代码文件：仅盘点，不做 AST
+                language = WIKI_EXT_LANGUAGE.get(ext, ext.lstrip(".") or "其他")
+                fm = CodeFileMetadata(rel_path=rel, language=language)
                 files_meta.append(fm)
+                if ext in (".jsx", ".tsx"):
+                    _mark_frontend(rel, "React/JSX 组件源码")
+                elif ext in WIKI_SCRIPT_EXTS:
+                    try:
+                        with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                            head = f.read(20000).lower()
+                    except (OSError, IOError):
+                        head = ""
+                    base = os.path.basename(fpath).lower()
+                    node_web_markers = (
+                        "require('express')", 'require("express")',
+                        "from 'express'", 'from "express"', "fastify",
+                        "http.createserver", "createserver(", "app.listen(",
+                        "require('koa')", 'require("koa")',
+                    )
+                    if any(m in head for m in WIKI_BROWSER_MARKERS + node_web_markers) or \
+                            base.startswith(("client", "renderer", "browser")):
+                        _mark_frontend(rel, "浏览器端/Node Web 源码")
+                elif ext in (".vue", ".svelte"):
+                    _mark_frontend(rel, "前端组件源码")
 
-                # 检查 Web 框架
-                if not has_web:
-                    for imp in fm.imports:
-                        if imp.lower() in web_framework_kws:
-                            has_web = True
-                            break
+            # 前端资源文件（html/css 等，只参与界面判断，不混入代码文件数）
+            pkg_json = os.path.join(mod.path, "package.json")
+            if os.path.isfile(pkg_json):
+                try:
+                    with open(pkg_json, "r", encoding="utf-8", errors="ignore") as f:
+                        pkg_text = f.read(20000).lower()
+                    if any(k in pkg_text for k in (
+                            '"react"', '"vue"', '"next"', '"svelte"', '"vite"',
+                            '"express"', '"koa"', '"fastify"', '"electron"')):
+                        _mark_frontend(os.path.join(mod.name, "package.json"),
+                                       "Node/前端框架依赖")
+                except (OSError, IOError):
+                    pass
+            for apath in getattr(mod, "frontend_files", []) or []:
+                try:
+                    rel = os.path.relpath(apath, mod.path)
+                except ValueError:
+                    rel = os.path.basename(apath)
+                ext = os.path.splitext(apath)[1].lower()
+                if ext in (".html", ".htm"):
+                    _mark_frontend(rel, "HTML 页面")
+                elif ext in (".vue", ".svelte", ".css"):
+                    _mark_frontend(rel, "前端资源")
 
+            for ext, n in mod_stats.items():
+                all_lang_stats[ext] = all_lang_stats.get(ext, 0) + int(n or 0)
             mod_metas.append(ModuleCodeMetadata(
                 name=mod.name,
                 path=mod.path,
                 files=files_meta,
-                total_files=len(files_meta),
+                total_files=len(all_files),
+                language_stats=mod_stats,
             ))
 
+        non_py = _has_non_python(all_lang_stats)
         meta = ProjectCodeMetadata(
             project_path=project_path,
             modules=mod_metas,
             total_files=sum(m.total_files for m in mod_metas),
             has_web_framework=has_web,
+            language_stats=all_lang_stats,
+            has_frontend_source=has_frontend,
+            frontend_evidence=frontend_evidence,
+            non_python_files=non_py,
+            scope_note=WIKI_SCOPE_NOTE if non_py else "",
+            aggregate_workspace=bool(getattr(self, "_aggregate_workspace", False)),
+            subproject_dirs=list(getattr(self, "_subproject_dirs", []) or []),
         )
 
         # 缓存
@@ -896,6 +1159,7 @@ class _WikiMetaMixin:
                         "name": node.name,
                         "params": params,
                         "doc": func_doc.strip()[:200],
+                        "line": getattr(node, "lineno", 0),
                     })
 
             # import 依赖
@@ -909,14 +1173,25 @@ class _WikiMetaMixin:
                         imports.add(node.module.split(".")[0])
             fm.imports = sorted(imports)
 
-            # 是否有 main 入口
+            # 是否有 main 入口；同时记录 __main__ 块里实际调用的入口函数
+            # （issue #28：真实 CLI 入口可能是被 __main__ 块调用的 run()/cli()，
+            # 不能拿模块里第一个 helper 充当入口）。
+            main_calls: List[str] = []
             for node in ast.iter_child_nodes(tree):
                 if isinstance(node, ast.If):
                     if (isinstance(node.test, ast.Compare)
                             and isinstance(node.test.left, ast.Name)
                             and node.test.left.id == "__name__"):
                         fm.has_main_block = True
+                        for sub in ast.walk(node):
+                            if isinstance(sub, ast.Call):
+                                fn = sub.func
+                                if isinstance(fn, ast.Name):
+                                    main_calls.append(fn.id)
+                                elif isinstance(fn, ast.Attribute):
+                                    main_calls.append(fn.attr)
                         break
+            fm.main_calls = list(dict.fromkeys(main_calls))
 
             # 是否入口文件：命名约定 + `if __name__ == "__main__"` 实证。
             # 旧实现只认 4 个文件名，导致有 4098 行 HTTP 服务的 web_gui.py
@@ -942,14 +1217,23 @@ class _WikiMetaMixin:
     def _metadata_to_dict(self, meta: ProjectCodeMetadata) -> Dict:
         """ProjectCodeMetadata → dict（用于 JSON 缓存）"""
         return {
+            "schema_version": 2,
             "project_path": meta.project_path,
             "total_files": meta.total_files,
             "has_web_framework": meta.has_web_framework,
+            "language_stats": meta.language_stats,
+            "has_frontend_source": meta.has_frontend_source,
+            "frontend_evidence": meta.frontend_evidence,
+            "non_python_files": meta.non_python_files,
+            "scope_note": meta.scope_note,
+            "aggregate_workspace": meta.aggregate_workspace,
+            "subproject_dirs": meta.subproject_dirs,
             "modules": [
                 {
                     "name": m.name,
                     "path": m.path,
                     "total_files": m.total_files,
+                    "language_stats": m.language_stats,
                     "files": [
                         {
                             "rel_path": f.rel_path,
@@ -959,6 +1243,8 @@ class _WikiMetaMixin:
                             "imports": f.imports,
                             "has_main_block": f.has_main_block,
                             "is_entry_point": f.is_entry_point,
+                            "language": getattr(f, "language", "python"),
+                            "main_calls": getattr(f, "main_calls", []),
                         }
                         for f in m.files
                     ],
@@ -971,6 +1257,10 @@ class _WikiMetaMixin:
     def _metadata_from_dict(self, d: Dict) -> Optional[ProjectCodeMetadata]:
         """dict → ProjectCodeMetadata（从 JSON 缓存恢复）"""
         try:
+            # 旧缓存（v1）没有多语言盘点和入口函数调用信息，丢弃重扫，
+            # 避免把「16 个 Python 文件」的旧元数据继续喂给 LLM（issue #26）。
+            if int(d.get("schema_version") or 1) != 2:
+                return None
             modules = []
             for md in d.get("modules", []):
                 files = [
@@ -982,12 +1272,20 @@ class _WikiMetaMixin:
                     path=md["path"],
                     files=files,
                     total_files=md.get("total_files", len(files)),
+                    language_stats=md.get("language_stats", {}),
                 ))
             return ProjectCodeMetadata(
                 project_path=d.get("project_path", ""),
                 modules=modules,
                 total_files=d.get("total_files", 0),
                 has_web_framework=d.get("has_web_framework", False),
+                language_stats=d.get("language_stats", {}),
+                has_frontend_source=d.get("has_frontend_source", False),
+                frontend_evidence=d.get("frontend_evidence", []),
+                non_python_files=d.get("non_python_files", 0),
+                scope_note=d.get("scope_note", ""),
+                aggregate_workspace=d.get("aggregate_workspace", False),
+                subproject_dirs=d.get("subproject_dirs", []),
             )
         except Exception as e:
             logger.warning(f"反序列化元数据缓存失败，忽略: {e}")
@@ -1020,8 +1318,18 @@ class _WikiMetaMixin:
         lines = [f"文件总数: {mod.total_files}"
                  f"（以下仅列出 {len(mod.files)} 个样本文件；写到文档时总数必须用 "
                  f"{mod.total_files}）"]
+        lang_text = _format_lang_stats(getattr(mod, "language_stats", {}) or {})
+        if lang_text:
+            lines.append(f"语言分布（全部语言代码文件盘点）: {lang_text}")
+        if _has_non_python(getattr(mod, "language_stats", {}) or {}):
+            lines.append(f"范围限制: {WIKI_SCOPE_NOTE}")
         for f in mod.files:
             parts = [f"## {f.rel_path}"]
+            lang = getattr(f, "language", "python") or "python"
+            if lang != "python":
+                parts.append(f"  [非 Python 文件（{lang}）：仅计入文件盘点，未做 AST 级解析]")
+                lines.extend(parts)
+                continue
             if f.docstring:
                 parts.append(f"  doc: {f.docstring[:200]}")
             if f.is_entry_point:
@@ -1195,6 +1503,8 @@ class _WikiDocMixin:
         # 字面量缓存按项目路径命中；同一实例再次 generate（源码可能已变）
         # 必须重算，否则新增/删除的字典 key 会沿用旧集合（CodeRabbit minor）。
         self._str_literals_cache = None
+        self._aggregate_workspace = False
+        self._subproject_dirs = []
 
         # 阶段 0：路径标准化 / 风格校验 / 目录准备 / LLM 可用性硬阻断
         result, project_path, project_name, output_dir, wiki_style, llm_ready = \
@@ -1256,17 +1566,55 @@ class _WikiDocMixin:
         未发现任何 Python 模块时向 result.errors 记录并返回 None（调用方直接返回）。
         """
         # 0. 发现子项目
-        subprojects = self._discover_subprojects(project_path) if include_subprojects else []
+        all_subprojects = self._discover_subprojects(project_path)
+        subprojects = all_subprojects if include_subprojects else []
         if include_subprojects:
             result.subprojects = subprojects
 
-        # 1. 发现模块
+        # 1. 发现模块（多语言盘点口径，issue #26）
         modules = self._discover_modules(project_path)
         result.total_files = sum(m.file_count for m in modules)
 
         if not modules:
-            result.errors.append("未发现任何 Python 模块")
+            result.errors.append("未发现任何可识别的代码模块（支持 .py/.js/.mjs/.cjs/.ts/.tsx/.jsx）")
             return None
+
+        # 1.5 工作区形态：根目录无源码但存在多个子项目（package.json /
+        # pyproject.toml 等）的聚合工作区，必须识别为多项目并提示限制，
+        # 不能给出「唯一模块 1 个」的误导总览。
+        root_has_code = False
+        try:
+            for entry in os.scandir(project_path):
+                if entry.is_file() and not entry.name.startswith(("_", ".")):
+                    if os.path.splitext(entry.name)[1].lower() in WIKI_CODE_EXTS:
+                        root_has_code = True
+                        break
+        except OSError:
+            root_has_code = False
+        aggregate = (not root_has_code) and len(all_subprojects) >= 2
+        self._aggregate_workspace = aggregate
+        self._subproject_dirs = list(all_subprojects)
+        result.aggregate_workspace = aggregate
+        result.language_stats = _merge_lang_stats(
+            [m.language_stats for m in modules])
+        non_py = _has_non_python(result.language_stats)
+        if non_py:
+            result.scope_note = WIKI_SCOPE_NOTE
+            result.warnings.append(
+                f"范围限制：{WIKI_SCOPE_NOTE}。本次共盘点 {result.total_files} 个代码文件"
+                f"（{_format_lang_stats(result.language_stats)}），其中非 Python 文件 "
+                f"{non_py} 个未做 AST 级深度文档。")
+        if aggregate:
+            rel_subs = []
+            for sp in all_subprojects[:8]:
+                try:
+                    rel_subs.append(os.path.relpath(sp, project_path).replace("\\", "/"))
+                except ValueError:
+                    rel_subs.append(os.path.basename(sp))
+            result.warnings.append(
+                f"检测到聚合工作区（多项目）：根目录无直接源码，发现 {len(all_subprojects)} "
+                f"个子项目（{', '.join(rel_subs)}{' ...' if len(all_subprojects) > 8 else ''}）。"
+                "文档按目录模块汇总，不代表单一项目或只有一个模块。")
 
         # 2. 判断大仓库模式（旧采样保留用于模块发现，元数据不采样）
         if result.total_files > self.LARGE_REPO_THRESHOLD:
@@ -1280,6 +1628,8 @@ class _WikiDocMixin:
         # 不变时会复用旧元数据，导致重跑 mode=full 文档逐字节不变。
         code_metadata = self._build_code_metadata(
             modules, project_path, skip_cache=True)
+        self._apply_meta_scope(code_metadata)
+        result.frontend_detected = bool(code_metadata.has_frontend_source)
 
         # 超大仓库时对元数据采样降级（但仍比原始代码采样损失小得多）
         if result.large_repo:
@@ -1339,8 +1689,16 @@ class _WikiDocMixin:
                 # Stage 1（全量：子项目元数据同样不能复用旧缓存，否则
                 # invalidate 描述会用旧元数据重写，删掉的符号仍被写进文档；
                 # CodeRabbit major）
+                self._aggregate_workspace = False
+                self._subproject_dirs = []
                 sub_meta = self._build_code_metadata(sub_modules, sub_path,
                                                      skip_cache=True)
+                self._apply_meta_scope(sub_meta)
+                sub_result.language_stats = _merge_lang_stats(
+                    [m.language_stats for m in sub_modules])
+                if _has_non_python(sub_result.language_stats):
+                    sub_result.scope_note = WIKI_SCOPE_NOTE
+                sub_result.frontend_detected = bool(sub_meta.has_frontend_source)
                 if sub_result.large_repo:
                     sub_meta = self._sample_metadata(sub_meta)
                 # Stage 2
@@ -1411,9 +1769,15 @@ class _WikiDocMixin:
                 "要求：基于事实归纳，不要虚构任何类/函数/依赖。"
                 "输出纯 Markdown。"
             )
+        lang_stats = getattr(mod, "language_stats", {}) or {}
+        lang_text = _format_lang_stats(lang_stats)
+        lang_hint = f"，语言分布: {lang_text}" if lang_text else ""
+        py_hint = ""
+        if _has_non_python(lang_stats):
+            py_hint = (f"\n注意：{WIKI_SCOPE_NOTE}；不要把 Python 子集说成整个模块的全部实现。")
         user_prompt = (
-            f"请描述模块 **{mod.name}** ({mod.total_files} 个 Python 文件, "
-            f"{len(md_text)} 字符元数据)。\n\n"
+            f"请描述模块 **{mod.name}** ({mod.total_files} 个代码文件{lang_hint}, "
+            f"{len(md_text)} 字符元数据)。{py_hint}\n\n"
             f"元数据：\n```\n{md_text[:20000]}\n```\n\n"
             f"输出模块描述（不要包含 '基于元数据' 之类的前缀，直接输出内容）。"
         )
@@ -1634,12 +1998,27 @@ class _WikiDocMixin:
         style = result.wiki_style
         cite_warnings = cite_warnings if cite_warnings is not None else []
         project_summary = self._build_project_summary(project_name, modules, descriptions)
+        # 多语言混合/聚合工作区只对 Python 做 AST 级文档，整体结论不能标 high
+        # （issue #26）：降级为 medium 并在正文/结果中披露范围限制。
+        global_conf = "high"
+        if meta and (getattr(meta, "non_python_files", 0)
+                     or getattr(meta, "aggregate_workspace", False)):
+            global_conf = "medium"
+        project_path = getattr(meta, "project_path", "") or ""
+        symbol_index = None
+        if project_path and os.path.isdir(project_path):
+            symbol_index = _build_symbol_index(project_path)
 
         # 1. README.md（元数据作为事实源，描述作为风格参考）
         readme = self._generate_readme(project_name, project_summary, modules, style,
                                        descriptions, meta)
         readme = self._cite_repair(readme, "README.md", meta, cite_warnings)
-        self._emit(docs, output_dir, "README.md", readme)
+        self._emit(docs, output_dir, "README.md", readme,
+                   front_matter=self._build_front_matter(
+                       "readme", title="README",
+                       description="项目概述与快速开始",
+                       source=project_path or project_name,
+                       confidence=global_conf))
 
         # 2. OVERVIEW.md（业务视角，面向非技术读者，与技术文档分层）
         overview = self._generate_overview(project_name, modules, style,
@@ -1649,13 +2028,12 @@ class _WikiDocMixin:
                    front_matter=self._build_front_matter(
                        "overview", title="业务概览",
                        description="项目业务视角总览：面向非技术读者梳理项目是做什么的、怎么用",
-                       source=getattr(meta, "project_path", "") or project_name,
-                       confidence="high"))
+                       source=project_path or project_name,
+                       confidence=global_conf))
 
         # 2.5 分层人话版：入口级(L1) + 数据流级(L2)
         # 面向更大规模项目：按入口/数据流分块喂 LLM（避免 token 爆炸），
         # 实证绑定抗幻想（只翻译图谱调用链/数据流边，不编造）。图谱缺失时降级。
-        project_path = getattr(meta, "project_path", "") or ""
         if project_path:
             # 只定位一次图谱、构造单个 FlowVerifier 复用，避免每个入口重复加载全图
             fv = None
@@ -1666,7 +2044,7 @@ class _WikiDocMixin:
                     fv = FlowVerifier(db)
                 except Exception:
                     fv = None
-            entries = self._discover_entry_points(meta, fv)
+            entries = self._discover_entry_points(meta, fv, symbol_index)
             if len(entries) > self.MAX_ENTRY_DOCS:
                 result.warnings.append(
                     f"检测到 {len(entries)} 个入口，仅生成前 {self.MAX_ENTRY_DOCS} 篇入口文档"
@@ -1674,7 +2052,8 @@ class _WikiDocMixin:
                 entries = entries[:self.MAX_ENTRY_DOCS]
             for entry in entries:
                 chain = self._extract_entry_chain(entry, fv)
-                edoc = self._generate_entry_doc(project_name, entry, chain, style, meta)
+                edoc = self._generate_entry_doc(project_name, entry, chain, style, meta,
+                                                symbol_index=symbol_index)
                 edoc = self._cite_repair(
                     edoc, f"ENTRIES/{entry['key']}.md", meta, cite_warnings)
                 os.makedirs(os.path.join(output_dir, "ENTRIES"), exist_ok=True)
@@ -1683,7 +2062,7 @@ class _WikiDocMixin:
                 efm = self._build_front_matter(
                     "entry", title=f"{entry['module']} 入口",
                     description=f"{entry['module']} 业务入口流程",
-                    source=entry_src, confidence="high",
+                    source=entry_src, confidence=global_conf,
                 )
                 self._emit(docs, output_dir, f"ENTRIES/{entry['key']}.md", edoc,
                            front_matter=efm)
@@ -1705,7 +2084,7 @@ class _WikiDocMixin:
                 ffm = self._build_front_matter(
                     "flow", title=f"{flow['source']} → {flow['target']}",
                     description=f"数据流 {flow['source']} → {flow['target']}",
-                    source=f"{flow['source']} → {flow['target']}", confidence="high",
+                    source=f"{flow['source']} → {flow['target']}", confidence=global_conf,
                 )
                 self._emit(docs, output_dir, f"FLOWS/{fs}__{ft}.md", fdoc,
                            front_matter=ffm)
@@ -1718,8 +2097,8 @@ class _WikiDocMixin:
                    front_matter=self._build_front_matter(
                        "architecture", title="架构设计",
                        description="系统架构与技术全景：模块划分、调用关系与设计理念",
-                       source=getattr(meta, "project_path", "") or project_name,
-                       confidence="high"))
+                       source=project_path or project_name,
+                       confidence=global_conf))
 
         # 3. INSTALLATION.md
         install = self._generate_installation(project_name, project_summary, modules, style, meta)
@@ -1728,24 +2107,38 @@ class _WikiDocMixin:
                    front_matter=self._build_front_matter(
                        "installation", title="安装指南",
                        description="安装、环境配置与运行说明",
-                       source=getattr(meta, "project_path", "") or project_name,
-                       confidence="high"))
+                       source=project_path or project_name,
+                       confidence=global_conf))
 
         # 4. USAGE.md
         usage = self._generate_usage(project_name, project_summary, modules, style,
                                      descriptions, meta)
         usage = self._cite_repair(usage, "USAGE.md", meta, cite_warnings)
-        self._emit(docs, output_dir, "USAGE.md", usage)
+        self._emit(docs, output_dir, "USAGE.md", usage,
+                   front_matter=self._build_front_matter(
+                       "usage", title="使用指南",
+                       description="功能使用说明",
+                       source=project_path or project_name,
+                       confidence=global_conf))
 
         # 5. API.md (如果有 Web 框架)
         if meta.has_web_framework:
             api = self._generate_api_doc(project_name, project_summary, modules, style, meta)
             api = self._cite_repair(api, "API.md", meta, cite_warnings)
-            self._emit(docs, output_dir, "API.md", api)
+            self._emit(docs, output_dir, "API.md", api,
+                       front_matter=self._build_front_matter(
+                           "api", title="API 文档",
+                           description="API 端点说明",
+                           source=project_path or project_name,
+                           confidence=global_conf))
 
         # 6. WIKI_INDEX.md（纯模板，无需 cite-verify）
         index = self._build_wiki_index(project_name, modules, docs, result)
-        self._emit(docs, output_dir, "WIKI_INDEX.md", index)
+        self._emit(docs, output_dir, "WIKI_INDEX.md", index,
+                   front_matter=self._build_front_matter(
+                       "index", title="Wiki 导航",
+                       description="Wiki 文档导航首页",
+                       confidence=global_conf))
 
         return docs
 
@@ -1781,15 +2174,35 @@ class _WikiDocMixin:
     def _build_project_summary(self, project_name: str, modules: List[WikiModule],
                                 summaries: Dict[str, str]) -> str:
         """构建项目摘要文本"""
+        lang_stats = _merge_lang_stats(
+            [getattr(m, "language_stats", {}) or {} for m in modules])
+        total_files = sum(m.file_count for m in modules)
         lines = [
             f"# 项目: {project_name}",
             "",
-            "## 模块列表",
+            "## 代码盘点（多语言口径）",
             "",
+            f"- 代码文件总数: {total_files} 个（.py/.js/.mjs/.cjs/.ts/.tsx/.jsx）",
         ]
+        lang_text = _format_lang_stats(lang_stats)
+        if lang_text:
+            lines.append(f"- 语言分布: {lang_text}")
+        non_py = _has_non_python(lang_stats)
+        if non_py:
+            lines.append(f"- 范围限制: {WIKI_SCOPE_NOTE}；非 Python 文件 {non_py} 个"
+                         "只计入盘点，不代表没有这些语言的实现")
+        if getattr(self, "_aggregate_workspace", False):
+            subs = getattr(self, "_subproject_dirs", []) or []
+            lines.append(
+                f"- 工作区形态: 聚合工作区/多项目（根目录无直接源码，检测到 "
+                f"{len(subs)} 个子项目）——不能写成只有单一模块或单一项目")
+        lines.append(f"- 模块数: {len(modules)} 个（按目录模块盘点，含 Node/JS 目录）")
+        lines += ["", "## 模块列表", ""]
         for mod in modules:
             core_tag = " [核心]" if mod.is_core else ""
-            lines.append(f"- **{mod.name}**{core_tag}: {mod.file_count} 个文件")
+            mod_lang = _format_lang_stats(getattr(mod, "language_stats", {}) or {})
+            suffix = f"（{mod_lang}）" if mod_lang else ""
+            lines.append(f"- **{mod.name}**{core_tag}: {mod.file_count} 个文件{suffix}")
         lines.append("")
         lines.append("## 代码摘要")
         lines.append("")
@@ -1989,6 +2402,13 @@ class _WikiDocMixin:
             "8. 文件总数以「文件数: N」为准；正文只列了样本，不得把样本数当成总数。\n"
             "9. 不得引用本文不存在的章节编号（如「见第四节」）；只能引用本文实际包含的标题，"
             "或直接给出命令/路径。\n"
+            "10. 多语言口径：文件总数/语言分布以事实数据为准；仅对 Python 模块做 AST 级文档，"
+            "JS/TS 等其他语言仅计入文件盘点，不得把 Python 子集说成整个工作区的事实。\n"
+            "11. 不得在缺少依据时断言「无网页界面/没有前端」：事实数据检测到 HTML 或"
+            "浏览器端 JS/TS 源码时必须明确说存在网页界面；未检测到时也要写明这是"
+            "本次已扫描范围内的结果。\n"
+            "12. 聚合工作区（根目录无源码、多个子项目）不得写成只有一个模块或单一产品，"
+            "须如实说明是多项目/多子项目目录。\n"
         )
 
 
@@ -2207,7 +2627,15 @@ class _WikiDocMixin:
         affected_set = set(affected_modules) if affected_modules is not None else None
 
         index = self._build_module_index(modules, cross_badges)
-        self._emit(docs, modules_dir, "_index.md", index)
+        index_conf = "high"
+        if any(_has_non_python(getattr(m, "language_stats", {}) or {})
+               for m in modules) or getattr(meta, "aggregate_workspace", False):
+            index_conf = "medium"
+        self._emit(docs, modules_dir, "_index.md", index,
+                   front_matter=self._build_front_matter(
+                       "index", title="模块索引",
+                       description="模块列表与多语言代码盘点",
+                       confidence=index_conf))
 
         # 为每个核心模块生成详细文档
         # 并发提速（测试反馈）：LLM 调用是网络 IO 主耗时段，用固定并发线程池并行执行；
@@ -2262,6 +2690,13 @@ class _WikiDocMixin:
             conf = "high"
             if mod_badge:
                 conf = WIKI_CONFIDENCE_MAP.get(mod_badge.get("status"), "high")
+            # 含非 Python 代码文件的模块只做了 Python AST 级文档（其他语言仅盘点），
+            # 不能给 high 置信度（issue #26）；聚合工作区同样降级。
+            mod_lang_stats = getattr(mod, "language_stats", {}) or {}
+            mod_non_py = _has_non_python(mod_lang_stats)
+            if conf == "high" and (mod_non_py or
+                                   getattr(meta, "aggregate_workspace", False)):
+                conf = "medium"
             source = ""
             if meta:
                 try:
@@ -2281,12 +2716,18 @@ class _WikiDocMixin:
                     if mm.name == mod.name:
                         mod_meta_text = self._module_metadata_to_text(mm)
                         break
-
+            scope_extra = ""
+            if mod_non_py:
+                scope_extra = (f"5. 多语言范围限制：{WIKI_SCOPE_NOTE}；"
+                               f"非 Python 文件（{_format_lang_stats(mod_lang_stats)}）"
+                               "只能列文件名/盘点数量，不得编造其内部类与函数。\n\n")
             system_prompt = (
                 f"你是一个技术文档撰写专家。如实编写模块文档。"
                 f"{guidelines}"
                 "输出纯 Markdown。\n\n"
                 "⚠️ 所有类名、函数名、文件名必须来自下方事实数据。"
+                + ("\n⚠️ 本模块含非 Python 代码文件，仅计入盘点、未做 AST 级解析，"
+                   "不得把 Python 符号当作全部实现。" if mod_non_py else "")
             )
             user_prompt = (
                 f"请为目录下的 **{mod.name}** 模块编写文档。\n\n"
@@ -2296,7 +2737,8 @@ class _WikiDocMixin:
                 f"1. 模块内容：只列事实数据中检测到的文件\n"
                 f"2. 类与函数：只列事实数据中出现的类和函数\n"
                 f"3. 依赖关系：只列事实数据中的依赖\n"
-                f"4. 使用方式：如果有入口文件说明如何运行\n\n"
+                f"4. 使用方式：如果有入口文件说明如何运行\n"
+                f"{scope_extra}"
                 f"=== 事实数据（以此为唯一准确来源）===\n{mod_meta_text[:15000] if mod_meta_text else ''}\n\n"
                 f"=== 模块描述（风格参考）===\n{desc[:10000]}"
             )
@@ -2358,28 +2800,66 @@ class _WikiDocMixin:
 
     def _make_arch_overview(self, meta: ProjectCodeMetadata,
                             descriptions: Dict[str, str]) -> str:
-        """从元数据构建架构概览"""
-        lines = [f"总文件数: {meta.total_files if meta else '?'}"]
-        lines.append(f"模块数: {len(meta.modules) if meta else '?'}")
-        lines.append(f"Web框架: {'检测到' if meta and meta.has_web_framework else '未检测到'}")
+        """从元数据构建架构概览（多语言盘点口径，issue #26）"""
+        lines = [f"总文件数: {meta.total_files if meta else '?'} 个代码文件"
+                 "（.py/.js/.mjs/.cjs/.ts/.tsx/.jsx 全部语言盘点）"]
+        lang_stats = getattr(meta, "language_stats", {}) if meta else {}
+        if lang_stats:
+            lines.append(f"语言分布: {_format_lang_stats(lang_stats)}")
+        lines.append(f"模块数: {len(meta.modules) if meta else '?'} 个（按目录模块盘点）")
+        non_py = getattr(meta, "non_python_files", 0) if meta else 0
+        scope_note = getattr(meta, "scope_note", "") if meta else ""
+        if non_py or scope_note:
+            lines.append(f"范围限制: {scope_note or WIKI_SCOPE_NOTE}"
+                         f"（非 Python 代码文件 {non_py} 个仅计入盘点）")
+        if meta and getattr(meta, "aggregate_workspace", False):
+            sub_dirs = getattr(meta, "subproject_dirs", []) or []
+            lines.append(
+                "工作区形态: 聚合工作区/多项目（根目录无直接源码，检测到 "
+                f"{len(sub_dirs)} 个子项目）——不得写成只有一个模块或单一项目；"
+                "各子项目/目录独立维护")
+        has_frontend = bool(getattr(meta, "has_frontend_source", False))
+        if has_frontend:
+            ev = getattr(meta, "frontend_evidence", []) or []
+            ev_text = "、".join(ev[:5])
+            lines.append("界面形态: 检测到浏览器端/前端源码"
+                         + (f"（如 {ev_text}）" if ev_text else "")
+                         + "，存在网页界面，不得写成「无网页界面」")
+        if meta and meta.has_web_framework:
+            lines.append("Web 框架: 检测到 Python Web 框架（见下方依赖/文件）")
+        elif not has_frontend:
+            lines.append("界面形态: 在本次已扫描的代码文件中未检测到 Python Web 框架"
+                         "或 HTML/浏览器端源码（仅为已扫描范围内的结果，不能据此"
+                         "断言整个目录绝对没有网页界面）")
         lines.append("")
         if meta:
             for mod in meta.modules:
                 entry_files = [f.rel_path for f in mod.files if f.is_entry_point]
-                lines.append(f"### {mod.name} ({mod.total_files} 文件)")
+                mod_lang = _format_lang_stats(
+                    getattr(mod, "language_stats", {}) or {})
+                lang_suffix = f"；语言: {mod_lang}" if mod_lang else ""
+                lines.append(f"### {mod.name} ({mod.total_files} 文件{lang_suffix})")
                 if entry_files:
                     lines.append(f"入口: {', '.join(entry_files)}")
-                # 所有文件的类/函数摘要
+                # 所有文件的类/函数摘要（非 Python 文件无 AST 符号，只列文件名）
                 all_classes = []
                 all_funcs = []
                 all_imports = set()
+                non_py_files = []
                 for f in mod.files:
+                    if (getattr(f, "language", "python") or "python") != "python":
+                        non_py_files.append(f"{f.rel_path}({f.language})")
+                        continue
                     for c in f.classes:
                         all_classes.append(c["name"])
                     for fn in f.functions:
                         all_funcs.append(fn["name"])
                     for imp in f.imports:
                         all_imports.add(imp)
+                if non_py_files:
+                    lines.append("非 Python 文件(仅盘点，未做 AST 解析): "
+                                 + ", ".join(non_py_files[:12])
+                                 + (" ..." if len(non_py_files) > 12 else ""))
                 if all_classes:
                     lines.append(f"类: {', '.join(all_classes[:10])}")
                 if all_funcs:
@@ -2403,44 +2883,73 @@ class _WikiDocMixin:
 
 
     def _discover_entry_points(self, meta: ProjectCodeMetadata,
-                               fv=None) -> List[dict]:
-        """规模化：自动发现公共业务入口。
+                               fv=None, symbol_index: dict = None) -> List[dict]:
+        """规模化：自动发现真正的业务入口（issue #28）。
 
-        实证优先：图谱中无 caller 的顶级函数（真·公共入口）+ is_entry_point 文件。
-        回退：仅 is_entry_point 文件对应的模块（无图谱也能给出一份，标记弱实证）。
-        fv: FlowVerifier 实例（generate 阶段复用，避免重复加载图谱）；None 时降级。
-        返回 [{key, module, func, files, has_kg}]。
+        旧实现从「入口文件所在模块的全部函数」里挑第一个（优先无 caller 的函数），
+        会把 kill_port 这类内部 helper 当成业务入口并生成 ENTRIES/*_kill_port.md。
+        现在只认真实用户入口：
+          1. 入口文件里的显式入口函数（main / cli / run / start / entry / launch /
+             serve / app）；
+          2. `if __name__ == "__main__"` 块实际调用的函数（剔除已被其他命名函数
+             调用的内部 helper）；
+          3. `__main__` 脚本本身（无函数）→ 脚本级入口（func 为空，key 用模块名）；
+          4. 标准入口文件名（main.py/app.py/cli.py/run.py/server.py）且无函数。
+        不再把「函数名匹配/模块里第一个函数」当业务入口。
+        返回 [{key, module, func, files, entry_file, has_kg}]。
         """
-        entry_modules = {}   # module_name -> {files, funcs}
-        if meta:
-            for mod in meta.modules:
-                ep_files = [f.rel_path for f in mod.files if f.is_entry_point]
-                if ep_files:
-                    funcs = []
-                    for f in mod.files:
-                        for fn in f.functions:
-                            funcs.append(fn["name"])
-                    entry_modules[mod.name] = {"files": ep_files, "funcs": funcs}
-
-        if not entry_modules:
+        if not meta:
             return []
+        project_path = getattr(meta, "project_path", "") or ""
+        if symbol_index is None and project_path and os.path.isdir(project_path):
+            symbol_index = _build_symbol_index(project_path)
+        calls_all = (symbol_index or {}).get("calls") or {}
 
-        # 图谱实例存在 → 收集"无 caller 的函数"（这些才是公共入口的候选）
-        root_funcs = set(fv.root_functions()) if fv else set()
-
-        entries = []
-        for mod_name, info in entry_modules.items():
-            funcs = info["funcs"]
-            chosen = next((f for f in funcs if f in root_funcs), None) or \
-                (funcs[0] if funcs else "")
-            entries.append({
-                "key": self._sanitize_doc_name(
-                    f"{mod_name}_{chosen}" if chosen else mod_name),
-                "module": mod_name,
-                "func": chosen,
-                "files": info["files"],
-                "has_kg": bool(fv),
-            })
+        entries: List[dict] = []
+        seen = set()
+        for mod in meta.modules:
+            for f in mod.files:
+                if not getattr(f, "is_entry_point", False):
+                    continue
+                if (getattr(f, "language", "python") or "python") != "python":
+                    continue
+                file_func_names = [fn.get("name") for fn in (f.functions or [])]
+                named = [fn.get("name") for fn in (f.functions or [])
+                         if str(fn.get("name") or "").lower() in ENTRY_FUNCTION_NAMES]
+                candidates: List[str] = []
+                if named:
+                    candidates = list(dict.fromkeys(named))
+                elif getattr(f, "main_calls", None):
+                    helpers = set()
+                    for nm in f.main_calls:
+                        for c in calls_all.get(nm, []):
+                            caller = c.get("caller") or ""
+                            if caller and caller != "<module>":
+                                helpers.add(nm)
+                                break
+                    candidates = [nm for nm in f.main_calls
+                                  if nm in file_func_names and nm not in helpers
+                                  and not _looks_like_helper_name(nm)]
+                if not candidates and getattr(f, "has_main_block", False):
+                    candidates = [""]
+                if not candidates and not file_func_names:
+                    base = os.path.basename(f.rel_path).lower()
+                    if base in ("main.py", "app.py", "cli.py", "run.py", "server.py"):
+                        candidates = [""]
+                for chosen in candidates:
+                    key = self._sanitize_doc_name(
+                        f"{mod.name}_{chosen}" if chosen else mod.name)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    entries.append({
+                        "key": key,
+                        "module": mod.name,
+                        "func": chosen,
+                        "files": [f.rel_path],
+                        "entry_file": f.rel_path,
+                        "has_kg": bool(fv),
+                    })
         return entries
 
 
@@ -2462,31 +2971,52 @@ class _WikiDocMixin:
 
     def _generate_entry_doc(self, project_name: str, entry: dict,
                             chain: List[dict], style: str,
-                            meta: ProjectCodeMetadata) -> str:
-        """LLM 把入口的实证调用链翻译成人话（入口级 L1 人话版）。"""
+                            meta: ProjectCodeMetadata,
+                            symbol_index: dict = None) -> str:
+        """LLM 把入口的实证调用链翻译成人话（入口级 L1 人话版）。
+
+        issue #28 修复：
+        - 生成前清理整篇代码围栏（入口文档不得整篇包在 ``` 里）；
+        - 证据附录由同一工作区完整定义/调用索引确定性生成，多定义/多调用
+          如实列出，不再出现「只确证一处/无调用方」与源码不符的陈述；
+        - 「未查到」与「确定没有」分开表述，非 Python 文件未覆盖时写明范围限制。
+        """
         guidelines = self._style_guidelines(style)
+        project_path = getattr(meta, "project_path", "") or ""
+        if symbol_index is None and project_path and os.path.isdir(project_path):
+            symbol_index = _build_symbol_index(project_path)
+        if symbol_index is None:
+            symbol_index = {"defs": {}, "calls": {}, "direct_calls": {},
+                            "py_files": [], "non_py_count": 0}
         ev_lines = []
         for i, s in enumerate(chain, 1):
             loc = f"{s['file']}:{s['line']}" if s["file"] else s["name"]
             doc = f" —— {s['doc'][:80]}" if s["doc"] else ""
             ev_lines.append(f"{i}. `{s['name']}` ({loc}){doc}")
         evidence = "\n".join(ev_lines) if ev_lines else "（本次未提取到实证调用链）"
+        ev_md = _format_entry_evidence_markdown(entry, chain, symbol_index, meta)
+        index_summary = ev_md.replace("## 证据附录（同一工作区源码静态索引）",
+                                      "同一工作区源码静态定义/调用索引").strip()
 
         system_prompt = (
             f"你是一位既懂技术又擅长讲人话的产品顾问。为项目 **{project_name}** 的"
             f"某个业务入口撰写一篇面向非技术读者的「入口流程人话版」。{guidelines}"
-            "输出纯 Markdown。\n\n"
+            "输出纯 Markdown（不要用代码围栏包裹整篇文档）。\n\n"
             "⚠️ 写作规则（减少幻想，务必遵守）：\n"
             "1. 用大白话解释这个入口是做什么的、进来要什么、出去给什么。\n"
-            "2. 只能引用下方「实证调用链」中真实存在的函数/文件，不得编造步骤。\n"
+            "2. 只能引用下方「实证调用链」「静态定义/调用索引」中真实存在的函数/文件，不得编造步骤。\n"
             "3. 提及代码标识符用 `反引号` 包裹（供证据校验）。\n"
             "4. 每个步骤标注确信度：有实证调用链支撑标「✅实证」，仅凭理解推断标「❓推测」。\n"
-            "5. 宁缺毋滥：无法确证的步骤宁可不说，也不夸大。"
+            "5. 宁缺毋滥：无法确证的步骤宁可不说，也不夸大。\n"
+            "6. 证据数量必须与「静态定义/调用索引」一致：索引显示几个定义就写几个、"
+            "几处调用就列几处，不得写成「只确证一处」「没有调用方」；"
+            "索引未查到调用时须说明是已索引 Python 范围内的结果（存在范围限制）。\n"
+            "7. 只描述入口本身及其真实下游，不要把同模块的内部 helper 当成业务入口。"
         )
         entry_desc = (
             f"### {entry['module']} 入口\n"
-            f"入口函数: `{entry['func'] or '(未识别)'}`\n"
-            f"入口文件: {', '.join(entry['files']) or '(未识别)'}\n"
+            f"入口函数: `{entry.get('func') or '(脚本级入口)'}`\n"
+            f"入口文件: {', '.join(entry.get('files') or []) or '(未识别)'}\n"
             f"实证状态: {'✅ 有知识图谱实证调用链' if chain else '⚠️ 无图谱（弱实证，以下为基于模块理解的推测）'}"
         )
         user_prompt = (
@@ -2498,9 +3028,15 @@ class _WikiDocMixin:
             f"## 进入这个入口需要什么 / 它产出什么\n"
             f"  基于实证调用链推断输入输出，标注实证或推测。\n\n"
             f"=== 入口信息 ===\n{entry_desc}\n\n"
-            f"=== 实证调用链（零幻想，只能引用，不得增删编造）===\n{evidence}"
+            f"=== 实证调用链（零幻想，只能引用，不得增删编造）===\n{evidence}\n\n"
+            f"=== 同一工作区源码静态定义/调用索引（与源码逐条核对，数量必须一致）===\n"
+            f"{index_summary}"
         )
-        return self._llm_ask(system_prompt, user_prompt)
+        doc = self._llm_ask(system_prompt, user_prompt)
+        if not doc:
+            return ""
+        doc = _strip_outer_code_fence(doc)
+        return doc.rstrip() + "\n" + ev_md
 
 
     def _extract_cross_module_flows(self, fv=None) -> List[dict]:
@@ -2849,12 +3385,24 @@ class _WikiEmitMixin:
         # R1: 生成结束后更新增量同步状态文件（写当前 HEAD；仅无错误时更新，
         # 避免把"生成失败"误记为"已同步到 HEAD"导致下次增量漏更）。
         # 无 git 环境时 gitHead 记为 null，状态文件仍生成（记录更新时间/文档数）。
-        if not result.errors:
+        # issue #27：出现任何截断/失败/未落盘文档都不得写成功状态标记。
+        has_failures = bool(self._failed_docs or self._truncated_docs
+                            or self._unwritten_docs)
+        if not result.errors and not has_failures:
             head = self._git_head(git_bin, project_path) if git_bin else None
             self._save_last_update(output_dir, head, len(result.documents))
+        else:
+            # issue #27：本次存在截断/失败文档时，不保留上一次的成功状态标记，
+            # 避免下游把旧 `.last-update.json` 误读成「本次 Wiki 已完整更新」。
+            stale = os.path.join(output_dir, WIKI_LAST_UPDATE_FILE)
+            try:
+                if os.path.exists(stale):
+                    os.remove(stale)
+            except OSError:
+                pass
 
         # R3: Last-good 门控（本次无错误则备份当前产物；有错误保留上次可用版本）
-        if not result.errors:
+        if not result.errors and not has_failures:
             self._save_last_good(output_dir)
         else:
             absp = os.path.abspath(output_dir)
@@ -2928,7 +3476,7 @@ class _WikiEmitMixin:
         if self._truncated_docs:
             result.errors.append(
                 f"以下 {len(self._truncated_docs)} 个文档在落盘前被判为截断"
-                f"（半句/未闭合围栏/括号/引号），已写失败占位: "
+                f"（半句/列表项悬空/未闭合围栏/括号/引号），已写失败占位: "
                 f"{', '.join(self._truncated_docs[:20])}"
                 + (" ..." if len(self._truncated_docs) > 20 else "")
             )
@@ -2954,6 +3502,14 @@ class _WikiEmitMixin:
             "# 模块索引",
             "",
         ]
+        lang_stats = _merge_lang_stats(
+            [getattr(m, "language_stats", {}) or {} for m in modules])
+        if lang_stats:
+            total = sum(m.file_count for m in modules)
+            lines.append(f"> 代码盘点：共 {total} 个代码文件（{_format_lang_stats(lang_stats)}）")
+            if _has_non_python(lang_stats):
+                lines.append(f"> ⚠️ 范围限制：{WIKI_SCOPE_NOTE}")
+            lines.append("")
         if has_badges:
             lines.append("> 每行带「静态交叉验证」徽章：确证 ✅ / 部分确证 🔵 / 存疑 🟡 / 缺失 🔴。"
                          "徽章来自知识图谱调用闭包，用于核验该模块描述是否真的被调用。")
@@ -2978,39 +3534,96 @@ class _WikiEmitMixin:
 
     def _build_wiki_index(self, project_name: str, modules: List[WikiModule],
                             docs: List[str], result: WikiResult) -> str:
-        """生成 WIKI_INDEX.md（导航首页）"""
+        """生成 WIKI_INDEX.md（导航首页）
+
+        issue #27/#28：入口/数据流链接统一用相对路径（不得出现盘符绝对路径）；
+        本次生成失败/截断（占位）的文档不作为正常链接展示，改为失败标注。
+        issue #26：首页披露多语言代码盘点、范围限制、聚合工作区与前端检测。
+        """
         now = datetime.now().strftime("%Y-%m-%d %H:%M")
         large_tag = " (大仓库采样模式)" if result.large_repo else ""
         style_tag = f" [{result.wiki_style} 风格]"
+        failed = set(self._truncated_docs or []) | set(self._failed_docs or []) \
+            | set(self._unwritten_docs or [])
+
+        def _rel_link(path: str) -> str:
+            p = (path or "").replace("\\", "/")
+            out = (getattr(result, "output_dir", "") or "").replace("\\", "/")
+            if out:
+                try:
+                    rel = os.path.relpath(os.path.abspath(p), os.path.abspath(out))
+                    rel = rel.replace("\\", "/")
+                    if not rel.startswith("..") and ":" not in rel:
+                        return rel
+                except ValueError:
+                    pass
+            for marker in ("ENTRIES/", "FLOWS/", "MODULES/"):
+                if marker in p:
+                    return p[p.index(marker):]
+            return os.path.basename(p)
+
+        def _failed_doc(rel: str) -> bool:
+            rel_norm = (rel or "").replace("\\", "/")
+            if rel_norm in failed or os.path.basename(rel_norm) in failed:
+                return True
+            # _emit 对模块文档传入的是裸文件名（如 m.md），索引里是 MODULES/m.md
+            if rel_norm.startswith("MODULES/") and os.path.basename(rel_norm) in failed:
+                return True
+            return False
 
         lines = [
             f"# {project_name} — 项目 Wiki",
             "",
             f"> 自动生成于 {now}{large_tag}{style_tag}",
             "> 由 CodeRef Wiki Generator 驱动",
+        ]
+        lang_text = _format_lang_stats(getattr(result, "language_stats", {}) or {})
+        if lang_text:
+            lines.append(f"> 代码盘点：{result.total_files} 个代码文件（{lang_text}）")
+        if getattr(result, "scope_note", ""):
+            lines.append(f"> ⚠️ 范围限制：{result.scope_note}")
+        if getattr(result, "aggregate_workspace", False):
+            lines.append("> ⚠️ 聚合工作区（多项目）：根目录无直接源码，文档按目录/子项目汇总，"
+                         "不代表单一项目或只有一个模块。")
+        if getattr(result, "frontend_detected", False):
+            lines.append("> 🖥️ 已检测到浏览器端/前端源码：本项目存在网页界面。")
+        lines += [
             "",
             "## 导航",
             "",
             "| 文档 | 内容 | 适合谁 |",
             "|------|------|--------|",
-            "| [💡 业务概览](OVERVIEW.md) | 项目是什么、核心价值、适合谁、怎么用 | 非技术读者 |",
-            "| [📖 README](README.md) | 项目概述、快速开始 | 所有人 |",
-            "| [🏗️ 架构设计](ARCHITECTURE.md) | 系统架构、模块关系 | 开发者 |",
-            "| [📦 安装指南](INSTALLATION.md) | 手把手安装教程 | 新用户 |",
-            "| [📘 使用指南](USAGE.md) | 功能使用说明 | 用户 |",
-            "| [📂 模块索引](MODULES/_index.md) | 模块列表和文档 | 开发者 |",
         ]
 
+        def _nav_row(label: str, rel: str, desc: str, who: str) -> str:
+            if _failed_doc(rel):
+                return f"| {label}（⚠️ 生成失败，已写占位） | {desc} | {who} |"
+            return f"| [{label}]({rel}) | {desc} | {who} |"
+
+        for label, rel, desc, who in (
+            ("💡 业务概览", "OVERVIEW.md", "项目是什么、核心价值、适合谁、怎么用", "非技术读者"),
+            ("📖 README", "README.md", "项目概述、快速开始", "所有人"),
+            ("🏗️ 架构设计", "ARCHITECTURE.md", "系统架构、模块关系", "开发者"),
+            ("📦 安装指南", "INSTALLATION.md", "手把手安装教程", "新用户"),
+            ("📘 使用指南", "USAGE.md", "功能使用说明", "用户"),
+            ("📂 模块索引", "MODULES/_index.md", "模块列表和文档", "开发者"),
+        ):
+            lines.append(_nav_row(label, rel, desc, who))
+
         if any("API.md" in d for d in docs):
-            lines.append("| [🔌 API 文档](API.md) | API 端点说明 | 开发者 |")
+            lines.append(_nav_row("🔌 API 文档", "API.md", "API 端点说明", "开发者"))
 
         # 分层人话版导航：入口流程(L1) + 数据流(L2)
-        # 归一化路径分隔符，避免 Windows 上 os.path.join 产生混合分隔符导致匹配失败
-        norm = [d.replace("\\", "/") for d in docs if d]
-        entry_docs = [d for d in norm if "/ENTRIES/" in d]
-        flow_docs = [d for d in norm if "/FLOWS/" in d]
+        # 统一转换为相对 WIKI_INDEX 的路径（issue #28：旧实现用了绝对盘符路径）。
+        rel_docs = [_rel_link(d) for d in docs if d]
+        entry_docs = [r for r in rel_docs
+                      if r.startswith("ENTRIES/") and not _failed_doc(r)]
+        flow_docs = [r for r in rel_docs
+                     if r.startswith("FLOWS/") and not _failed_doc(r)]
         if entry_docs:
             lines.append(f"| [🚪 入口流程]({entry_docs[0]}) | 每个业务入口做什么、怎么做（人话版） | 非技术读者 |")
+        elif any(r.startswith("ENTRIES/") for r in rel_docs):
+            lines.append("| 🚪 入口流程（⚠️ 生成失败，见错误列表） | 每个业务入口做什么、怎么做（人话版） | 非技术读者 |")
         if flow_docs:
             lines.append(f"| [🔗 数据流]({flow_docs[0]}) | 模块之间如何传递数据（人话版） | 非技术读者 |")
 
@@ -3019,7 +3632,9 @@ class _WikiEmitMixin:
         lines.append("")
         for mod in modules:
             core_tag = " 🔑" if mod.is_core else ""
-            lines.append(f"- **{mod.name}**{core_tag} — {mod.file_count} 个文件")
+            mod_lang = _format_lang_stats(getattr(mod, "language_stats", {}) or {})
+            suffix = f"（{mod_lang}）" if mod_lang else ""
+            lines.append(f"- **{mod.name}**{core_tag} — {mod.file_count} 个文件{suffix}")
 
         # 子项目导航
         if result.subprojects:
@@ -3043,6 +3658,8 @@ class _WikiEmitMixin:
         lines.append("")
         if result.large_repo:
             lines.append("⚠️ 本项目文件较多，Wiki 采用采样模式生成。如需完整文档，请在较小批次中分批生成。")
+        if getattr(result, "scope_note", ""):
+            lines.append(f"⚠️ 范围限制：{result.scope_note}")
         lines.append("")
 
         return "\n".join(lines)
@@ -3119,6 +3736,9 @@ class _WikiEmitMixin:
 
         R2：默认在文档顶部注入 front matter（可按文档类型显式传入覆盖）。
         """
+        # 入口文档等模型输出可能整篇被 ``` 包住（issue #28）：先剥掉最外层
+        # 整篇围栏，保留文档内部正常的代码块，再做清洗/截断判定。
+        content = _strip_outer_code_fence(content)
         # 统一输出后处理：所有生成入口（根级/FLOWS/MODULES/子项目）都过同一道
         # 推理链清洗，而不是只在 _llm_ask 里按入口逐个接入（外部 v5.21.21：FLOWS 未接入）。
         content = _sanitize_meta_talk(content)
@@ -3170,9 +3790,10 @@ class _WikiEmitMixin:
             return ""
         filepath = os.path.join(output_dir, filename)
         # 逐篇落盘时目录可能尚未创建（旧实现依赖 generate() 预先建目录）；
-        # 缺目录会让整批文档在写第一句时就崩，这里统一兜底建目录。
+        # 缺目录会让整批文档在写第一句时就崩，这里统一兜底建目录（含 ENTRIES/
+        # FLOWS 等嵌套子目录，issue #27/#28 测试直接 _emit 嵌套名也不崩）。
         try:
-            os.makedirs(output_dir, exist_ok=True)
+            os.makedirs(os.path.dirname(filepath) or output_dir, exist_ok=True)
         except OSError as exc:  # noqa: BLE001 —— 建目录失败交由写文件如实暴露
             self._last_llm_error = f"创建文档目录失败 {output_dir}: {exc}"
             return ""
@@ -3272,6 +3893,12 @@ class _WikiEmitMixin:
             f"> Wiki 风格: **{result.wiki_style}** ({self.WIKI_STYLES.get(result.wiki_style, '')})",
             f"> 总文件数: {result.total_files}",
         ]
+        if getattr(result, "language_stats", None):
+            lines.append(f"> 语言分布（代码文件盘点）: {_format_lang_stats(result.language_stats)}")
+        if getattr(result, "scope_note", ""):
+            lines.append(f"> 范围限制: {result.scope_note}")
+        if getattr(result, "aggregate_workspace", False):
+            lines.append("> 工作区形态: 聚合工作区/多项目（根目录无直接源码，按子目录汇总）")
 
         if result.large_repo:
             lines.append(f"> ⚠️ 大仓库模式：文件数超过 {self.LARGE_REPO_THRESHOLD}，采用采样分析")
@@ -3463,6 +4090,171 @@ def _to_repo_rel(project_path: str, file_path: str) -> str:
 
 
 
+def _looks_like_helper_name(name: str) -> bool:
+    """函数名是否像内部 helper（issue #28：kill_port 等不得被当业务入口）。"""
+    low = (name or "").strip().lower()
+    if not low:
+        return True
+    if low.startswith("_"):
+        return True
+    return low.startswith((
+        "kill_", "clean_", "close_", "helper", "util", "parse_", "load_",
+        "save_", "get_", "set_", "is_", "has_", "check_", "make_", "build_",
+        "do_", "handle_", "log_", "print_", "read_", "write_", "ensure_",
+        "fetch_", "wait_", "start_", "stop_", "restart_", "reset_",
+    ))
+
+
+def _call_target_name(func) -> str:
+    """从 ast.Call.func 提取被调函数名（Name / Attribute）；无法识别返回空串。"""
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return ""
+
+
+def _build_symbol_index(project_path: str) -> dict:
+    """对同一工作区的 Python 源码建立完整定义/调用索引（issue #28）。
+
+    知识图谱可能只覆盖符号子集（或同名函数合并失真），入口文档证据必须与
+    源码事实一致：3 处 def 就记录 3 处、2 处调用就列出 2 处。本索引纯 AST、
+    与图谱独立，覆盖项目内全部可解析的 .py 文件（同样排除 EXCLUDE_DIRS）。
+    非 Python 文件只计数披露范围限制，不纳入定义/调用统计。
+    """
+    index = {
+        "defs": {}, "calls": {}, "direct_calls": {},
+        "py_files": [], "non_py_count": 0,
+    }
+    if not project_path or not os.path.isdir(project_path):
+        return index
+    py_paths: List[str] = []
+    for root, dirs, files in os.walk(project_path):
+        dirs[:] = [d for d in dirs
+                   if not d.startswith(".") and d not in EXCLUDE_DIRS]
+        for fn in files:
+            ext = os.path.splitext(fn)[1].lower()
+            if ext == ".py":
+                py_paths.append(os.path.join(root, fn))
+            elif ext in WIKI_CODE_EXTS:
+                index["non_py_count"] += 1
+
+    for fp in sorted(py_paths):
+        try:
+            with open(fp, "r", encoding="utf-8", errors="ignore") as fh:
+                tree = ast.parse(fh.read())
+        except (OSError, IOError, SyntaxError, ValueError):
+            continue
+        rel = os.path.relpath(fp, project_path).replace("\\", "/")
+        index["py_files"].append(rel)
+        defs, calls, direct = index["defs"], index["calls"], index["direct_calls"]
+
+        def _visit(node, current_fn):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                defs.setdefault(node.name, []).append({
+                    "file": rel, "line": getattr(node, "lineno", 0),
+                })
+                for child in node.body:
+                    _visit(child, node.name)
+                return
+            if isinstance(node, ast.ClassDef):
+                for child in node.body:
+                    _visit(child, current_fn)
+                return
+            if isinstance(node, ast.Call):
+                target = _call_target_name(node.func)
+                if target:
+                    calls.setdefault(target, []).append({
+                        "file": rel, "line": getattr(node, "lineno", 0),
+                        "caller": current_fn or "<module>",
+                    })
+                    if current_fn:
+                        direct.setdefault(current_fn, set()).add(target)
+            for child in ast.iter_child_nodes(node):
+                _visit(child, current_fn)
+
+        for top in tree.body:
+            _visit(top, None)
+    return index
+
+
+def _format_entry_evidence_markdown(entry: dict, chain: List[dict],
+                                    index: Optional[dict],
+                                    meta: ProjectCodeMetadata = None) -> str:
+    """生成入口文档的确定性证据附录（issue #28 证据与源码不符修复）。
+
+    统计口径来自 _build_symbol_index（整个工作区 Python 源码），并区分
+    「已索引范围内未查到」与「确定没有」；非 Python 文件未纳入调用索引时
+    明确写范围限制。输出不带反引号，避免触发 cite-verify 误改证据。
+    """
+    index = index or {"defs": {}, "calls": {}, "direct_calls": {},
+                      "py_files": [], "non_py_count": 0}
+    py_count = len(index.get("py_files") or [])
+    non_py = int(index.get("non_py_count") or 0)
+    defs_all = index.get("defs") or {}
+    calls_all = index.get("calls") or {}
+    direct = index.get("direct_calls") or {}
+
+    names: List[str] = []
+    entry_func = (entry or {}).get("func") or ""
+    if entry_func:
+        names.append(entry_func)
+    for step in chain or []:
+        nm = (step.get("name") or "").split(".")[-1]
+        if nm and nm not in names:
+            names.append(nm)
+    # 从入口沿源码直接调用链补充相关下游函数（最多 20 个），避免只靠可能不完整的图谱
+    if entry_func and entry_func in direct:
+        frontier = [(entry_func, 0)]
+        seen = {entry_func}
+        while frontier and len(names) < 20:
+            cur, depth = frontier.pop(0)
+            if depth >= 3:
+                continue
+            for callee in sorted(direct.get(cur, ())):
+                if callee in seen:
+                    continue
+                seen.add(callee)
+                if callee in defs_all or callee in calls_all:
+                    names.append(callee)
+                frontier.append((callee, depth + 1))
+                if len(names) >= 20:
+                    break
+
+    scope_line = (
+        f"索引口径：已解析 {py_count} 个 Python 文件（AST，覆盖同一工作区全部可解析 .py）；"
+        + (f"另有 {non_py} 个非 Python 代码文件仅计入盘点、未纳入调用索引，"
+           "因此「未查到调用」不等于跨语言/动态调用中一定不存在。"
+           if non_py else
+           "未包含非 Python 代码文件；Python 范围内的「未查到调用」不排除动态调用/反射。")
+    )
+    lines = ["", "## 证据附录（同一工作区源码静态索引）", "",
+             f"> {scope_line}", ""]
+    if not names:
+        lines.append("- 本次未识别到具体入口函数名（脚本级入口），请结合入口文件源码阅读。")
+    for nm in names:
+        dlist = defs_all.get(nm, [])
+        clist = calls_all.get(nm, [])
+        d_fmt = "、".join(f"{d['file']}:{d['line']}" for d in dlist[:10])
+        c_fmt = "、".join(
+            f"{c['file']}:{c['line']}" + (f"（在 {c['caller']} 内）"
+                                          if c.get("caller") and c["caller"] != "<module>" else "")
+            for c in clist[:10])
+        d_txt = f"定义 {len(dlist)} 个" + (f"（{d_fmt}）" if d_fmt else
+                                          "（已索引 Python 文件中未找到定义，范围受限）")
+        if clist:
+            c_txt = f"调用 {len(clist)} 处" + (f"（{c_fmt}）" if c_fmt else "")
+        elif non_py:
+            c_txt = (f"已索引的 {py_count} 个 Python 文件中未发现调用"
+                     f"（另有 {non_py} 个非 Python 文件未纳入索引，不能断言完全没有调用）")
+        else:
+            c_txt = (f"已索引的全部 {py_count} 个 Python 文件中未发现调用"
+                     "（动态调用/反射除外）")
+        lines.append(f"- **{nm}**：{d_txt}；{c_txt}。")
+    lines.append("")
+    return "\n".join(lines)
+
+
 # ═══════════════════════════════════════════════════════════════════
 # Wiki 生成器
 # ═══════════════════════════════════════════════════════════════════
@@ -3513,6 +4305,9 @@ class WikiGenerator(_WikiGitMixin, _WikiMetaMixin, _WikiDocMixin, _WikiEmitMixin
         self._unwritten_docs: List[str] = []
         self._written_paths = set()
         self._last_llm_error: str = ""
+        # 多语言盘点/聚合工作区状态（generate 时按项目重新计算）
+        self._aggregate_workspace = False
+        self._subproject_dirs: List[str] = []
         # R6 用户授权层：项目根 INSTRUCTIONS.md 解析结果（generate() 时加载）
         self._instructions: Dict[str, str] = {}
 

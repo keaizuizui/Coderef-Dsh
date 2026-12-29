@@ -9,9 +9,13 @@
  *     一律 available:false 并给出 reason，不返回假健康。
  *   - 过期是事实：scan_ts 超过 24 小时在 summary 里如实标注，不当现状引用。
  *
- * createReportProbe({ projectRoot, fs, log }) → { refresh, summary, status }
+ * createReportProbe({ projectRoot, fs, log }) → { refresh, summary, status, activeRoot, activeChild }
  * fs 可注入（需 readdirSync / statSync / readFileSync）；默认 node:fs。
- * 注意：构造函数不读盘，调用方须先 refresh() 再取 summary()/status()。
+ * 注意：构造函数不读盘，调用方须先 refresh() 再取 summary()/status()/activeRoot()。
+ *
+ * 单一项目根纪律（issue #24）：会话工作区是父目录 A、探针自动下探到子项目 B 后，
+ * activeRoot() 就是 B。上层（报告页 writer、记分卡刷新器、架构取数）必须用
+ * activeRoot() 而不是会话根 A，否则同一份报告会拼出「A 的架构 + B 的技术数据」。
  */
 import * as nodeFs from 'node:fs'
 import { join } from 'node:path'
@@ -58,7 +62,9 @@ export function createReportProbe({ projectRoot, sessionRoot, fs, log } = {}) {
   /** 最近一次 refresh 用的根来源（'session' | 'config'），用于空产物时给出可操作的提示。 */
   let activeRootSource = 'config'
   /** 自动定位到的子项目目录名（仅当会话工作区本身没有产物、从一层子目录里找到时非空）。 */
-  let activeChild = ''
+  let activeChildName = ''
+  /** 最近一次 refresh 实际生效的项目根（下探成功时为子项目根，否则为解析出的会话/配置根）。 */
+  let effectiveRoot = ''
   /**
    * 最近一次刷新读到的**全量** findings，供「从报告挖创新传播」用。
    *
@@ -231,7 +237,9 @@ export function createReportProbe({ projectRoot, sessionRoot, fs, log } = {}) {
     // 误报登记与审计产物相互独立：登记读不出来不影响「审计跑过没有」，
     // 但必须让读者知道这一轮没有应用误报过滤。
     try {
-      lastMatcher = createFpMatcher({ root: root(), fs: io })
+      // 误报登记必须读「这份 findings 所属的那个根」：下探到子项目 B 时用 B 的登记，
+      // 不能拿父目录 A 的登记去过滤 B 的发现。页面存在性同理（见下方 describePlainReport）。
+      lastMatcher = createFpMatcher({ root: typeof rootPath === 'string' ? rootPath : '', fs: io })
       fpStoreError = ''
     } catch (error) {
       lastMatcher = null
@@ -293,7 +301,7 @@ export function createReportProbe({ projectRoot, sessionRoot, fs, log } = {}) {
     // 顺便判过期：文件在 ≠ 文件新。页面 mtime 早于本轮审计产物的 mtime（容差 1 秒，
     // 见 describePlainReport 注释）说明这页不是用这批数据生成的，得标「可能已过期」，
     // 否则用户点开看到的是上一版结论，而侧栏数字是本轮的。
-    const page = describePlainReport(root(), { dataMtimeMs: candidates[0]?.mtime, fs: io })
+    const page = describePlainReport(typeof rootPath === 'string' ? rootPath : '', { dataMtimeMs: candidates[0]?.mtime, fs: io })
     const pageState = page.exists ? (page.stale ? 'stale' : 'fresh') : 'missing'
     return {
       available: true,
@@ -319,7 +327,8 @@ export function createReportProbe({ projectRoot, sessionRoot, fs, log } = {}) {
     fpStoreError = ''
     let resolved = resolveRoot(sessionId)
     activeRootSource = resolved.source
-    activeChild = ''
+    activeChildName = ''
+    effectiveRoot = resolved.root
     try {
       cache = read(resolved.root)
       // 会话工作区是父目录、自己没产物时，自动下探一层找子项目的 .coderef（不要求用户改工作区）。
@@ -330,7 +339,9 @@ export function createReportProbe({ projectRoot, sessionRoot, fs, log } = {}) {
           if (childCache.available) {
             cache = childCache
             resolved = { root: child.root, source: resolved.source }
-            activeChild = child.name
+            // 下探成功 = 这份报告的对象换成了 B：后续一切都按 B 这个根来。
+            effectiveRoot = child.root
+            activeChildName = child.name
           }
         }
       }
@@ -369,6 +380,23 @@ export function createReportProbe({ projectRoot, sessionRoot, fs, log } = {}) {
     return fpStoreError
   }
 
+  /**
+   * 最近一次 refresh 实际生效的项目根（下探到子项目时为子项目根）。
+   * 尚未刷新时退回配置根，不返回空串——“不知道根”不能变成“随便写哪”。
+   * @returns {string}
+   */
+  function activeRoot() {
+    return effectiveRoot.length > 0 ? effectiveRoot : root()
+  }
+
+  /**
+   * 自动定位到的子项目目录名；没有下探时为空串。
+   * @returns {string}
+   */
+  function activeChild() {
+    return activeChildName
+  }
+
   function summary() {
     const c = cache
     if (!c || !c.available) {
@@ -396,7 +424,7 @@ export function createReportProbe({ projectRoot, sessionRoot, fs, log } = {}) {
       ? '，报告页还没生成'
       : c.pageState === 'stale' ? '，报告页可能已过期' : ''
     const fpNote = fpStoreError.length > 0 ? '，误报登记不可读（未应用误报过滤）' : ''
-    const childNote = activeChild.length > 0 ? `（自动定位子项目 ${activeChild}）` : ''
+    const childNote = activeChildName.length > 0 ? `（自动定位子项目 ${activeChildName}）` : ''
     if (c.timeText) {
       return `${line}（数据 ${c.timeText}${c.fresh === false ? '，可能过期' : ''}）${pageNote}${fpNote}${childNote}`
     }
@@ -414,7 +442,7 @@ export function createReportProbe({ projectRoot, sessionRoot, fs, log } = {}) {
     return pick(c)
   }
 
-  return { refresh, summary, status, allFindings, fpMatcher, fpError }
+  return { refresh, summary, status, allFindings, fpMatcher, fpError, activeRoot, activeChild }
 }
 
 /** status() 的对外形状：只含约定字段，不泄漏内部 timeText。 */

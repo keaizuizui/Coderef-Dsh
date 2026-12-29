@@ -96,24 +96,55 @@ function resolveProjectPath(args, ctx) {
 }
 
 /**
- * @param {object} options
- * @param {{ call: Function, available?: boolean }} options.backend
- * @param {string | (() => string)} options.projectRoot
- * @param {number} [options.timeoutMs]
- * @returns {any} a Cordis tool definition
+ * 人话报告读取入口的「生效根」：与常驻报告生成同一口径。
+ *
+ * 父工作区 A 自己没有审计产物时，常驻层会把报告写到自动下探到的子项目 B；
+ * 这里若仍用会话根 A 去 stat `.coderef/report/plain/index.html`，就会出现
+ * 「报告明明生成了，coderef_report 却说尚未生成」（issue #24 残留）。
+ *
+ * 优先用调用方给的 `reportRoot`（index.js 按工作区探针的 activeRoot() 解析，
+ * 无会话/探针不可用时由调用方退回会话根）；没有再退回 `projectRoot` 本身。
+ * 两者都取不到就返回空串——不猜路径。
+ *
+ * @param {{ projectRoot?: string | (() => string), reportRoot?: () => string }} [options]
+ * @returns {string}
  */
-export function createReportToolDefinition({ backend, projectRoot, timeoutMs = 300_000 }) {
-  return createKernelTool(reportToolSpec({ backend, projectRoot, timeoutMs })).definition
+export function resolvePlainReportRoot({ projectRoot, reportRoot } = {}) {
+  if (typeof reportRoot === 'function') {
+    try {
+      const effective = reportRoot()
+      if (typeof effective === 'string' && effective.length > 0) return effective
+    } catch { /* 生效根解析失败：退回会话根，容错不抛 */ }
+  }
+  try {
+    const value = typeof projectRoot === 'function' ? projectRoot() : projectRoot
+    return typeof value === 'string' ? value : ''
+  } catch {
+    return ''
+  }
 }
 
 /**
  * @param {object} options
  * @param {{ call: Function, available?: boolean }} options.backend
  * @param {string | (() => string)} options.projectRoot
+ * @param {() => string} [options.reportRoot] 人话报告生效根解析器（父工作区下探子项目时返回子项目根）
+ * @param {number} [options.timeoutMs]
+ * @returns {any} a Cordis tool definition
+ */
+export function createReportToolDefinition({ backend, projectRoot, reportRoot, timeoutMs = 300_000 }) {
+  return createKernelTool(reportToolSpec({ backend, projectRoot, reportRoot, timeoutMs })).definition
+}
+
+/**
+ * @param {object} options
+ * @param {{ call: Function, available?: boolean }} options.backend
+ * @param {string | (() => string)} options.projectRoot
+ * @param {() => string} [options.reportRoot] 人话报告生效根解析器（与常驻报告生成同一口径）
  * @param {number} [options.timeoutMs]
  * @returns {any} a factory spec
  */
-export function reportToolSpec({ backend, projectRoot, timeoutMs = 300_000 }) {
+export function reportToolSpec({ backend, projectRoot, reportRoot, timeoutMs = 300_000 }) {
   return {
     name: 'coderef_report',
     description: [
@@ -157,12 +188,13 @@ export function reportToolSpec({ backend, projectRoot, timeoutMs = 300_000 }) {
       return mapped
     },
     assert: assertReport,
-    // 人话报告在项目根下，只有这里知道根在哪：先取根（可能是函数），
+    // 人话报告在生效根下，只有这里知道根在哪：先按 reportRoot 取生效根
+    // （父工作区下探到子项目 B 时就是 B，与常驻报告写入位置一致），
     // 再交给 shapeReport 做「有就追加、没有就说没有」的容错。
     render: result => [{
       type: 'text',
       text: shapeReport(result, {
-        projectRoot: typeof projectRoot === 'function' ? projectRoot() : projectRoot,
+        projectRoot: resolvePlainReportRoot({ projectRoot, reportRoot }),
       }),
     }],
   }
@@ -227,10 +259,11 @@ export function assertReport(result) {
  * 真正要看的入口路径。健康分由人打开页面看，这里不给任何分数结论。
  *
  * 两种页面各说一句：技术深挖页（五 Tab）来自内核返回的 `index`，人话报告
- * （用户入口）由常驻层写在项目根下，只有知道 `projectRoot` 时才去 stat 它。
+ * （用户入口）由常驻层写在项目生效根下（父工作区下探时是子项目根），
+ * 只有知道根（由 `resolvePlainReportRoot` 解析）时才去 stat 它。
  *
  * @param {any} result
- * @param {{ projectRoot?: string }} [options] 项目根；省略时只报内核给的技术深挖页
+ * @param {{ projectRoot?: string }} [options] 生效的项目根；省略时只报内核给的技术深挖页
  * @returns {string}
  */
 export function shapeReport(result, options = {}) {

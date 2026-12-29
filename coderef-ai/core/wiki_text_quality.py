@@ -130,6 +130,24 @@ _HALF_SENTENCE_TAILS = (
     "是",
 )
 
+# 句末闭合符号：出现这些字符说明列表项/短句已经明确收束（不是被切断）。
+_TERMINAL_PUNCT = "。！？.!?）)]】》”’\"'`*"
+
+# 「数量词悬空」：列表项停在数字/量词上通常是被切断的计数描述
+# （外部 issue #27 实测：`其余 7 `、`是 1 个主`）。
+_DANGLING_NUMBER_TAILS = re.compile(
+    r"(?:其余|剩余|还有|共|总共|一共|合计|约|超过|不足|至少|最多|其中|另有)"
+    r"\s*\d+(?:\.\d+)?\s*$"
+)
+_DANGLING_CLASSIFIER_TAILS = re.compile(
+    r"\d+\s*(?:个|只|条|项|次|种类|类|份|件|台|套|张|位|名|行|字|步)"
+    r"(?:\s*[\u4e00-\u9fff])?\s*$"
+)
+# 列表项里出现逗号/分号等句内停顿却没有句末闭合，说明是一个被切断的复句
+# （`- 通过清理函数收尾，避免测试`）。冒号常用于「**标签**：短说明」，
+# 不能单独作为截断证据，避免误伤正常键值式列表项。
+_LIST_INNER_CLAUSE = re.compile(r"[，,；;]")
+
 
 def _ends_half_sentence(text: str) -> bool:
     """末行（已剥列表/引用前缀）是否断在半句：半句标点或句末虚词。
@@ -150,6 +168,71 @@ def _ends_half_sentence(text: str) -> bool:
     return any(bare.endswith(w) for w in _HALF_SENTENCE_TAILS)
 
 
+def _list_item_truncated(text: str, trailing_space: bool = False) -> bool:
+    """列表项正文是否被切断（issue #27：`是 1 个主` / `其余 7 ` / `避免测试`）。
+
+    列表项允许短句无句号（`- 支持自定义`），但以下情况视为半句：
+      1. 尾随空格且无句末闭合（模型输出在 token 处被截断的常见残留）；
+      2. 停在悬空数量（`其余 7`）或「数字+量词+单字残词」（`1 个主`）；
+      3. 含逗号/分号的复句却没有句末闭合（`…收尾，避免测试`）；
+      4. 较长中文列表项（>=10 个汉字）没有任何句末闭合。
+    含句末闭合符号（。！？、闭合引号/括号/加粗）的列表项直接放行。
+    """
+    t = (text or "").strip()
+    if not t:
+        return False
+    if t.endswith(tuple(_TERMINAL_PUNCT)):
+        return False
+    bare = re.sub(r"`[^`]*`", "", t).rstrip()
+    if not bare:
+        return False
+    if trailing_space:
+        return True
+    if _DANGLING_NUMBER_TAILS.search(bare):
+        return True
+    if _DANGLING_CLASSIFIER_TAILS.search(bare):
+        return True
+    if _LIST_INNER_CLAUSE.search(bare):
+        return True
+    cjk_count = len(re.findall(r"[\u4e00-\u9fff]", bare))
+    if cjk_count >= 10:
+        return True
+    return False
+
+
+def _strip_outer_code_fence(text: str) -> str:
+    """剥掉「整篇文档被一个 Markdown 代码围栏包住」的外层围栏（issue #28）。
+
+    只处理首行是围栏、最后一个非空行是闭合围栏的整篇包裹；文档内部正常的
+    代码块（标题/段落之间的 ``` 块）原样保留。
+    """
+    if not text:
+        return text
+    lines = text.splitlines()
+    first_idx = next((i for i, ln in enumerate(lines) if ln.strip()), None)
+    last_idx = next((i for i in range(len(lines) - 1, -1, -1)
+                     if lines[i].strip()), None)
+    if first_idx is None or last_idx is None or first_idx == last_idx:
+        return text
+    first = lines[first_idx].lstrip()
+    last = lines[last_idx].lstrip()
+    if not first.startswith(("```", "~~~")):
+        return text
+    fence_char = first[0]
+    # 闭合围栏必须是同一字符、仅由围栏字符组成（带语言标记的只能是开围栏）
+    close_body = last.strip()
+    if not close_body or set(close_body) != {fence_char}:
+        return text
+    open_len = len(first) - len(first.lstrip(fence_char))
+    if open_len < 3 or len(close_body) < 3:
+        return text
+    inner = lines[first_idx + 1:last_idx]
+    # 空壳围栏不算「整篇包裹」，保留原文交给截断/占位门禁处理
+    if not any(ln.strip() for ln in inner):
+        return text
+    return "\n".join(inner).strip("\n")
+
+
 def _looks_truncated(text: str) -> bool:
     """判定模型输出是否在结尾被截断。
 
@@ -158,13 +241,18 @@ def _looks_truncated(text: str) -> bool:
       2. 围栏外的行内反引号数为奇数 → 未闭合行内代码；
       3. 围栏外成对符号左多于右（圆括号/方括号/中文引号书名号）→ 句子断开；
       4. 末行以半句标点结尾（，、：等）；
-      5. 末行是空标题 / 空列表项（`###`、`1.`、`-`）→ 正文被切断；
+      5. 末行是空标题 / 空列表项（`###`、`1.`、`-`）或悬空章节标题
+         （`## 三、功能` 后再无正文）→ 正文被切断；
       6. 末行是叙事半句：普通行/引用行无句末闭合即判；列表行剥掉
-         `- / * / 1.` 前缀后按「半句标点 / 句末虚词」判。
+         `- / * / 1.` 前缀后按「半句标点 / 句末虚词 / 悬空数量 / 尾随空格」判。
     """
-    body = (text or "").rstrip()
+    raw_body = text or ""
+    body = raw_body.rstrip()
     if not body:
         return False
+    raw_lines = raw_body.rstrip("\n").splitlines()
+    raw_last = raw_lines[-1] if raw_lines else ""
+    trailing_space = bool(raw_last) and raw_last != raw_last.rstrip()
     lines = body.splitlines()
     fence_lines = sum(1 for ln in lines
                       if ln.lstrip().startswith(("```", "~~~")))
@@ -190,6 +278,11 @@ def _looks_truncated(text: str) -> bool:
     if re.fullmatch(r"#{1,6}\s*", last) or re.fullmatch(r"[-*+]\s*", last) \
             or re.fullmatch(r"\d+[.、)]\s*", last):
         return True
+    # 5.5) 末行是带文字的章节标题：标题后没有任何正文，是未闭合小节。
+    # 只有单行 H1（`# 文档`）可能是极简纯标题文档，不按截断处理。
+    hm = re.match(r"^(#{1,6})\s+\S", last)
+    if hm and (len(hm.group(1)) >= 2 or len(lines) > 1):
+        return True
     # 6) 末行是叙事半句：先剥引用/列表前缀，再对正文内容判闭合。
     tail = last.strip()
     if tail:
@@ -206,14 +299,19 @@ def _looks_truncated(text: str) -> bool:
         structured = tail.startswith(("#", "|"))
         if content_tail and not structured:
             if listp:
-                # 列表行：短列表项本身可以无句号，只有断在半句才判
+                # 列表行：短列表项本身可以无句号，但断在半句/悬空数量/尾随空格
+                # 或复句无闭合都必须判截断（issue #27）。
                 if _ends_half_sentence(content_tail):
+                    return True
+                if _list_item_truncated(content_tail, trailing_space=trailing_space):
                     return True
             elif content_tail.endswith("`"):
                 # 行内代码收尾：剥掉代码后若停在半句标点，说明句子被切断
-                # ；其余视为正常收尾。
+                # ；尾随空格且无闭合也视为被切断；其余视为正常收尾。
                 bare = re.sub(r"`[^`]*`", "", content_tail).rstrip()
                 if bare.endswith(("，", "、", "：", "；", "…", ",", ":", ";")):
+                    return True
+                if trailing_space:
                     return True
             else:
                 closed = re.search(
