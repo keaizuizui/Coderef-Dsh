@@ -40,6 +40,7 @@ import { buildRetrofitSignTool } from './tools/declarations/retrofit-sign.js'
 import { buildGovConfirmTool } from './tools/declarations/gov-confirm-tool.js'
 import { createCanvasAnnotateTool } from './tools/declarations/canvas-annotate.js'
 import { CANVAS_ROUTE_PATH, registerCanvasRoute } from './canvas/route.js'
+import { createSessionRootResolver } from './canvas/session-root.js'
 import { CONFIG_ROUTE_PATH, registerConfigRoute } from './config-route.js'
 import { readSettings } from './config-store.js'
 import { buildAssetChainTool } from './tools/declarations/asset-chain-tool.js'
@@ -1530,7 +1531,12 @@ export async function apply(ctx, config = {}) {
   // 四态数据源：report 读落盘产物（纯本地 IO）；innovation 走限频内核调用。
   // innovation 不在 resident allowlist —— 不让它自动跑，只在实例创建时备好，
   // 由显式入口触发 refresh；pre-step 只读上次结果，绝不拖慢每轮。
-  const reportProbe = createReportProbe({ projectRoot: () => projectRoot, log })
+  const reportProbe = createReportProbe({
+    projectRoot: () => projectRoot,
+    // 四态与画布路由同一口径：先看当前会话工作区，再看配置根。
+    sessionRoot: createSessionRootResolver({ ctx, projectRoot: () => projectRoot }),
+    log,
+  })
   // 记分卡刷新器：审计产物更新后、报告页生成前补一次记分卡。
   // projectRoot 这里是字符串（apply 开头 resolve 过），不是函数；别写 projectRoot()。
   scorecardRefresher = createScorecardRefresher({
@@ -1921,7 +1927,7 @@ export async function apply(ctx, config = {}) {
         // 这里只做「刷新四态用的那份数据」。报告页的取数与生成已挪到
         // readResident（那条段每轮必走，可靠）——两件事分开，各自不受对方成败影响。
         await safe('report-refresh', () => {
-          reportProbe.refresh()
+          reportProbe.refresh(sessionId)
           return ''
         })
         await safe('four-states', () => {

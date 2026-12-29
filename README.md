@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.15** ｜ 判定层 CodeRef 6.6.15 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.16** ｜ 判定层 CodeRef 6.6.16 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.15。**
+> **当前版本 6.6.16。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -855,6 +855,12 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.16 更新（四态按当前会话工作区读产物）
+
+- **修复「会话工作区是父目录时四态永远无法判断」**：`report-probe` 支持按会话根解析（复用画布路由的 `createSessionRootResolver`），每轮 `agent/pre-step` 刷新四态时先读当前会话工作区的 `.coderef/audit_findings_*.json`，解析不到才退回配置 `projectRoot`；无 `sessionId` 的后台刷新仍用配置根。
+- **空产物时给出可操作提示**：会话工作区没有 `.coderef` 时，人话报告摘要提示「当前会话工作区没有 .coderef；若体检的是子项目，请在 profile 里用 projectRoot 指定」。
+- 新增测试：`coderef-dsh/test/probe-session-root.mjs`（4 项）。
 
 ## 6.6.15 更新（每轮注入带 Windows 路径书写规范）
 

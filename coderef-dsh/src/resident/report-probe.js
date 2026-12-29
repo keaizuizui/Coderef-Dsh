@@ -46,14 +46,17 @@ function isKnownFalsePositive(finding, matcher) {
 /**
  * @param {object} [config]
  * @param {string | (() => string)} [config.projectRoot]
+ * @param {(sessionId?: string) => { root?: string, source?: string }} [config.sessionRoot] 可选：按会话工作区解析根，优先级高于 projectRoot
  * @param {any} [config.fs]
  * @param {any} [config.log]
- * @returns {{ refresh: () => string, summary: () => string, status: () => object }}
+ * @returns {{ refresh: (sessionId?: string) => string, summary: () => string, status: () => object }}
  */
-export function createReportProbe({ projectRoot, fs, log } = {}) {
+export function createReportProbe({ projectRoot, sessionRoot, fs, log } = {}) {
   const io = fs && typeof fs === 'object' ? fs : nodeFs
   /** @type {ReturnType<typeof degraded> | null} 内部缓存，含仅用于渲染的 timeText */
   let cache = null
+  /** 最近一次 refresh 用的根来源（'session' | 'config'），用于空产物时给出可操作的提示。 */
+  let activeRootSource = 'config'
   /**
    * 最近一次刷新读到的**全量** findings，供「从报告挖创新传播」用。
    *
@@ -78,6 +81,24 @@ export function createReportProbe({ projectRoot, fs, log } = {}) {
     }
   }
 
+  /**
+   * 解析本次 refresh 读哪个工作区：优先当前会话工作区（与画布路由同一口径），
+   * 解析不到或没传 sessionId 时退回配置根。只返回 { root, source }，不抛异常。
+   */
+  function resolveRoot(sessionId) {
+    if (typeof sessionRoot === 'function' && typeof sessionId === 'string' && sessionId.trim().length > 0) {
+      try {
+        const resolved = sessionRoot(sessionId)
+        if (resolved && typeof resolved.root === 'string' && resolved.root.trim().length > 0) {
+          return { root: resolved.root, source: resolved.source === 'session' ? 'session' : 'config' }
+        }
+      } catch {
+        /* 会话根解析失败就退回配置根 */
+      }
+    }
+    return { root: root(), source: 'config' }
+  }
+
   /** 统一的降级结果：不可用时所有数字都是 null，不臆造 0。 */
   function degraded(reason, path = '') {
     return {
@@ -97,8 +118,8 @@ export function createReportProbe({ projectRoot, fs, log } = {}) {
     }
   }
 
-  function read() {
-    const dir = join(root(), '.coderef')
+  function read(rootPath) {
+    const dir = join(typeof rootPath === 'string' ? rootPath : '', '.coderef')
     let entries
     try {
       entries = io.readdirSync(dir)
@@ -242,13 +263,15 @@ export function createReportProbe({ projectRoot, fs, log } = {}) {
     }
   }
 
-  function refresh() {
+  function refresh(sessionId) {
     // 先清空：降级时绝不能让上一轮的全量数据留下来冒充这一轮。
     lastFindings = []
     lastMatcher = null
     fpStoreError = ''
+    const resolved = resolveRoot(sessionId)
+    activeRootSource = resolved.source
     try {
-      cache = read()
+      cache = read(resolved.root)
     } catch (error) {
       cache = degraded('产物读取失败，无法判断')
       log?.warn?.(`coderef-dsh: 人话报告数据源刷新失败：${String(error?.message ?? error)}`)
@@ -288,7 +311,11 @@ export function createReportProbe({ projectRoot, fs, log } = {}) {
     const c = cache
     if (!c || !c.available) {
       const reason = c?.reason ?? '尚未刷新，无法判断'
-      if (reason === '未找到审计产物') return '报告：尚无审计产物'
+      if (reason === '未找到审计产物') {
+        return activeRootSource === 'session'
+          ? '报告：尚无审计产物（当前会话工作区没有 .coderef；若体检的是子项目，请在 profile 里用 projectRoot 指定）'
+          : '报告：尚无审计产物'
+      }
       if (reason === '产物不可读，无法判断' || reason === '产物目录不可读，无法判断') {
         return '报告：产物不可读，无法判断'
       }
