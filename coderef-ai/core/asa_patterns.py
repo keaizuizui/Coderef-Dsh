@@ -347,8 +347,9 @@ NODE_PATTERNS = [
      "AGENT-SEC-36", "命令注入（Node）", "blocker",
      "检测到 child_process 命令执行，参数含外部输入会导致任意命令执行",
      "禁止拼接 shell 命令，使用 execFile 参数数组 + 命令白名单"),
-    # 动态代码执行
-    (re.compile(r'\beval\s*\(|new\s+Function\s*\(', re.IGNORECASE),
+    # 动态代码执行：裸 eval( 与全局对象上的 window/globalThis/self/global.eval( 才算；
+    # client.eval(SCRIPT, {keys}) 这类对象方法（如 Redis Lua 接口）不是 JS 动态执行。
+    (re.compile(r'(?<![\w.])(?:(?:window|globalThis|self|global)\s*\.\s*)?\beval\s*\(|new\s+Function\s*\(', re.IGNORECASE),
      "AGENT-SEC-37", "动态代码执行（eval）", "high",
      "检测到 eval/Function 动态执行代码，外部可控会导致任意代码执行",
      "避免 eval，使用 JSON.parse 等安全解析代替"),

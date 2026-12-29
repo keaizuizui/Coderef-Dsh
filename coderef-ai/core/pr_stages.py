@@ -171,8 +171,8 @@ def _matu(p: str, r: PipeResult, done: set):
         c = ProjectMaturityChecker()
         rep = c.check(p)
         for s in getattr(rep, "checks", []):
-            if getattr(s, "status", "") == "pass":
-                continue  # 只上报未通过的成熟度检查
+            if getattr(s, "status", "") in ("pass", "not_applicable"):
+                continue  # 只上报未通过的成熟度检查；不适用于该技术栈的不计缺失
             # 成熟度检查含两类：缺陷/缺失(kind=defect) 与 工程化改进建议(kind=suggestion)。
             # 建议项(a.k.a 工程化 warn)不以安全缺陷同级别的 severity 进入缺陷汇总，
             # 通过 kind="advice" + severity="info" 标记，供汇总/报告层区分"建议项"与"缺陷项"。
@@ -237,6 +237,17 @@ def _denoise(r: PipeResult):
     """自动降噪：AI白名单（file/rule/category 匹配 + dir 级排除）+ 规则去重 + 抑制 + 降级"""
     if not r.findings:
         return
+
+    # ── Scope 过滤：.coderef/scope.json 是唯一范围事实源 ──
+    # 放在白名单/去重之前：被 scope 排除的文件或目录级 findings 先出局，后续计数/报告/
+    # 健康分与 MCP 返回都不再看到它们；空 file_path 的项目级条目保留。
+    from core.scope import filter_findings
+    scope_before = len(r.findings)
+    r.findings = filter_findings(r.project_path, r.findings)
+    if len(r.findings) != scope_before:
+        setattr(r, 'scope_filtered', scope_before - len(r.findings))
+        if not r.findings:
+            return
 
     suppressed = 0
     downgraded = 0

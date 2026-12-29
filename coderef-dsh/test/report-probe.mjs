@@ -111,11 +111,11 @@ check('正常产物：人数来自真实内容（103 文件 / 高危 4 / 中危 
   assert.match(p.summary(), /报告：审计 103 文件，高危 4 \/ 中危 15/)
 })
 
-check('已知误报（AGENT-SEC-36）不计入高危汇总', () => {
+check('已知误报（IRON-SEC-01）不计入高危汇总', () => {
   const data = payload({
     findings: [
       { severity: 'critical', tier: 'high', title: 'h0' },
-      { severity: 'blocker', tier: 'high', title: '[AGENT-SEC-36] 命令注入（Node）' },
+      { severity: 'blocker', tier: 'high', title: '[IRON-SEC-01] 硬编码凭据' },
       { severity: 'medium', tier: 'medium', title: 'm0' },
     ],
   })

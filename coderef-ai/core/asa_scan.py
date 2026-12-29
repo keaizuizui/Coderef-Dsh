@@ -232,6 +232,10 @@ def _scan_file(filepath: str, content: str, ext: str = ".py",
         r'|(?:^|[\'"\\/])cache[\'"\\/]|_cache_|CACHE_)',
         content, re.IGNORECASE))
 
+    # 字符串字面量覆盖区间（1-based 行 → 字符列区间）：AGENT-SEC-06 只在真实调用处报，
+    # 字符串/数据表里出现的 "os.rename"/"os.remove" 不是文件操作。
+    py_string_spans = _string_spans_by_line(content)
+
     for i, line in enumerate(lines, 1):
         stripped = line.strip()
         # 前导缩进长度：m.start() 是相对 stripped（去缩进后）的列，
@@ -361,6 +365,8 @@ def _scan_file(filepath: str, content: str, ext: str = ".py",
                         if verdict:
                             eff_severity, eff_detail = verdict
                     elif risk_id == "AGENT-SEC-06":
+                        if _in_string_spans(py_string_spans.get(i), indent_len + m.start()):
+                            continue
                         verdict = _refine_sec06(lines, i - 1, stripped, indent_len, m)
                         if verdict:
                             eff_severity, eff_detail = verdict
@@ -725,6 +731,36 @@ def _extract_sql_literal(args: str, lines: List[str], cur_idx: int) -> str:
     return next(g for g in rm.groups() if g is not None)
 
 
+def _string_spans_by_line(content: str) -> dict:
+    """用 tokenize 收集每行被字符串字面量覆盖的字符列区间（1-based 行号）。
+
+    语法不完整导致 tokenize 失败时返回空 dict：调用方据此退回原行为，不误跳过。
+    """
+    spans: dict = {}
+    try:
+        import io
+        import tokenize
+        for tok in tokenize.generate_tokens(io.StringIO(content).readline):
+            if tok.type != tokenize.STRING:
+                continue
+            (sr, sc), (er, ec) = tok.start, tok.end
+            for row in range(sr, er + 1):
+                lo = sc if row == sr else 0
+                hi = ec if row == er else 10 ** 9
+                spans.setdefault(row, []).append((lo, hi))
+    except Exception:  # noqa: BLE001
+        return {}
+    return spans
+
+
+def _in_string_spans(spans, col: int) -> bool:
+    """该列是否落在字符串字面量内。"""
+    for lo, hi in spans or []:
+        if lo <= col < hi:
+            return True
+    return False
+
+
 def _refine_sec06(lines: List[str], cur_idx: int, stripped: str,
                   indent_len: int, m) -> "tuple":
     """AGENT-SEC-06（危险文件操作）自管产物降级。
@@ -936,13 +972,74 @@ def _refine_secret(lines: List[str], cur_idx: int, stripped: str) -> "tuple":
             "本行及后 2 行未见落盘调用，已降级为提示")
 
 
+def _first_js_arg(body: str) -> str:
+    """取 JS 调用的第一个实参表达式（按顶层逗号/右括号切分，感知引号与括号嵌套）。"""
+    s = (body or '').lstrip()
+    if s.startswith('('):
+        s = s[1:].lstrip()
+    depth = 0
+    quote = ''
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if quote:
+            if ch == '\\':
+                i += 2
+                continue
+            if ch == quote:
+                quote = ''
+        elif ch in '"\'':
+            quote = ch
+        elif ch in '([{':
+            depth += 1
+        elif ch in ')]}':
+            if depth == 0:
+                return s[:i].strip()
+            depth -= 1
+        elif ch == ',' and depth == 0:
+            return s[:i].strip()
+        i += 1
+    return s.strip()
+
+
+def _js_static_exe_expr(expr: str, lines: List[str], cur_idx: int, depth: int = 0) -> bool:
+    """JS 可执行文件表达式是否静态：字面量 / process.execPath / process.env.X / 指向静态值的常量链。"""
+    e = (expr or '').strip().rstrip(',').strip()
+    if not e or depth > 3:
+        return False
+    while e.startswith('(') and e.endswith(')'):
+        e = e[1:-1].strip()
+    if re.fullmatch(r'process\.execPath', e):
+        return True
+    if re.fullmatch(r'process\.env(?:\.[A-Za-z_$][\w$]*|\[[\'"][^\'"]+[\'"]\])', e):
+        return True
+    m = re.fullmatch(r'(["\'])(.*)\1', e, re.S)
+    if m:
+        return '${' not in m.group(2) and m.group(2).find(m.group(1)) < 0
+    m = re.fullmatch(r'`([^`]*)`', e, re.S)
+    if m:
+        return '${' not in m.group(1)
+    if re.fullmatch(r'[A-Za-z_$][\w$]*', e):
+        name = e
+        for step in range(1, min(cur_idx, 80) + 1):
+            idx = cur_idx - step
+            if idx < 0:
+                break
+            mm = re.search(r'\b(?:const|let|var)\s+' + re.escape(name) + r'\s*=\s*([^;\n]+)', lines[idx])
+            if mm:
+                return _js_static_exe_expr(mm.group(1), lines, idx, depth + 1)
+        return False
+    return False
+
+
 def _node_cmd_is_static(lines: List[str], cur_idx: int, stripped: str, m,
                         indent_len: int = 0) -> bool:
-    """Node 命令执行调用是否为"静态命令 + 参数数组"形态（非注入）。
+    """Node 命令执行调用是否为"静态可执行文件 + 参数数组"形态（非注入）。
 
-    判据：调用首参是字符串字面量（命令名写死），且调用参数里没有
-    ``shell: true``。此时外部输入只能落在数组元素里，不经过 shell 解释，
-    不具备注入面；``execSync(`grep ${x}`)`` 这类动态命令或 shell:true 仍上报。
+    判据：调用首参是可执行文件表达式（字符串/模板字面量、process.execPath、
+    process.env.X 或指向这些值的常量），且参数里没有 ``shell: true``。
+    此时外部输入只能落在参数数组里，不经过 shell 解释，不具备注入面；
+    ``execSync(`grep ${x}`)``、``execSync("rm " + x)``、shell:true 仍上报。
     """
     try:
         args = _collect_call_args(lines, cur_idx, stripped,
@@ -952,15 +1049,10 @@ def _node_cmd_is_static(lines: List[str], cur_idx: int, stripped: str, m,
     if re.search(r'shell\s*:\s*true', args, re.IGNORECASE):
         return False
     body = args.lstrip().lstrip("(").lstrip()
-    # 单/双引号字面量：闭合引号后直接 , 或 ) 才是静态命令
-    m2 = re.match(r'(["\'])(.*?)\1\s*(?:,|\))', body, re.S)
-    if m2:
-        return "${" not in m2.group(2)
-    # 模板字面量：含 ${} 插值即动态命令（execSync(`rm -rf ${p}`)）
-    m3 = re.match(r'`(.*?)`\s*(?:,|\))', body, re.S)
-    if m3:
-        return "${" not in m3.group(1)
-    return False
+    first = _first_js_arg(body)
+    if not first:
+        return False
+    return _js_static_exe_expr(first, lines, cur_idx)
 
 
 def _scan_crosslang_file(filepath: str, content: str, ext: str) -> List[AgentSecurityRisk]:
@@ -1519,6 +1611,20 @@ def _check_resilience_gaps(project_path: str) -> List[AgentSecurityRisk]:
         logger.info(
             "[AgentSecurityAudit] 项目未检测到 LLM 调用信号，跳过 LLM 韧性缺口检查"
             "（避免对非 LLM 项目误报缺少重试退避等）")
+
+    # 适用性门：这套缺口规则是给 Python AI 服务用的（asyncio/StreamingResponse/
+    # AsyncPostgresSaver/structlog）。Node/DSH 插件即使带几个 .py 辅助脚本，也不该
+    # 按 Python LLM 服务模板要求这些；无 LLM 调用信号时同样整体跳过。
+    _py_manifests = ("requirements.txt", "pyproject.toml", "setup.py", "setup.cfg", "Pipfile")
+    _is_node_project = (
+        os.path.isfile(os.path.join(project_path, "package.json"))
+        and not any(os.path.isfile(os.path.join(project_path, f)) for f in _py_manifests)
+    )
+    if _is_node_project or not has_llm:
+        logger.info(
+            "[AgentSecurityAudit] 非 Python LLM 服务（Node 项目或无 LLM 调用信号），"
+            "跳过 AI 服务韧性缺口检查")
+        return risks
 
     # 对每种防御模式，检查是否在项目中存在
     for check in RESILIENCE_GAP_CHECKS:

@@ -25,7 +25,7 @@ const check = (label, fn) => {
 // —— 固定样本 ——
 const fpInjection = {
   tool: 'agent', category: 'tool_misuse', severity: 'blocker', kind: 'defect',
-  title: '[AGENT-SEC-36] 命令注入（Node）',
+  title: '[IRON-SEC-01] 硬编码凭据',
 }
 const fpCredential = {
   tool: 'gov', category: 'security', severity: 'critical', kind: 'defect',
@@ -70,13 +70,13 @@ const fixture = [
   criticalItem, blockerItem, highItem, mediumItem,
 ]
 
-check('KNOWN_FALSE_POSITIVES 冻结且包含两条内置误报', () => {
+check('KNOWN_FALSE_POSITIVES 冻结且只保留 IRON-SEC-01（AGENT-SEC-36 整条豁免已移除）', () => {
   assert.ok(Object.isFrozen(KNOWN_FALSE_POSITIVES))
-  assert.ok('AGENT-SEC-36' in KNOWN_FALSE_POSITIVES)
+  assert.ok(!('AGENT-SEC-36' in KNOWN_FALSE_POSITIVES))
   assert.ok('IRON-SEC-01' in KNOWN_FALSE_POSITIVES)
 })
 
-check('AGENT-SEC-36 命令注入被归入 ignore', () => {
+check('重复的 IRON-SEC-01 条目同样归入 ignore', () => {
   const { ignore } = classifyFindings([fpInjection])
   assert.equal(ignore.length, 1)
 })

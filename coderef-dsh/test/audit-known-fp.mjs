@@ -37,7 +37,8 @@ check('种子表冻结，且 tech-plain 用的是同一份对象', () => {
   // 不再断言「恰好两条硬编码常量」：运行时真源是项目 fp-store，种子只作兜底。
   assert.ok(Object.keys(KNOWN_FALSE_POSITIVES).length > 0, '种子表不该为空')
   assert.equal(TECH_TABLE, KNOWN_FALSE_POSITIVES)
-  assert.equal(FP_LABELS['AGENT-SEC-36'], '命令注入')
+  assert.equal(FP_LABELS['IRON-SEC-01'], '硬编码凭据')
+  assert.equal(isKnownFalsePositiveRule('AGENT-SEC-36'), false, 'AGENT-SEC-36 已随内核按调用形态区分而移除整条豁免')
 })
 
 check('规则 ID 只从行首方括号里取，不做模糊匹配', () => {
@@ -131,17 +132,17 @@ const report = [
 check('命中项就地标注 known_false_positive，原始标题仍在', () => {
   const { text, marks } = annotateKnownFalsePositives(report)
   assert.match(text, /\[IRON-SEC-01\]（known_false_positive） 硬编码凭据/)
-  assert.match(text, /\[AGENT-SEC-36\]（known_false_positive） 命令注入/)
+  assert.doesNotMatch(text, /\[AGENT-SEC-36\]（known_false_positive）/)
   assert.match(text, /\[MAT-CI-01\] CI\/CD 流水线 - fail/)
   assert.doesNotMatch(text, /\[MAT-CI-01\]（known_false_positive）/)
-  assert.deepEqual(marks.map(m => [m.rule_id, m.count]), [['IRON-SEC-01', 1], ['AGENT-SEC-36', 1]])
+  assert.deepEqual(marks.map(m => [m.rule_id, m.count]), [['IRON-SEC-01', 1]])
 })
 
 check('末尾规则清单带 ID、短标签与原因', () => {
   const { text } = annotateKnownFalsePositives(report)
   assert.match(text, /## 已知误报标记（known_false_positive）/)
   assert.match(text, /`IRON-SEC-01`（硬编码凭据）× 1/)
-  assert.match(text, /`AGENT-SEC-36`（命令注入）× 1/)
+  assert.doesNotMatch(text, /`AGENT-SEC-36`（命令注入）/) // 原文保留但不再列入误报清单
   assert.match(text, /不要把它们当成必须修复项/)
 })
 
@@ -178,7 +179,7 @@ check('报告读不回时兜底为「本次无报告，不可评」，不再要�
   assert.match(text, /本次无报告，不可评/)
   assert.match(text, /内核返回体整体落盘：\/tmp\/report\.md（9999 字符）/)
   assert.doesNotMatch(text, /请用 read 工具读取该文件/)
-  assert.match(text, /AGENT-SEC-36/)
+  assert.doesNotMatch(text, /AGENT-SEC-36/)
   assert.match(text, /IRON-SEC-01/)
 })
 
@@ -195,7 +196,7 @@ check('report + report_path：读完整报告统计命中，给出路径但不�
     assert.match(text, /完整报告已落盘/)
     assert.ok(text.includes(fullPath))
     assert.match(text, /`IRON-SEC-01`（硬编码凭据）× 1/)
-    assert.match(text, /`AGENT-SEC-36`（命令注入）× 1/)
+    assert.doesNotMatch(text, /AGENT-SEC-36/)
     assert.doesNotMatch(text, /\[IRON-SEC-01\] 硬编码凭据/) // 不把全文塞回上下文
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -221,7 +222,7 @@ check('summary 剔除已知误报的级别计数，明细仍保留并标注', ()
   try {
     writeFileSync(findingsPath, JSON.stringify({
       findings: [
-        { severity: 'high', rule: 'AGENT-SEC-36', title: '[AGENT-SEC-36] 命令注入（Node）', file_path: 'src/a.ts', line: 1 },
+        { severity: 'high', rule: 'IRON-SEC-01', title: '[IRON-SEC-01] 硬编码凭据', file_path: 'src/a.ts', line: 1 },
         { severity: 'critical', rule: 'X-SEC-01', title: '[X-SEC-01] 真问题', file_path: 'src/b.ts', line: 2 },
         { severity: 'high', rule: 'PITFALL-01', title: '[PITFALL-01] 真问题', file_path: 'src/c.ts', line: 3 },
       ],
@@ -233,16 +234,16 @@ check('summary 剔除已知误报的级别计数，明细仍保留并标注', ()
     })
     // 首行就给出拆分：3 条里 1 条是已知误报，可行动 2 条；不用先翻明细。
     assert.match(text, /共 3 条发现（可行动 2 \+ 已知误报 1）。/)
-    // 逐条 severity 计数只数真问题：critical 1 · high 1（AGENT-SEC-36 被剔除）。
+    // 逐条 severity 计数只数真问题：critical 1 · high 1（IRON-SEC-01 被剔除）。
     assert.match(text, /按严重级别（findings\.severity，逐条原始级别，已剔除已知误报 1 条）：critical 1 · high 1/)
     // 单独计数，写明不计入高危汇总，并保留原始级别。
-    assert.match(text, /已知误报（单独计数[^\n]*：AGENT-SEC-36 1（high 1）/)
+    assert.match(text, /已知误报（单独计数[^\n]*：IRON-SEC-01 1（high 1）/)
     // 内核 tier 的 high 也扣掉这条已知误报（2 → 1）。
     assert.match(text, /按检测器 tier（审计 summary，聚合分级，已扣除已知误报 1 条）：high 1/)
 
     // 明细页仍返回这条并标注 known_false_positive（不删条目）。
     const detail = shape({ status: 'completed', findings_path: findingsPath }, { detail: 'findings' })
-    assert.match(detail, /AGENT-SEC-36（known_false_positive）/)
+    assert.match(detail, /IRON-SEC-01（known_false_positive）/)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

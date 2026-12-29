@@ -185,7 +185,7 @@ def list_scope(project_path: str) -> dict:
 
 
 def _matches(rel: str, pattern: str) -> bool:
-    """路径模式匹配：支持 glob、目录前缀、裸目录名任意层级。"""
+    """路径模式匹配：支持 glob、目录前缀、裸目录名任意层级；`dir/**` 同时覆盖 `dir` 目录自身。"""
     if not pattern:
         return False
     if fnmatch.fnmatch(rel, pattern):
@@ -195,7 +195,14 @@ def _matches(rel: str, pattern: str) -> bool:
     p = pattern.strip("/")
     if "/" not in p:
         return p in rel.split("/")
-    return rel == p or rel.startswith(p + "/")
+    if rel == p or rel.startswith(p + "/"):
+        return True
+    # `evals/**` 这类目录级规则也要匹配 `evals` 目录自身的目录级 finding
+    if p.endswith("/**"):
+        base = p[:-3].rstrip("/")
+        if base and (rel == base or rel.startswith(base + "/")):
+            return True
+    return False
 
 
 def is_excluded(project_path: str, path: str) -> bool:
@@ -216,6 +223,24 @@ def is_excluded(project_path: str, path: str) -> bool:
                 and _matches(rel, r.get("pattern", "")):
             return True
     return False
+
+
+def filter_findings(project_path: str, findings) -> list:
+    """按当前 scope 过滤 findings：被 exclude 覆盖的文件/目录级条目丢弃；空 file_path 的项目级条目保留。"""
+    out = []
+    for item in findings or []:
+        if isinstance(item, dict):
+            fp = item.get("file_path") or item.get("file") or ""
+        else:
+            fp = getattr(item, "file_path", "") or ""
+        fp = str(fp or "").strip()
+        if not fp:
+            out.append(item)
+            continue
+        if is_excluded(project_path, fp):
+            continue
+        out.append(item)
+    return out
 
 
 def apply_scope(project_path: str, files: List[str]) -> dict:

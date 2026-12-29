@@ -701,6 +701,13 @@ def _load_findings_json(project_path: str, r: PipeResult,
             r.scan_ts = data.get("scan_ts", "") or ""
             r.kg_built_at = data.get("kg_built_at", "") or ""
             r.findings = [_finding_from_dict(d) for d in data.get("findings", [])]
+            # 复用旧产物时也按当前 scope.json 过滤：改了 scope 之后 no_change / report
+            # 不应继续返回已被新规则排除的旧 findings。
+            try:
+                from core.scope import filter_findings
+                r.findings = filter_findings(project_path, r.findings)
+            except Exception:  # noqa: BLE001  scope 读不到时不阻断产物恢复
+                pass
             return True
         except Exception as e:
             logger.warning(f"加载管线缓存候选失败，继续尝试下一个: {e}")

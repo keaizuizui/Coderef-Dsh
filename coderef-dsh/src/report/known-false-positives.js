@@ -18,15 +18,15 @@
 
 /** 规则 ID → 人话解释（本项目的实测结论，不随输入改变）。 */
 export const KNOWN_FALSE_POSITIVES = Object.freeze({
-  'AGENT-SEC-36':
-    '代码里用的是参数数组式调用（不经过 shell），外部输入拼不进命令，这类攻击进不来，**误报**。',
+  // AGENT-SEC-36（命令注入/Node）原先整条列为误报；内核 6.6.18 起已按调用形态区分
+  // （静态可执行文件 + 参数数组 + 无 shell 不报，动态命令与 shell:true 仍报 blocker），
+  // 插件层再整条豁免会把真实注入从高危里扣掉，故移除种子，只按 fp-store 逐条登记。
   'IRON-SEC-01':
     '命中的 `turnKey` 是会话标识，不是密钥，没有被盗用的价值，**误报**。',
 })
 
 /** 误报的短标签（用于分组展示，不带括号里的技术限定词）。 */
 export const FP_LABELS = Object.freeze({
-  'AGENT-SEC-36': '命令注入',
   'IRON-SEC-01': '硬编码凭据',
 })
 

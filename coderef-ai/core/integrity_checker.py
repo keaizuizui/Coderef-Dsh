@@ -398,24 +398,19 @@ class IntegrityChecker:
         return issues
 
     def _check_dead_links(self, project_path: str) -> List[IntegrityIssue]:
-        """检查文档中的死链接：文档中引用了不存在的文件"""
+        """检查文档中的死链接：只认显式 Markdown 链接 [text](target)。
+
+        反引号里的文件名/路径（模板占位如 AGENTS.md、计划路径、泛称）不是链接，不再默认
+        判死链；fenced code block、YAML front-matter 与行内 code 内不检查；报告真实行号。
+        """
         issues = []
 
         docs_dir = os.path.join(project_path, "docs")
         if not os.path.isdir(docs_dir):
             return issues
 
-        # 收集所有真实存在的文件路径（相对于项目根目录）
-        all_real_files: Set[str] = set()
-        for root, _, files in os.walk(project_path):
-            for f in files:
-                rel = os.path.relpath(os.path.join(root, f), project_path)
-                all_real_files.add(rel.replace("\\", "/"))
-                all_real_files.add(f)  # 也加入纯文件名
-
-        # 文件引用模式：`file.py`、[file](path)、相对路径
-        file_ref_pattern = re.compile(r'`([\w./-]+\.(?:py|md|json|yaml|yml|toml|cfg|ini|txt))`')
         link_pattern = re.compile(r'\[([^\]]*)\]\(([^)]+)\)')
+        inline_code = re.compile(r'`[^`]*`')
 
         for root, _, files in os.walk(docs_dir):
             for f in files:
@@ -424,48 +419,52 @@ class IntegrityChecker:
                 fp = os.path.join(root, f)
                 try:
                     with open(fp, "r", encoding="utf-8") as fh:
-                        content = fh.read()
+                        lines = fh.read().splitlines()
                 except Exception as e:
-                    # 文件不可读，跳过该文件
                     logger.warning(f"读取文件失败，跳过引用检查 {fp}: {e}")
                     continue
 
-                # 检查反引号中的文件引用
-                for m in file_ref_pattern.finditer(content):
-                    ref = m.group(1)
-                    if ref not in all_real_files:
-                        # 检查是否是相对路径
-                        doc_dir = os.path.dirname(fp)
-                        candidate = os.path.normpath(os.path.join(doc_dir, ref))
-                        cand_rel = os.path.relpath(candidate, project_path).replace("\\", "/")
-                        if cand_rel not in all_real_files:
+                in_fence = False
+                in_front_matter = False
+                for idx, line in enumerate(lines):
+                    stripped = line.strip()
+                    if idx == 0 and stripped == "---":
+                        in_front_matter = True
+                        continue
+                    if in_front_matter:
+                        if stripped == "---":
+                            in_front_matter = False
+                        continue
+                    if re.match(r'^\s*(```|~~~)', line):
+                        in_fence = not in_fence
+                        continue
+                    if in_fence:
+                        continue
+                    # 行内代码里的 [x](y) 也不当链接
+                    scan_line = inline_code.sub("", line)
+                    for m in link_pattern.finditer(scan_line):
+                        raw_url = m.group(2).strip()
+                        if raw_url.startswith("<") and raw_url.endswith(">"):
+                            url = raw_url[1:-1].strip()
+                        else:
+                            url = raw_url.split()[0] if raw_url else ""
+                        if not url or url.startswith(("http://", "https://", "#", "mailto:")):
+                            continue
+                        target = url.split("#", 1)[0].strip()
+                        if not target:
+                            continue
+                        link_target = os.path.normpath(
+                            os.path.join(os.path.dirname(fp), target)
+                        )
+                        if not os.path.exists(link_target):
                             issues.append(IntegrityIssue(
                                 category="dead_link",
                                 severity="medium",
                                 file_path=fp,
-                                line=0,
-                                content=f"文档引用了不存在的文件: `{ref}`",
-                                suggestion=f"检查文件 '{ref}' 是否已被删除或重命名，更新文档中的引用",
+                                line=idx + 1,
+                                content=f"文档链接指向不存在的文件: [{m.group(1)}]({url})",
+                                suggestion=f"检查链接目标 '{url}' 是否有效，更新或删除死链接",
                             ))
-
-                # 检查 Markdown 链接
-                for m in link_pattern.finditer(content):
-                    url = m.group(2)
-                    if url.startswith(("http://", "https://", "#", "mailto:")):
-                        continue
-                    # 本地文件链接
-                    link_target = os.path.normpath(
-                        os.path.join(os.path.dirname(fp), url)
-                    )
-                    if not os.path.exists(link_target):
-                        issues.append(IntegrityIssue(
-                            category="dead_link",
-                            severity="medium",
-                            file_path=fp,
-                            line=0,
-                            content=f"文档链接指向不存在的文件: [{m.group(1)}]({url})",
-                            suggestion=f"检查链接目标 '{url}' 是否有效，更新或删除死链接",
-                        ))
 
         logger.info(f"[IntegrityChecker] 文档死链接: {len(issues)} 个")
         return issues

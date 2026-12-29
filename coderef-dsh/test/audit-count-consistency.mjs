@@ -30,7 +30,7 @@ const check = (label, fn) => {
 /** 界面上的真实形状：4 条已核实误报 + 11 条建议项 + 5 条真问题 = 20 条。 */
 const falsePositive = () => ({
   tool: 'agent', category: 'tool_misuse', severity: 'high', kind: 'defect',
-  title: '[AGENT-SEC-36] 命令注入（Node）',
+  title: '[IRON-SEC-01] 硬编码凭据',
 })
 const suggestion = (i) => ({
   tool: 'matu', category: 'quality', severity: 'medium', kind: 'suggestion',

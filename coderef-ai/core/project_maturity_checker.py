@@ -94,7 +94,7 @@ def _render_score_section(lines: List[str], report: MaturityReport) -> None:
     passed = sum(1 for c in report.checks if c.status == "pass")
     failed = sum(1 for c in report.checks if c.status == "fail")
     warn = sum(1 for c in report.checks if c.status == "warn")
-    total = len(report.checks)
+    total = sum(1 for c in report.checks if c.status != "not_applicable")
 
     grade_icon = {"A": "🟢", "B": "🔵", "C": "🟡", "D": "🟠", "F": "🔴"}.get(report.grade, "⚪")
 
@@ -131,7 +131,7 @@ def _render_category_summary(lines: List[str], by_category: Dict[str, List[Matur
         if not cat_checks:
             continue
         cat_passed = sum(1 for c in cat_checks if c.status == "pass")
-        cat_total = len(cat_checks)
+        cat_total = sum(1 for c in cat_checks if c.status != "not_applicable")
         cat_icon = "✅" if cat_passed == cat_total else "⚠️" if cat_passed > 0 else "❌"
         lines.append(f"| {cat_icon} {CATEGORY_LABELS.get(cat_key, cat_key)} | {cat_passed}/{cat_total} | {CATEGORY_DESCRIPTIONS.get(cat_key, '')} |")
 
@@ -155,6 +155,8 @@ def _render_detail_checks(lines: List[str], by_category: Dict[str, List[Maturity
         for c in cat_checks:
             if c.status == "pass":
                 icon = "✅"
+            elif c.status == "not_applicable":
+                icon = "— 不适用"
             elif getattr(c, "kind", "") == "suggestion":
                 icon = "💡 建议"
             elif c.status == "fail":
@@ -263,6 +265,22 @@ class ProjectMaturityChecker:
     def _has_dep(self, deps: List[str], keyword: str) -> bool:
         """检查依赖列表中是否包含某关键词"""
         return any(keyword in d for d in deps)
+
+    def _package_scripts(self, project_path: str) -> str:
+        """读取 package.json 的 scripts 值拼接文本（没有/坏 JSON 返回空串）。"""
+        pkg = os.path.join(project_path, "package.json")
+        if not os.path.isfile(pkg):
+            return ""
+        try:
+            import json
+            with open(pkg, "r", encoding="utf-8", errors="ignore") as f:
+                data = json.load(f)
+            scripts = data.get("scripts") or {}
+            if not isinstance(scripts, dict):
+                return ""
+            return " ".join(str(v) for v in scripts.values())
+        except (OSError, IOError, ValueError):
+            return ""
 
     def _has_mypy_in_pyproject(self, project_path: str) -> bool:
         """检查 pyproject.toml 中是否配置了 [tool.mypy] 段落。"""
@@ -401,8 +419,8 @@ class ProjectMaturityChecker:
             if c.status == "warn":
                 c.kind = "suggestion"
 
-        # 计算评分
-        total = len(checks)
+        # 计算评分：not_applicable（不适用于该技术栈）不计入分母
+        total = sum(1 for c in checks if c.status != "not_applicable")
         passed = sum(1 for c in checks if c.status == "pass")
         warn = sum(1 for c in checks if c.status == "warn")
 
@@ -445,10 +463,16 @@ class ProjectMaturityChecker:
             js_fw = next((d for d in ("vitest", "jest", "mocha", "ava", "tap",
                                       "@playwright/test", "jasmine")
                           if self._has_dep(deps, d)), "")
-            has_test_framework = bool(js_fw)
-            fw_label = js_fw
+            # Node 内置测试运行器（node --test / node:test 导入 / test script）也算测试框架
+            scripts_text = self._package_scripts(project_path)
+            has_node_test = (
+                "node --test" in scripts_text
+                or bool(self._scan_content(project_path, r"from\s+['\"]node:test['\"]|require\(['\"]node:test['\"]\)|node\s+--test"))
+            )
+            has_test_framework = bool(js_fw) or has_node_test
+            fw_label = js_fw or ("node:test" if has_node_test else "")
             fw_suggestion = ("在 package.json 的 devDependencies 中加入 vitest，"
-                             "并创建 *.test.ts 用例")
+                             "并创建 *.test.ts 用例（或使用 node --test 内置测试运行器）")
         else:
             has_pytest = self._has_dep(deps, "pytest")
             has_unittest = self._scan_content(project_path, r"import\s+unittest|from\s+unittest")
@@ -555,6 +579,13 @@ class ProjectMaturityChecker:
                 status="pass", detail="检测到 Dockerfile",
                 suggestion="", evidence="Dockerfile",
             ))
+        elif self._is_js():
+            checks.append(MaturityCheck(
+                check_id="MAT-CI-02", category="cicd", name="容器化",
+                status="not_applicable",
+                detail="Node/DSH 插件随宿主运行或经 npm 分发，未要求容器化（可选）",
+                suggestion="如需要容器化部署，可自行添加 Dockerfile",
+            ))
         else:
             checks.append(MaturityCheck(
                 check_id="MAT-CI-02", category="cicd", name="容器化",
@@ -562,17 +593,26 @@ class ProjectMaturityChecker:
                 suggestion="创建 Dockerfile 使项目可容器化部署，便于在不同环境运行",
             ))
 
+        scripts_text = self._package_scripts(project_path)
         if has_makefile:
             checks.append(MaturityCheck(
                 check_id="MAT-CI-03", category="cicd", name="任务自动化",
                 status="pass", detail="检测到 Makefile",
                 suggestion="", evidence="Makefile",
             ))
+        elif self._is_js() and scripts_text.strip():
+            checks.append(MaturityCheck(
+                check_id="MAT-CI-03", category="cicd", name="任务自动化",
+                status="pass", detail="检测到 package.json scripts",
+                suggestion="", evidence="package.json scripts",
+            ))
         else:
             checks.append(MaturityCheck(
                 check_id="MAT-CI-03", category="cicd", name="任务自动化",
                 status="warn", detail="未检测到 Makefile 或类似任务自动化文件",
-                suggestion="创建 Makefile 或使用 setup.bat 封装常用命令（测试、运行、部署）",
+                suggestion=("在 package.json 的 scripts 中添加 test / build 等常用命令"
+                            if self._is_js()
+                            else "创建 Makefile 或使用 setup.bat 封装常用命令（测试、运行、部署）"),
             ))
 
         return checks
@@ -684,6 +724,13 @@ class ProjectMaturityChecker:
                 check_id="MAT-CFG-02", category="config", name="配置模板",
                 status="pass", detail="检测到 .env.example 配置模板",
                 suggestion="", evidence=".env.example",
+            ))
+        elif self._is_js():
+            checks.append(MaturityCheck(
+                check_id="MAT-CFG-02", category="config", name="配置模板",
+                status="not_applicable",
+                detail="Node/DSH 插件用 process.env 与宿主配置机制读取参数，未要求 .env.example（可选）",
+                suggestion="如有需要，可添加 .env.example 列出可选环境变量",
             ))
         else:
             checks.append(MaturityCheck(

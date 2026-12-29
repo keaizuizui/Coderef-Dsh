@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.17** ｜ 判定层 CodeRef 6.6.17 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.18** ｜ 判定层 CodeRef 6.6.18 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.17。**
+> **当前版本 6.6.18。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -855,6 +855,16 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.18 更新（内核误报与 scope 收口：#7–#12）
+
+- **#7 `scope.json` 统一作用于 findings**：`core/scope.py` 新增 `filter_findings`，`dir/**` 规则同时覆盖目录本身（目录级 finding）；`_denoise` 汇聚前与 `_load_findings_json` 复用旧产物时都按当前 scope 过滤（项目级空 `file_path` 保留）。
+- **#8 `AGENT-SEC-37` 不再误报 `client.eval()`**：只认裸 `eval(` 与 `window/globalThis/self/global.eval(` 与 `new Function(`，对象方法 `.eval(` 不再命中。
+- **#9 `AGENT-SEC-06` 忽略字符串字面量**：用 `tokenize` 收集字符串区间，`"os.remove"` / `"os.rename"` 等数据字符串不再报 blocker，真实调用保持 blocker。
+- **#10 `AGENT-SEC-36` 识别静态可执行文件**：`process.execPath` / `process.env.X` / 常量链 + 参数数组 + 无 `shell: true` 不再报 blocker；动态命令与 `shell: true` 仍报。插件层 `known-false-positives.js` 移除整条 `AGENT-SEC-36` 种子（内核已按调用形态区分，避免遮蔽真实注入）。
+- **#11 `dead_link` 只认显式 Markdown 链接**：跳过 fenced code、行内 code 与 front-matter，不再把反引号里的模板/计划路径判死链；报告真实行号。
+- **#12 成熟度/韧性按 Node 栈判定**：`MAT-TEST-01` 识别 `node --test` 与 `node:test`；`MAT-CI-03` 识别 `package.json` scripts；Node 项目的 Dockerfile / `.env.example` 标 `not_applicable`（不计分、不进 findings）；`AGENT-RESILIENCE-*` 对 Node 项目或无 LLM 调用信号的 Python 项目整组跳过。
+- 新增测试：`test_scope_findings`（5）、`test_eval_receiver`（3）、`test_sec06_strings`（2）、`test_sec36_static_exe`（4）、`test_dead_link_markdown_only`（3）、`test_node_stack_audit`（3）。
 
 ## 6.6.17 更新（父目录工作区自动定位子项目产物）
 
