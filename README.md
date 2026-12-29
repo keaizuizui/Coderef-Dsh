@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.16** ｜ 判定层 CodeRef 6.6.16 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.17** ｜ 判定层 CodeRef 6.6.17 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.16。**
+> **当前版本 6.6.17。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -855,6 +855,12 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.17 更新（父目录工作区自动定位子项目产物）
+
+- **会话工作区是父目录（多项目）时，四态自动找到子项目的 `.coderef` 产物**：在会话工作区本身没有 `audit_findings_*.json` 时，自动下探一层子目录，找带审计产物的子项目（多个候选取产物 mtime 最新），摘要末尾标注「自动定位子项目 <名称>」，不需要用户切换工作区或手配 `projectRoot`。
+- 只在会话根（`sessionRoot` 解析为 `session`）踩空时启用发现；最多扫 200 个子目录、跳过 `node_modules` 与点开头目录；找不到仍给出 `projectRoot` 提示。
+- 新增测试：`coderef-dsh/test/probe-session-root.mjs`（5 项，含父目录自动定位与最新候选选择）。
 
 ## 6.6.16 更新（四态按当前会话工作区读产物）
 

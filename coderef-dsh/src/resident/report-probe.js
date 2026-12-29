@@ -57,6 +57,8 @@ export function createReportProbe({ projectRoot, sessionRoot, fs, log } = {}) {
   let cache = null
   /** 最近一次 refresh 用的根来源（'session' | 'config'），用于空产物时给出可操作的提示。 */
   let activeRootSource = 'config'
+  /** 自动定位到的子项目目录名（仅当会话工作区本身没有产物、从一层子目录里找到时非空）。 */
+  let activeChild = ''
   /**
    * 最近一次刷新读到的**全量** findings，供「从报告挖创新传播」用。
    *
@@ -97,6 +99,53 @@ export function createReportProbe({ projectRoot, sessionRoot, fs, log } = {}) {
       }
     }
     return { root: root(), source: 'config' }
+  }
+
+  /**
+   * 会话工作区是父目录（多项目）时，在它的一层子目录里找带审计产物的子项目。
+   * 只扫一层、最多 200 个目录；多个候选按产物 mtime 最新的那个（并列保留先出现的）。
+   * 找不到返回 null，不猜、不递归。
+   */
+  function discoverChildRoot(baseRoot) {
+    if (typeof baseRoot !== 'string' || baseRoot.trim().length === 0) return null
+    let names
+    try {
+      names = io.readdirSync(baseRoot)
+    } catch {
+      return null
+    }
+    if (!Array.isArray(names)) return null
+    let best = null
+    let checked = 0
+    for (const entry of names) {
+      const name = typeof entry === 'string' ? entry : entry?.name
+      if (typeof name !== 'string' || name.length === 0) continue
+      if (name === 'node_modules' || name.startsWith('.')) continue
+      if (++checked > 200) break
+      const child = join(baseRoot, name)
+      const dir = join(child, '.coderef')
+      let files
+      try {
+        files = io.readdirSync(dir)
+      } catch {
+        continue
+      }
+      if (!Array.isArray(files)) continue
+      let mtime = 0
+      let sawAudit = false
+      for (const file of files) {
+        const fname = typeof file === 'string' ? file : file?.name
+        if (typeof fname !== 'string' || !FILE_RE.test(fname)) continue
+        sawAudit = true
+        try {
+          const found = io.statSync(join(dir, fname))
+          mtime = Math.max(mtime, Number(found?.mtimeMs) || 0)
+        } catch { /* 不可读候选不顶掉可读候选 */ }
+      }
+      if (!sawAudit) continue
+      if (best === null || mtime > best.mtime) best = { root: child, name, mtime }
+    }
+    return best === null ? null : { root: best.root, name: best.name }
   }
 
   /** 统一的降级结果：不可用时所有数字都是 null，不臆造 0。 */
@@ -268,10 +317,23 @@ export function createReportProbe({ projectRoot, sessionRoot, fs, log } = {}) {
     lastFindings = []
     lastMatcher = null
     fpStoreError = ''
-    const resolved = resolveRoot(sessionId)
+    let resolved = resolveRoot(sessionId)
     activeRootSource = resolved.source
+    activeChild = ''
     try {
       cache = read(resolved.root)
+      // 会话工作区是父目录、自己没产物时，自动下探一层找子项目的 .coderef（不要求用户改工作区）。
+      if (!cache.available && cache.reason === '未找到审计产物' && resolved.source === 'session') {
+        const child = discoverChildRoot(resolved.root)
+        if (child !== null) {
+          const childCache = read(child.root)
+          if (childCache.available) {
+            cache = childCache
+            resolved = { root: child.root, source: resolved.source }
+            activeChild = child.name
+          }
+        }
+      }
     } catch (error) {
       cache = degraded('产物读取失败，无法判断')
       log?.warn?.(`coderef-dsh: 人话报告数据源刷新失败：${String(error?.message ?? error)}`)
@@ -313,7 +375,7 @@ export function createReportProbe({ projectRoot, sessionRoot, fs, log } = {}) {
       const reason = c?.reason ?? '尚未刷新，无法判断'
       if (reason === '未找到审计产物') {
         return activeRootSource === 'session'
-          ? '报告：尚无审计产物（当前会话工作区没有 .coderef；若体检的是子项目，请在 profile 里用 projectRoot 指定）'
+          ? '报告：尚无审计产物（当前会话工作区及下一层子目录都没有 .coderef 产物；若项目在更深层，请在 profile 里用 projectRoot 指定）'
           : '报告：尚无审计产物'
       }
       if (reason === '产物不可读，无法判断' || reason === '产物目录不可读，无法判断') {
@@ -334,12 +396,13 @@ export function createReportProbe({ projectRoot, sessionRoot, fs, log } = {}) {
       ? '，报告页还没生成'
       : c.pageState === 'stale' ? '，报告页可能已过期' : ''
     const fpNote = fpStoreError.length > 0 ? '，误报登记不可读（未应用误报过滤）' : ''
+    const childNote = activeChild.length > 0 ? `（自动定位子项目 ${activeChild}）` : ''
     if (c.timeText) {
-      return `${line}（数据 ${c.timeText}${c.fresh === false ? '，可能过期' : ''}）${pageNote}${fpNote}`
+      return `${line}（数据 ${c.timeText}${c.fresh === false ? '，可能过期' : ''}）${pageNote}${fpNote}${childNote}`
     }
     // 有 scan_ts 但解析不出时间：不能声称新鲜。
-    if (c.scanTs) return `${line}（数据可能过期）${pageNote}${fpNote}`
-    return `${line}${pageNote}${fpNote}`
+    if (c.scanTs) return `${line}（数据可能过期）${pageNote}${fpNote}${childNote}`
+    return `${line}${pageNote}${fpNote}${childNote}`
   }
 
   function status() {
