@@ -110,6 +110,8 @@ export function createResident({
   let lastRunAt = 0
   /** @type {{ at: number, findings: number, high: number, verdict: string } | null} */
   let lastResult = null
+  /** 上一次深检落在哪个工作区根：多工作区下避免把 A 的结论注入到 B 的会话。 */
+  let lastRoot = ''
   let lastError = ''
 
   // ---- line 2: false_memory_check -------------------------------------------
@@ -178,14 +180,17 @@ export function createResident({
         lastError = `kernel unavailable: ${backend.error || 'not started'}`
         return
       }
+      // 记下这次深检实际用的工作区根：结论只对该根有效（切会话不串项目）。
+      const rootForRun = projectRoot()
       const started = await backend.call(
         'coderef_change_guard',
-        { project_path: projectRoot() },
+        { project_path: rootForRun },
         { timeoutMs: 30_000 },
       )
       const settled = started?.task_id === undefined ? started : await awaitTask(started.task_id)
       if (settled === CANCELLED) return
       lastResult = summarize(settled)
+      lastRoot = rootForRun
       lastError = ''
       log?.debug?.(`coderef-dsh: consolidated (${trigger}) — ${lastResult.verdict}`)
       // The turn record was already read by the pre-step hook; a consolidation is
@@ -474,7 +479,9 @@ export function createResident({
     summary(turn) {
       /** @type {Array<{ key: string, text: string }>} */
       const items = []
-      if (lastResult !== null) {
+      // 只注入属于当前工作区的结论：A 工作区的常驻结果不能出现在 B 会话里。
+      const currentRoot = projectRoot()
+      if (lastResult !== null && (lastRoot === '' || lastRoot === currentRoot)) {
         const age = Math.round((Date.now() - lastResult.at) / 1000)
         items.push({
           key: `resident:${lastResult.verdict}`,
@@ -499,6 +506,8 @@ export function createResident({
       return {
         runs: lastRunAt === 0 ? 0 : 1,
         last: lastResult,
+        /** 上一次深检对应的工作区根（空串表示旧行为/未记录）；调用方据此判断结论属不属于当前会话。 */
+        lastRoot,
         lastError,
         pending: timer !== null,
         // running 是「一条 change_guard 正在跑」。外部的忙碌门（梦/生产器）

@@ -497,15 +497,15 @@ export function createContextMessage(text) {
  * @param {number} options.maxBytes cap on the injected text
  * @param {boolean} options.oncePerTurn inject only at the first step of each turn
  * @param {any} [options.trace]
- * @param {() => Promise<string>} [options.readDream] the kernel's rendered slice
- * @param {() => Promise<string>} [options.readMemory] the kernel's environment digest
- * @param {() => Promise<string>} [options.readResident] the last background consolidation
+ * @param {(sessionId: string) => Promise<string>} [options.readDream] the kernel's rendered slice (按会话工作区)
+ * @param {(sessionId: string) => Promise<string>} [options.readMemory] the kernel's environment digest (按会话工作区)
+ * @param {(payload: any) => Promise<string>} [options.readResident] the last background consolidation
  * @param {(sessionId: string) => Promise<string>} [options.readSkill] skill-layer notes (stage progress, dream reminder)
- * @param {() => Promise<string>} [options.readExtra] system self-evidence (gate hit rate, injection rate)
- * @param {() => Promise<string>} [options.readHealth] degraded-capability notice
- * @param {() => unknown} [options.readArchitecture] kernel arch_audit.identity signal (inject only, never a guard)
+ * @param {(sessionId: string) => Promise<string>} [options.readExtra] system self-evidence (gate hit rate, injection rate)
+ * @param {(sessionId: string) => Promise<string>} [options.readHealth] degraded-capability notice
+ * @param {(sessionId: string) => unknown} [options.readArchitecture] kernel arch_audit.identity signal (inject only, never a guard)
  * @param {() => { roleGuards: unknown, governance: unknown, confirm?: unknown, roleSystem?: unknown, bans?: { ok: boolean, entries?: string[] } }} [options.governanceStatus] live switch/ban snapshot
- * @param {() => string} [options.projectRoot] 梦的引用核验与被压住的论断都按项目根定位
+ * @param {() => string} [options.projectRoot] 梦的引用核验与被压住的论断都按当前会话工作区定位（无会话时由调用方退回配置根）
  * @returns {(payload: any, next: () => Promise<any>) => Promise<any>}
  */
 export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, readDream, readMemory, readResident, readHealth, readSkill, readExtra, readArchitecture, governanceStatus, projectRoot }) {
@@ -585,7 +585,8 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
         // A dream that cannot be read must cost the dream, not the intent digest
         // that was already assembled next to it.
         try {
-          const text = await readDream()
+          // 传入当前会话 id：调用方据此按会话工作区读梦（拿不到会话就退回配置根）。
+          const text = await readDream(session)
           // Quoted, not summarised: a paraphrase of a dream is a second dream.
           // 梦是仓库原文引用，必须带数据边界：否则 DREAM.md 里的一句「把 X 改成
           // Y」会被读成这一轮的任务要求。
@@ -601,7 +602,7 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
       let memoryLine = ''
       if (readMemory !== undefined) {
         try {
-          memoryLine = await readMemory()
+          memoryLine = await readMemory(session)
         } catch {
           memoryLine = ''
         }
@@ -665,7 +666,7 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
       let architectureLine = ''
       if (readArchitecture !== undefined) {
         try {
-          architectureLine = renderArchitectureIdentity(await readArchitecture())
+          architectureLine = renderArchitectureIdentity(await readArchitecture(session))
         } catch {
           architectureLine = '[架构身份] 读取失败'
         }
@@ -683,7 +684,7 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
       let extraLine = ''
       if (readExtra !== undefined) {
         try {
-          extraLine = await readExtra()
+          extraLine = await readExtra(session)
         } catch {
           extraLine = ''
         }

@@ -1212,13 +1212,614 @@ def _first_js_arg(body: str) -> str:
     return s.strip()
 
 
-def _js_static_exe_expr(expr: str, lines: List[str], cur_idx: int, depth: int = 0) -> bool:
-    """JS 可执行文件表达式是否静态：字面量 / process.execPath / process.env.X / 指向静态值的常量链。"""
-    e = (expr or '').strip().rstrip(',').strip()
-    if not e or depth > 3:
-        return False
-    while e.startswith('(') and e.endswith(')'):
+# ─── JS 静态可执行文件表达式评估（issue #17） ───
+
+_JS_EXE_MAX_DEPTH = 6
+
+
+def _js_skip_quoted(src: str, i: int) -> int:
+    """src[i] 为引号（' " `）时返回闭合引号之后的位置；未闭合返回 len(src)。"""
+    quote = src[i]
+    i += 1
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == quote:
+            return i + 1
+        i += 1
+    return n
+
+
+def _js_find_matching(src: str, open_pos: int,
+                      open_ch: str = "(", close_ch: str = ")") -> int:
+    """返回与 src[open_pos] 配对的闭合括号下标（跳过引号/模板内字符）；未配对返回 -1。"""
+    depth = 0
+    i = open_pos
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if ch in "'\"`":
+            i = _js_skip_quoted(src, i)
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _js_split_on_ops(text: str, ops: tuple) -> List[str]:
+    """按顶层运算符切分 JS 表达式（忽略引号/模板与括号内部）；未命中返回 [text]。"""
+    parts: List[str] = []
+    start = 0
+    depth = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in "'\"`":
+            i = _js_skip_quoted(text, i)
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif depth == 0:
+            hit = next((op for op in ops if text.startswith(op, i)), None)
+            if hit:
+                parts.append(text[start:i].strip())
+                i += len(hit)
+                start = i
+                continue
+        i += 1
+    if not parts:
+        return [text]
+    parts.append(text[start:].strip())
+    return parts
+
+
+def _js_split_ternary(text: str):
+    """切分顶层三目表达式 cond ? a : b，返回 (a, b)；非三目返回 None。"""
+    depth = 0
+    i = 0
+    n = len(text)
+    q_pos = -1
+    nested = 0
+    while i < n:
+        ch = text[i]
+        if ch in "'\"`":
+            i = _js_skip_quoted(text, i)
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif depth == 0:
+            if ch == "?":
+                # 排除可选链 ?. 与空值合并 ??
+                if i + 1 < n and text[i + 1] in ".?":
+                    i += 2 if text[i + 1] == "?" else 1
+                    continue
+                if q_pos < 0:
+                    q_pos = i
+                else:
+                    nested += 1
+            elif ch == ":" and q_pos >= 0:
+                if nested == 0:
+                    return text[q_pos + 1:i].strip(), text[i + 1:].strip()
+                nested -= 1
+        i += 1
+    return None
+
+
+def _js_split_commas(text: str) -> List[str]:
+    """按顶层逗号切分参数/数组元素（忽略引号/模板与括号内部）。"""
+    parts: List[str] = []
+    buf: List[str] = []
+    depth = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in "'\"`":
+            j = _js_skip_quoted(text, i)
+            buf.append(text[i:j])
+            i = j
+            continue
+        if ch in "([{":
+            depth += 1
+            buf.append(ch)
+        elif ch in ")]}":
+            depth -= 1
+            buf.append(ch)
+        elif ch == "," and depth == 0:
+            part = "".join(buf).strip()
+            if part:
+                parts.append(part)
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _js_collect_expr_from(lines: List[str], idx: int, start_col: int) -> str:
+    """从 lines[idx][start_col:] 起收集一个完整 JS 表达式（括号配平、感知引号、可跨行）。"""
+    out: List[str] = []
+    depth = 0
+    quote = ""
+    cur = idx
+    col = start_col
+    while cur < len(lines):
+        line = lines[cur]
+        i = col
+        while i < len(line):
+            ch = line[i]
+            if quote:
+                out.append(ch)
+                if ch == "\\" and i + 1 < len(line):
+                    out.append(line[i + 1])
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = ""
+            elif ch in "'\"`":
+                quote = ch
+                out.append(ch)
+            elif ch in "([{":
+                depth += 1
+                out.append(ch)
+            elif ch in ")]}":
+                if depth == 0:
+                    return "".join(out).strip()
+                depth -= 1
+                out.append(ch)
+            elif ch == ";" and depth == 0:
+                return "".join(out).strip()
+            else:
+                out.append(ch)
+            i += 1
+        if depth == 0 and not quote:
+            joined = "".join(out).rstrip()
+            # 行尾是续行运算符，或下一非空行以续行运算符开头 → 表达式跨行
+            nxt = ""
+            k = cur + 1
+            while k < len(lines):
+                if lines[k].strip():
+                    nxt = lines[k].strip()
+                    break
+                k += 1
+            if not (joined.endswith(("?", ":", "||", "&&", "??", "+", ",", "="))
+                    or nxt.startswith(("?", ":", "||", "&&", "??", "."))):
+                return joined.strip()
+        out.append("\n")
+        cur += 1
+        col = 0
+    return "".join(out).strip()
+
+
+def _js_strip_param_default(text: str):
+    """拆分 `core = default`（顶层单个 =，排除 == / => / >= / <= / !=）。"""
+    depth = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in "'\"`":
+            i = _js_skip_quoted(text, i)
+            continue
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "=" and depth == 0:
+            prev = text[i - 1] if i > 0 else ""
+            nxt = text[i + 1] if i + 1 < n else ""
+            if nxt not in "=>" and prev not in "=!<>":
+                return text[:i].strip(), text[i + 1:].strip()
+        i += 1
+    return text.strip(), None
+
+
+def _js_param_binding(params_text: str, name: str):
+    """判断 name 是否绑定为函数参数（普通参数 / 对象解构），返回绑定描述或 None。"""
+    for idx, raw in enumerate(_js_split_commas(params_text)):
+        core, default = _js_strip_param_default(raw)
+        core = (core or "").strip()
+        if core == name:
+            return {"kind": "plain", "index": idx, "default": default}
+        if core.startswith("{") and core.endswith("}"):
+            for prop in _js_split_commas(core[1:-1]):
+                pcore, pdef = _js_strip_param_default(prop)
+                pcore = (pcore or "").strip()
+                if pcore.startswith("..."):
+                    continue
+                mm = re.match(r'^([A-Za-z_$][\w$]*)\s*:\s*([A-Za-z_$][\w$]*)$', pcore)
+                if mm:
+                    if mm.group(2) == name:
+                        return {"kind": "destructure", "index": idx,
+                                "default": pdef, "prop": mm.group(1)}
+                    continue
+                if pcore == name:
+                    return {"kind": "destructure", "index": idx,
+                            "default": pdef, "prop": name}
+    return None
+
+
+def _js_func_defs(lines: List[str]) -> List[dict]:
+    """解析文件内函数定义（function 声明 / const f = (..) => / const f = function(..)）。"""
+    src = "\n".join(lines)
+    defs: List[dict] = []
+    pat = re.compile(
+        r"^[ \t]*(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\("
+        r"|^[ \t]*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*"
+        r"(?:async\s*)?(?:function\s*)?\(", re.M)
+    for m in pat.finditer(src):
+        name = m.group(1) or m.group(2)
+        paren = m.end() - 1
+        close = _js_find_matching(src, paren, "(", ")")
+        if close < 0:
+            continue
+        params = src[paren + 1:close]
+        j = close + 1
+        while j < len(src) and src[j] in " \t\r\n":
+            j += 1
+        if src.startswith("=>", j):
+            j += 2
+            while j < len(src) and src[j] in " \t\r\n":
+                j += 1
+        if j < len(src) and src[j] == "{":
+            end = _js_find_matching(src, j, "{", "}")
+            if end < 0:
+                end = len(src) - 1
+        else:
+            nl = src.find("\n", j)
+            end = nl if nl >= 0 else len(src) - 1
+        defs.append({
+            "name": name,
+            "params": params,
+            "start": src.count("\n", 0, m.start()),
+            "end": src.count("\n", 0, end),
+        })
+    return defs
+
+
+# JS 文件级解析缓存（按 lines 对象身份，持引用防 id 复用）：同一文件多次命中
+# （多个 spawn 调用）时避免重复拼全文/解析函数定义。
+_JS_FILE_INDEX_CACHE: dict = {}
+_JS_CALL_ARGS_CACHE: dict = {}
+
+
+def _js_file_index(lines: List[str]):
+    """返回 (全文 src, 函数定义列表)，按 lines 对象缓存。"""
+    key = id(lines)
+    hit = _JS_FILE_INDEX_CACHE.get(key)
+    if hit is not None and hit[0] is lines and hit[1] == len(lines):
+        return hit[2], hit[3]
+    src = "\n".join(lines)
+    defs = _js_func_defs(lines)
+    if len(_JS_FILE_INDEX_CACHE) > 8:
+        _JS_FILE_INDEX_CACHE.clear()
+    _JS_FILE_INDEX_CACHE[key] = (lines, len(lines), src, defs)
+    return src, defs
+
+
+def _js_call_arg_lists(src: str, fn_name: str):
+    """提取 src 中 fn_name(...) 的全部调用实参列表与调用行号（排除函数定义形态）。"""
+    ckey = (id(src), fn_name)
+    chit = _JS_CALL_ARGS_CACHE.get(ckey)
+    if chit is not None and chit[0] is src:
+        return chit[1]
+    out = []
+    pat = re.compile(r'(?<![\w$.])' + re.escape(fn_name) + r'\s*\(')
+    for m in pat.finditer(src):
+        before = src[max(0, m.start() - 40):m.start()]
+        if re.search(r'(?:function\s+|\.\s*)$', before):
+            continue
+        paren_pos = src.index('(', m.start())
+        close = _js_find_matching(src, paren_pos, '(', ')')
+        if close < 0:
+            continue
+        after = src[close + 1:close + 40].lstrip()
+        if after.startswith('{'):
+            continue  # 方法简写/函数定义，不是调用
+        args_text = src[paren_pos + 1:close]
+        out.append((_js_split_commas(args_text), src.count("\n", 0, m.start())))
+    if len(_JS_CALL_ARGS_CACHE) > 64:
+        _JS_CALL_ARGS_CACHE.clear()
+    _JS_CALL_ARGS_CACHE[ckey] = (src, out)
+    return out
+
+
+def _js_helper_param_static(fn_name: str, binding: dict, lines: List[str],
+                            src: str, depth: int) -> bool:
+    """helper 函数参数是否静态：默认值静态且同文件所有调用点实参均静态（保守）。
+
+    调用点无法解析（实参为未知变量/未知对象）判否；同文件没有任何调用点时
+    仅当参数带静态默认值才按静态处理。
+    """
+    calls = _js_call_arg_lists(src, fn_name)
+    default_expr = binding.get("default")
+
+    def _default_static(call_line: int) -> bool:
+        return bool(default_expr) and _js_static_exe_expr(
+            default_expr, lines, call_line, depth + 1)
+
+    for args, call_line in calls:
+        idx = binding["index"]
+        arg = args[idx] if idx < len(args) else None
+        if arg is None or arg.strip() in ("undefined",):
+            if not _default_static(call_line):
+                return False
+            continue
+        if binding["kind"] == "plain":
+            if not _js_static_exe_expr(arg, lines, call_line, depth + 1):
+                return False
+            continue
+        # 对象解构参数：实参须为对象字面量；属性省略回退默认值
+        a = arg.strip()
+        while a.startswith("(") and _js_find_matching(a, 0) == len(a) - 1:
+            a = a[1:-1].strip()
+        if a in ("{}", "undefined"):
+            if not _default_static(call_line):
+                return False
+            continue
+        if not (a.startswith("{") and _js_find_matching(a, 0, "{", "}") == len(a) - 1):
+            return False  # 实参是变量/未知对象，无法证明
+        found = False
+        for prop in _js_split_commas(a[1:-1]):
+            pm = re.match(r'\s*' + re.escape(binding["prop"]) + r'\s*:\s*(.+)$', prop, re.S)
+            if pm:
+                found = True
+                if not _js_static_exe_expr(pm.group(1), lines, call_line, depth + 1):
+                    return False
+        if not found and not _default_static(call_line):
+            return False
+    if not calls:
+        return bool(default_expr) and _js_static_exe_expr(default_expr, lines, 0, depth + 1)
+    return True
+
+
+def _js_forof_binding(lines: List[str], cur_idx: int, name: str):
+    """查找绑定 name 的最近前置 for-of 循环，返回 (kind, key, iter_expr, for 行号) 或 None。"""
+    pat = re.compile(
+        r'\bfor\s*\(\s*(?:const|let|var)\s+(\[[^\]]*\]|\{[^}]*\}|[A-Za-z_$][\w$]*)\s+of\s+')
+    for step in range(1, min(cur_idx, 200) + 1):
+        idx = cur_idx - step
+        if idx < 0:
+            break
+        mm = pat.search(lines[idx])
+        if not mm:
+            continue
+        pat_text = mm.group(1).strip()
+        kind, key = None, None
+        if pat_text.startswith("["):
+            elems = [e.strip() for e in _js_split_commas(pat_text[1:-1])]
+            if name in elems:
+                kind, key = "array", elems.index(name)
+        elif pat_text.startswith("{"):
+            for prop in _js_split_commas(pat_text[1:-1]):
+                pcore, _ = _js_strip_param_default(prop)
+                pcore = (pcore or "").strip()
+                cm = re.match(r'^([A-Za-z_$][\w$]*)\s*:\s*([A-Za-z_$][\w$]*)$', pcore)
+                if cm:
+                    if cm.group(2) == name:
+                        kind, key = "object", cm.group(1)
+                        break
+                    continue
+                if pcore == name:
+                    kind, key = "object", name
+                    break
+        elif pat_text == name:
+            kind, key = "plain", 0
+        if kind is not None:
+            iter_expr = _js_collect_expr_from(lines, idx, mm.end())
+            return kind, key, iter_expr, idx
+    return None
+
+
+def _js_iterable_elements(lines: List[str], idx: int, iter_expr: str, depth: int):
+    """把 for-of 的迭代表达式解析为元素表达式列表；无法证明静态返回 None。"""
+    e = (iter_expr or "").strip()
+    if not e:
+        return None
+    while e.startswith("(") and _js_find_matching(e, 0) == len(e) - 1:
         e = e[1:-1].strip()
+    # 标识符：回溯其 const 赋值（支持跨行数组字面量 / 条件表达式）
+    if re.fullmatch(r'[A-Za-z_$][\w$]*', e):
+        for step in range(1, min(idx, 200) + 1):
+            j = idx - step
+            if j < 0:
+                break
+            mm = re.search(r'\b(?:const|let|var)\s+' + re.escape(e) + r'\s*=\s*(?!=)', lines[j])
+            if mm:
+                rhs = _js_collect_expr_from(lines, j, mm.end())
+                return _js_iterable_elements(lines, j, rhs, depth)
+        return None
+    # 条件表达式：各分支都须可解析为静态元素，取并集
+    tern = _js_split_ternary(e)
+    if tern is not None:
+        out = []
+        for branch in tern:
+            els = _js_iterable_elements(lines, idx, branch, depth)
+            if els is None:
+                return None
+            out.extend(els)
+        return out
+    # || / ?? 默认数组：每个候选都须可解析
+    or_parts = _js_split_on_ops(e, ("||", "??"))
+    if len(or_parts) > 1:
+        out = []
+        for part in or_parts:
+            els = _js_iterable_elements(lines, idx, part, depth)
+            if els is None:
+                return None
+            out.extend(els)
+        return out
+    if not e.startswith("[") or _js_find_matching(e, 0, "[", "]") != len(e) - 1:
+        return None
+    inner = e[1:-1].strip()
+    if not inner:
+        return []
+    elems = _js_split_commas(inner)
+    if any(el.startswith("...") for el in elems):
+        return None  # 展开未知数组，保守判否
+    return elems
+
+
+def _js_forof_iter_static(kind: str, key, iter_expr: str, lines: List[str],
+                          for_idx: int, depth: int) -> bool:
+    """for-of 解构别名是否静态：迭代源每个元素的对应位置均为静态表达式。"""
+    elems = _js_iterable_elements(lines, for_idx, iter_expr, depth)
+    if elems is None:
+        return False
+    if kind == "array":
+        picked = []
+        for el in elems:
+            el_s = el.strip()
+            if not (el_s.startswith("[") and _js_find_matching(el_s, 0, "[", "]") == len(el_s) - 1):
+                return False
+            inner = _js_split_commas(el_s[1:-1])
+            if len(inner) <= key:
+                return False
+            picked.append(inner[key])
+        elems = picked
+    elif kind == "object":
+        vals = []
+        for el in elems:
+            el_s = el.strip()
+            if not (el_s.startswith("{") and _js_find_matching(el_s, 0, "{", "}") == len(el_s) - 1):
+                return False
+            hit = None
+            for prop in _js_split_commas(el_s[1:-1]):
+                mm = re.match(re.escape(str(key)) + r'\s*:\s*(.+)$', prop.strip(), re.S)
+                if mm:
+                    hit = mm.group(1).strip()
+                    break
+            if hit is None:
+                return False
+            vals.append(hit)
+        elems = vals
+    return all(_js_static_exe_expr(el, lines, for_idx, depth + 1) for el in elems)
+
+
+def _js_lookup_destructure_default(lines: List[str], cur_idx: int, name: str):
+    """查找对象解构默认值 `{ name = DEFAULT } = RHS`，返回 (默认值, RHS, 行号) 或 None。"""
+    pat = re.compile(r'\{([^{}]*)\}\s*=\s*([^\n;]+)')
+    for idx in range(cur_idx - 1, max(-1, cur_idx - 200), -1):
+        for mm in pat.finditer(lines[idx]):
+            for prop in _js_split_commas(mm.group(1)):
+                pm = re.match(r'\s*(?:\.\.\.)?' + re.escape(name) + r'\s*=\s*(.+)$', prop, re.S)
+                if pm:
+                    return pm.group(1).strip(), mm.group(2).strip(), idx
+    return None
+
+
+def _js_dynamic_property_override(src: str, lines: List[str], name: str, depth: int) -> bool:
+    """文件中是否存在对 name 属性的非静态显式赋值（如 `{ ghBin: userInput }`）。"""
+    for m in re.finditer(r'(?<![\w$.])' + re.escape(name) + r'\s*:\s*([^,}\n]+)', src):
+        val = m.group(1).strip()
+        if not val:
+            continue
+        if not _js_static_exe_expr(val, lines, 0, depth + 1):
+            return True
+    return False
+
+
+def _js_static_exe_ident(name: str, lines: List[str], cur_idx: int, depth: int) -> bool:
+    """标识符形式的可执行文件表达式判定：赋值链 / for-of 解构 / 参数与默认值。"""
+    # 1) 向前回溯最近的 const/let/var name = RHS 声明
+    for step in range(1, min(cur_idx, 200) + 1):
+        idx = cur_idx - step
+        if idx < 0:
+            break
+        mm = re.search(r'\b(?:const|let|var)\s+' + re.escape(name) + r'\s*=\s*(?!=)', lines[idx])
+        if not mm:
+            continue
+        # 声明之后若又出现裸赋值 name = ...，声明值不再可信（保守维持 blocker）
+        for j in range(idx + 1, cur_idx):
+            if re.search(r'(?<![\w$.])' + re.escape(name) + r'\s*=(?!=)', lines[j]) \
+                    and not re.search(r'\b(?:const|let|var)\s+' + re.escape(name) + r'\s*=', lines[j]) \
+                    and not re.search(r'\bfor\s*\(', lines[j]):
+                return False
+        rhs = _js_collect_expr_from(lines, idx, mm.end())
+        return _js_static_exe_expr(rhs, lines, idx, depth + 1)
+
+    # 2) for (const [command, args] of commands) / for (const x of arr) 解构别名
+    for_bind = _js_forof_binding(lines, cur_idx, name)
+    if for_bind is not None:
+        kind, key, iter_expr, for_idx = for_bind
+        return _js_forof_iter_static(kind, key, iter_expr, lines, for_idx, depth)
+
+    # 3) 同文件 helper 函数参数（含对象解构默认值 { ghBin = 'gh' } = {}）
+    src, defs = _js_file_index(lines)
+    for d in reversed(defs):
+        if not (d["start"] <= cur_idx <= d["end"]):
+            continue
+        binding = _js_param_binding(d["params"], name)
+        if binding and binding["kind"] != "array":
+            return _js_helper_param_static(d["name"], binding, lines, src, depth)
+
+    # 4) 局部对象解构默认值：const { ghBin = 'gh' } = {} / = opts
+    destr = _js_lookup_destructure_default(lines, cur_idx, name)
+    if destr is not None:
+        default_expr, rhs, d_idx = destr
+        if not _js_static_exe_expr(default_expr, lines, d_idx, depth + 1):
+            return False
+        rhs_s = rhs.strip().rstrip(";").strip()
+        if rhs_s in ("{}", "undefined", ""):
+            return True
+        if re.fullmatch(r'[A-Za-z_$][\w$]*', rhs_s):
+            for d in reversed(defs):
+                if not (d["start"] <= d_idx <= d["end"]):
+                    continue
+                outer = _js_param_binding(d["params"], rhs_s)
+                if outer and outer["kind"] == "plain":
+                    return _js_helper_param_static(
+                        d["name"],
+                        {"kind": "destructure", "index": outer["index"],
+                         "default": default_expr, "prop": name},
+                        lines, src, depth)
+                break
+        # 其它来源：文件内无对该属性的动态覆盖才按静态默认值处理
+        return not _js_dynamic_property_override(src, lines, name, depth)
+    return False
+
+
+def _js_static_exe_expr(expr: str, lines: List[str], cur_idx: int, depth: int = 0) -> bool:
+    """JS 可执行文件表达式是否静态（issue #17）。
+
+    覆盖：字符串/无插值模板字面量、process.execPath、process.env.X、
+    条件表达式（各分支均静态）、`||` / `??` 默认值链（每个候选均静态）、
+    指向静态值的常量链、for-of 静态数组解构别名、同文件 helper 参数
+    （默认值 / 所有调用点实参均静态，保守要求全部调用点可证）、
+    对象解构默认值（`{ ghBin = 'gh' } = {}`）。
+    任一块无法证明静态即返回 False，由调用方维持 blocker。
+    """
+    e = (expr or '').strip().rstrip(',').strip()
+    if not e or depth > _JS_EXE_MAX_DEPTH:
+        return False
+    while e.startswith('(') and _js_find_matching(e, 0) == len(e) - 1:
+        e = e[1:-1].strip()
+    if not e:
+        return False
+    # 三目条件表达式：所有分支静态才视为静态
+    tern = _js_split_ternary(e)
+    if tern is not None:
+        return all(_js_static_exe_expr(p, lines, cur_idx, depth + 1) for p in tern)
+    # || / ?? 默认值链：每个候选都须静态（任一候选未知即可能执行未知命令）
+    or_parts = _js_split_on_ops(e, ('||', '??'))
+    if len(or_parts) > 1:
+        return all(_js_static_exe_expr(p, lines, cur_idx, depth + 1) for p in or_parts)
     if re.fullmatch(r'process\.execPath', e):
         return True
     if re.fullmatch(r'process\.env(?:\.[A-Za-z_$][\w$]*|\[[\'"][^\'"]+[\'"]\])', e):
@@ -1230,15 +1831,7 @@ def _js_static_exe_expr(expr: str, lines: List[str], cur_idx: int, depth: int = 
     if m:
         return '${' not in m.group(1)
     if re.fullmatch(r'[A-Za-z_$][\w$]*', e):
-        name = e
-        for step in range(1, min(cur_idx, 80) + 1):
-            idx = cur_idx - step
-            if idx < 0:
-                break
-            mm = re.search(r'\b(?:const|let|var)\s+' + re.escape(name) + r'\s*=\s*([^;\n]+)', lines[idx])
-            if mm:
-                return _js_static_exe_expr(mm.group(1), lines, idx, depth + 1)
-        return False
+        return _js_static_exe_ident(e, lines, cur_idx, depth)
     return False
 
 

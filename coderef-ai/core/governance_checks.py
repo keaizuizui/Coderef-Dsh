@@ -245,6 +245,9 @@ def _doc_value_is_placeholder(value: str) -> bool:
         v = v[1:-1].strip()
     if not v:
         return True
+    # 省略号占位：sk-lf-... / ... / 待填写…
+    if "..." in v or "…" in v:
+        return True
     lv = v.lower()
     # 变量引用/角括号占位：<your-api-key> / ${VAR} / $VAR / {{VAR}}
     if re.fullmatch(r'<[^<>]*>|\$\{[^}]*\}|\$[A-Za-z_]\w*|\{\{[^}]*\}\}', v):
@@ -276,6 +279,97 @@ def _doc_placeholder(line: str) -> bool:
                  r'example|dummy|sample|todo|fixme|<[A-Za-z_>-]+>|`<[^`]+>`)\s*$', line.strip()):
         return True
     return False
+
+
+# 讨论/否定/历史回顾语境词：文档在说明"曾误报"、"不要写入"或"仅测试用"时，
+# 并不是在引导用户把密钥落盘，不能按操作指引上报。
+_DOC_DISCUSSION_RE = re.compile(
+    r'(误判|误报|误命中|假阳性|不要|禁止|不得|严禁|切勿|避免|仅测试|只用于测试|测试占位|'
+    r'false\s+positive|misreport|never|do\s+not|don\'t|must\s+not|avoid|'
+    r'test\s+only|only\s+for\s+test|placeholder)',
+    re.IGNORECASE)
+
+# 占位符/示例词（值内部出现即不是真实可复制的密钥）
+_DOC_PLACEHOLDER_TOKEN_RE = re.compile(
+    r'(xxx|your[-_]|placeholder|example|changeme|replace[-_]?me|dummy|sample|'
+    r'redacted|masked|todo|fixme|fake|mock)', re.IGNORECASE)
+
+
+def _doc_is_env_presence_check(line: str) -> bool:
+    """环境变量存在性检查（如 `[ -n "$LANGFUSE_SECRET_KEY" ]` / `test -n`）不是写入凭据。"""
+    if re.search(r'\[\s*!?\s*-[nz]\s+["\']?\$\{?[A-Za-z_]', line):
+        return True
+    if re.search(r'\btest\s+-[nz]\s+["\']?\$\{?[A-Za-z_]', line):
+        return True
+    if re.search(r'\$\{[A-Z_][A-Z0-9_]*[:+\-?=]', line):
+        return True
+    if re.search(r'(?i)\b(?:presence[- ]only|only\s+checks?\s+(?:for\s+)?presence|existence\s+check)\b', line):
+        return True
+    return False
+
+
+def _doc_value_looks_real_secret(value: str) -> bool:
+    """判断文档中的取值是否为「可复制的高熵密钥字面量」。
+
+    保守实现：占位符（`...` / `<...>` / `xxx` / `your_xxx` / 纯变量名 / 纯小写词）、
+    过短或低熵串一律不算真实密钥；只有足够长、字母数字混合且字符足够多样的
+    字面量才视为真实密钥。宁可少报占位符，也不放过真实高熵密钥。
+    """
+    v = str(value or "").strip().strip("'\"`").strip()
+    v = re.sub(r'[,;。；)）\]]+$', '', v).strip()
+    if len(v) < 16:
+        return False
+    # 省略号/角括号/模板占位/变量引用
+    if "..." in v or "…" in v or any(ch in v for ch in "<>{}"):
+        return False
+    if v.startswith("$") or _doc_value_is_placeholder(v):
+        return False
+    lv = v.lower()
+    if _DOC_PLACEHOLDER_TOKEN_RE.search(lv):
+        return False
+    # 纯小写词 / 纯大写单词 / 环境变量名
+    if re.fullmatch(r'[a-z]+', v) or re.fullmatch(r'[A-Z][A-Z0-9_]+', v):
+        return False
+    # 需同时含字母与数字，且字符种类足够多（低熵串不算）
+    if not re.search(r'[A-Za-z]', v) or not re.search(r'\d', v):
+        return False
+    if len(set(v)) < 8:
+        return False
+    return True
+
+
+def _doc_value_is_strong_secret(value: str) -> bool:
+    """强高熵密钥（长随机串，大小写+数字混合）：即使出现在讨论语境里也仍然上报。"""
+    v = str(value or "").strip().strip("'\"`").strip()
+    return (len(v) >= 24 and len(set(v)) >= 12
+            and any(c.islower() for c in v)
+            and any(c.isupper() for c in v)
+            and any(c.isdigit() for c in v))
+
+
+def _doc_matched_secret_value(line: str, match) -> str:
+    """从正则命中处提取疑似密钥字面量：赋值语句取等号右侧值，独立 token 取命中本身。"""
+    matched = match.group(0)
+    if "=" in matched or ":" in matched:
+        m = re.search(r'[:=]\s*["\']?([^\s"\'`#;,)\]}]+)', line[match.start():])
+        if m:
+            return m.group(1)
+    return matched
+
+
+def _doc_line_has_real_secret(line: str) -> bool:
+    """行内是否真的给出了可复制的高熵密钥字面量（占位符/变量名/普通长词不算）。"""
+    for m in re.finditer(r'[A-Za-z0-9_\-]{16,}', line):
+        if _doc_value_looks_real_secret(m.group(0)):
+            return True
+    return False
+
+
+def _doc_in_discussion_context(lines: List[str], idx: int, radius: int = 2) -> bool:
+    """同行或邻近上下文是否处于讨论/否定/历史回顾语境（如说明历史误报）。"""
+    start = max(0, idx - radius)
+    context = "\n".join(lines[start:idx + radius + 1])
+    return bool(_DOC_DISCUSSION_RE.search(context))
 
 
 def _doc_violation(rule_id, rule_name, severity, detail, fpath, lineno, line) -> GovernanceViolation:
@@ -1067,30 +1161,60 @@ def _scan_doc_secrets(project_path: str) -> List[GovernanceViolation]:
             fpath = os.path.join(root, f)
             try:
                 with open(fpath, "r", encoding="utf-8", errors="ignore") as fh:
-                    for lineno, line in enumerate(fh, 1):
-                        for pattern, rule_id, rule_name, severity, detail in DOC_SECRET_PATTERNS:
-                            if pattern.search(line):
-                                # 占位符/示例配置（=your_key_here）=<your_key> 等不报
-                                if _doc_placeholder(line):
-                                    continue
-                                violations.append(_doc_violation(
-                                    rule_id, rule_name, severity, detail, fpath, lineno, line))
-                        for pattern, rule_id, rule_name, severity, detail in DOC_ENV_CRED_PATTERNS:
-                            if pattern.search(line):
-                                if _doc_placeholder(line):
-                                    continue
-                                violations.append(_doc_violation(
-                                    rule_id, rule_name, severity, detail, fpath, lineno, line))
-                        for pattern, rule_name, severity, detail in GOV_BYPASS_PATTERNS:
-                            if pattern.search(line):
-                                violations.append(_doc_violation(
-                                    "IRON-GOV-01", rule_name, severity, detail, fpath, lineno, line))
-                        for pattern, rule_id, rule_name, severity, detail in DOC_CLAIM_PATTERNS:
-                            if pattern.search(line):
-                                violations.append(_doc_violation(
-                                    rule_id, rule_name, severity, detail, fpath, lineno, line))
+                    doc_lines = fh.readlines()
             except (OSError, IOError, UnicodeDecodeError):
-                pass
+                continue
+            seen = set()
+            for idx, line in enumerate(doc_lines):
+                lineno = idx + 1
+                discussion = _doc_in_discussion_context(doc_lines, idx)
+                presence_only = _doc_is_env_presence_check(line)
+                # 1) 文档明文密钥赋值：只有真实可复制的高熵字面量才报；
+                #    占位符（sk-lf-... / <...> / xxx / your_xxx）、纯变量名、
+                #    纯小写词、低熵短串一律跳过。
+                for pattern, rule_id, rule_name, severity, detail in DOC_SECRET_PATTERNS:
+                    m = pattern.search(line)
+                    if not m:
+                        continue
+                    value = _doc_matched_secret_value(line, m)
+                    if not _doc_value_looks_real_secret(value):
+                        continue
+                    # 讨论语境里的弱候选不算真实泄露；强高熵密钥（真实可复制）仍上报
+                    if discussion and not _doc_value_is_strong_secret(value):
+                        continue
+                    key = (lineno, rule_id, rule_name)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    violations.append(_doc_violation(
+                        rule_id, rule_name, severity, detail, fpath, lineno, line))
+                # 2) 引导密钥写入凭据文件（.env 等）：只有文档真的给出可复制的高熵
+                #    密钥字面量时才报。通用说明（"在 shell 或 .env 设置凭据"）、
+                #    环境变量存在性检查（[ -n "$X" ]）、占位符与历史误报讨论均不报。
+                if not presence_only:
+                    for pattern, rule_id, rule_name, severity, detail in DOC_ENV_CRED_PATTERNS:
+                        if not pattern.search(line):
+                            continue
+                        if not _doc_line_has_real_secret(line):
+                            continue
+                        if discussion and not any(
+                                _doc_value_is_strong_secret(tok)
+                                for tok in re.findall(r'[A-Za-z0-9_\-]{16,}', line)):
+                            continue
+                        key = (lineno, rule_id, rule_name)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        violations.append(_doc_violation(
+                            rule_id, rule_name, severity, detail, fpath, lineno, line))
+                for pattern, rule_name, severity, detail in GOV_BYPASS_PATTERNS:
+                    if pattern.search(line):
+                        violations.append(_doc_violation(
+                            "IRON-GOV-01", rule_name, severity, detail, fpath, lineno, line))
+                for pattern, rule_id, rule_name, severity, detail in DOC_CLAIM_PATTERNS:
+                    if pattern.search(line):
+                        violations.append(_doc_violation(
+                            rule_id, rule_name, severity, detail, fpath, lineno, line))
     return violations
 
 

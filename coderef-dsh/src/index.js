@@ -40,7 +40,7 @@ import { buildRetrofitSignTool } from './tools/declarations/retrofit-sign.js'
 import { buildGovConfirmTool } from './tools/declarations/gov-confirm-tool.js'
 import { createCanvasAnnotateTool } from './tools/declarations/canvas-annotate.js'
 import { CANVAS_ROUTE_PATH, registerCanvasRoute } from './canvas/route.js'
-import { createSessionRootResolver } from './canvas/session-root.js'
+import { createWorkspaceScope, sessionIdOf } from './workspace-root.js'
 import { CONFIG_ROUTE_PATH, registerConfigRoute } from './config-route.js'
 import { readSettings } from './config-store.js'
 import { buildAssetChainTool } from './tools/declarations/asset-chain-tool.js'
@@ -192,8 +192,12 @@ export function auditTaskOutcome(status) {
  * }} config
  */
 export function createScorecardRefresher({ projectRoot, backend, autoAudit, scanTs, io = { readFileSync }, log, timeoutMs = 60_000 }) {
-  const base = typeof projectRoot === 'function' ? projectRoot() : projectRoot
-  const cardPath = join(String(base ?? ''), '.coderef', 'scorecard.json')
+  // 根按每次刷新解析（可能跟随当前会话工作区）；不把启动时的值锁死在闭包里。
+  const baseRoot = () => {
+    const value = typeof projectRoot === 'function' ? projectRoot() : projectRoot
+    return typeof value === 'string' ? value : ''
+  }
+  const cardPath = () => join(baseRoot(), '.coderef', 'scorecard.json')
   let inFlight = false
   /** 上次失败时间：失败后先歇一会儿，别让每轮 pre-step 都去撞一个坏内核。 */
   let lastFailedAt = 0
@@ -202,7 +206,7 @@ export function createScorecardRefresher({ projectRoot, backend, autoAudit, scan
   function readCard() {
     try {
       if (typeof io?.readFileSync !== 'function') return null
-      return JSON.parse(io.readFileSync(cardPath, 'utf8'))
+      return JSON.parse(io.readFileSync(cardPath(), 'utf8'))
     } catch {
       return null
     }
@@ -239,7 +243,7 @@ export function createScorecardRefresher({ projectRoot, backend, autoAudit, scan
       // action=scorecard 只走确定性聚合+原子落盘，不跑 health 的图谱/合规解读。
       // background=false 必须显式给：该工具默认后台化，否则拿到的是 task_id。
       const answer = await backend.call('coderef_interpret', {
-        project_path: base,
+        project_path: baseRoot(),
         action: 'scorecard',
         background: false,
       }, { timeoutMs })
@@ -335,6 +339,26 @@ export async function apply(ctx, config = {}) {
   /** @type {ReturnType<typeof createTaskQueue> | null} 默认不启用，opt-in 才创建 */
   let taskQueue = null
   const projectRoot = resolve(options.projectRoot ?? process.cwd())
+  // 统一工作区根：优先当前会话 header.cwd，解析不到退回配置根；作用域外按最近活跃
+  // 会话，仍没有则配置根。四态/报告页/画布工具/画布列表共用这一份口径。
+  const workspaces = createWorkspaceScope({ ctx, projectRoot })
+  /** 当前生效的工作区根（在 pre-step / 工具调用作用域内跟随该会话）。 */
+  const activeRoot = () => workspaces.activeRoot()
+  /**
+   * 给工具定义的 execute 套上工作区作用域：执行期间 `projectRoot()` 取到的是
+   * 本次调用会话的工作区（取不到就是配置根），声明无需感知会话。
+   */
+  function scopedDefinition(definition) {
+    if (definition === null || typeof definition !== 'object' || typeof definition.execute !== 'function') {
+      return definition
+    }
+    return {
+      ...definition,
+      execute(args, exec) {
+        return workspaces.run(exec, () => definition.execute.call(definition, args, exec))
+      },
+    }
+  }
   // 项目级配置优先于 profile patch 里的静态 config；文件不存在时保持原值。
   const savedSettings = readSettings(projectRoot)
   if (savedSettings.source === 'settings') {
@@ -358,8 +382,11 @@ export async function apply(ctx, config = {}) {
     /** @type {string[]} */
     const where = []
     let total = 0
+    // 总纲里的「治理 N 件」按当前工作区（作用域内即当前会话）的治理探针取，
+    // 不再固定读启动根上的那一份台账。
+    const activeGovernance = workspaceContextFor(workspaces.active()).governance
     try {
-      const gov = governanceDigest?.status?.()
+      const gov = activeGovernance?.status?.()
       const open = Number(gov?.open)
       if (Number.isFinite(open) && open > 0) {
         total += open
@@ -387,7 +414,7 @@ export async function apply(ctx, config = {}) {
         + '把结论和依据留在台账里就行；人想看随时能翻。'
     }
     // 只有真的问过两个数据源才敢说「没事」；两个都读不到就不要下这个结论。
-    const govKnown = governanceDigest !== null
+    const govKnown = activeGovernance !== null
     const retroKnown = retrofitChain !== null && retrofitChain !== undefined
     if (govKnown || retroKnown) {
       return askHuman()
@@ -746,18 +773,14 @@ export async function apply(ctx, config = {}) {
         timeoutMs: Number(options.kernelTimeoutMs ?? 120_000),
         onStderr: options.kernelStderr === 'log' ? line => log.debug?.(`coderef: ${line}`) : undefined,
       })
-  /**
-   * 审计后的记分卡刷新器。实例化放在 reportProbe 之后（要读它的 scan_ts），
-   * 这里先留空位，让早于那段定义的自动审计也能拿到它（运行时才调用）。
-   */
-  let scorecardRefresher = null
+  // 审计后的记分卡刷新器已按工作区根实例化（见 workspaceContextFor）。
 
   // Resident: consolidates after a turn instead of waiting to be called.
   const resident = backend === null || options.resident === false
     ? null
     : createResident({
       backend,
-      projectRoot: () => projectRoot,
+      projectRoot: activeRoot,
       trace,
       log,
       minIntervalMs: Number(options.residentIntervalMs ?? 180_000),
@@ -780,7 +803,7 @@ export async function apply(ctx, config = {}) {
     ? null
     : createGraphKeeper({
       backend,
-      projectRoot: () => projectRoot,
+      projectRoot: activeRoot,
       log,
       options: {
         minIntervalMs: Number(options.graphIntervalMs ?? 120_000),
@@ -798,7 +821,7 @@ export async function apply(ctx, config = {}) {
   // letting a zero-edge graph read as "no impact found".
   const health = backend === null || options.health === false
     ? null
-    : createCapabilityProbe({ backend, projectRoot: () => projectRoot })
+    : createCapabilityProbe({ backend, projectRoot: activeRoot })
   if (health !== null) void health.probe()
 
   // System self-evidence: the gate hit rate and injection rate, so "everything
@@ -827,7 +850,7 @@ export async function apply(ctx, config = {}) {
   // 提议纪律：同一会话只提议一次（Koin 的 "propose once per conversation"）。
   // 状态没变就不重复；状态变了（文件数/漂移类型）才允许再提一次。
   const proposals = createProposalOnce()
-  const skillStatus = createSkillStatus({ projectRoot: () => projectRoot, proposals })
+  const skillStatus = createSkillStatus({ projectRoot: activeRoot, proposals })
 
   // 版本门槛：内核版本取自 core/version.py（唯一真源）。读不到就 known:false，
   // 不猜兼容。主版本不一致时只提议一次对齐，不拒绝任何调用。
@@ -924,7 +947,7 @@ export async function apply(ctx, config = {}) {
     ? null
     : createDreamRunner({
       backend,
-      projectRoot: () => projectRoot,
+      projectRoot: activeRoot,
       log,
       options: {
         maxRuns: Number(options.dreamAutoRuns ?? 1),
@@ -955,7 +978,7 @@ export async function apply(ctx, config = {}) {
     ? null
     : createDreamProducer({
       backend,
-      projectRoot: () => projectRoot,
+      projectRoot: activeRoot,
       log,
       options: { ...dreamGates, busy: dreamBusyReason },
     })
@@ -966,19 +989,22 @@ export async function apply(ctx, config = {}) {
   }
 
   // Observation: around-dispatch, never mutating the result.
-  ctx.on('tools/execute', createToolObserver({
+  const toolObserver = createToolObserver({
     trace,
-    projectRoot: () => projectRoot,
+    projectRoot: activeRoot,
     onMutation: () => {
       resident?.markDirty()
       // 项目文件真的变了，梦也该知道——它整理的是「项目里发生的事」，
       // 不是「有人说话」。只让对话置位的话，用户埋头写代码时梦永远不醒
       // （DREAM.md 十天没更新的成因就是这个）。
       dreamRunner?.markExternal?.('write')
-      // 审计也看到了：代码变了，那份审计结论开始过期。
+      // 审计也看到了：代码变了，那份审计结论开始过期。按本次调用所属工作区排一次。
       scheduleAutoAudit()
     },
-  }))
+  })
+  // 观察者整条中间件跑在 exec 对应的工作区作用域里：写入路径的归属与后续自动审计
+  // 都落到这次调用所在的会话工作区，而不是启动根或上一个会话。
+  ctx.on('tools/execute', (exec, next) => workspaces.run(exec, () => toolObserver(exec, next)))
 
   /**
    * 自动审计的调度器（auditAuto=auto 才生效）。
@@ -1011,9 +1037,10 @@ export async function apply(ctx, config = {}) {
 
   /**
    * 记一笔「代码变了」。防抖 + 限频，到点才真扫。
+   * @param {any} [sessionLike] 明确的会话/工作区；省略时按当前活跃（或最近）会话，再退回配置根
    * @returns {void}
    */
-  function scheduleAutoAudit() {
+  function scheduleAutoAudit(sessionLike) {
     if (!autoAuditOn()) return
     if (backend === null) return
     if (autoAuditRunning) return
@@ -1021,9 +1048,16 @@ export async function apply(ctx, config = {}) {
     // 反正下一批改动会再触发一次。
     if (autoAuditLastAt !== 0 && Date.now() - autoAuditLastAt < AUTO_AUDIT_MIN_INTERVAL_MS) return
     if (autoAuditTimer !== null) clearTimeout(autoAuditTimer)
+    // 记下发起时的目标工作区：防抖计时器到点时会话可能已经切走，不能到点再解析。
+    let target
+    try {
+      target = sessionLike === undefined ? workspaces.active() : workspaces.resolve(sessionLike)
+    } catch {
+      target = workspaces.resolve('')
+    }
     autoAuditTimer = setTimeout(() => {
       autoAuditTimer = null
-      void runAutoAudit()
+      void runAutoAudit(target)
     }, AUTO_AUDIT_DEBOUNCE_MS)
     // 不能让这个计时器把进程粘着不退出（它只是「稍后再说」，不是「等任务完成」）。
     autoAuditTimer.unref?.()
@@ -1036,17 +1070,21 @@ export async function apply(ctx, config = {}) {
    * 审计产物（四态和报告页读的就是它）。scan 只回答「这一批文件有什么」，
    * 不产出 sidecar 文件，落不了盘。
    *
+   * @param {any} [target] 解析好的工作区（含 root/source/sessionId）；省略时按当前活跃会话
    * @returns {Promise<void>}
    */
-  async function runAutoAudit() {
+  async function runAutoAudit(target = workspaces.active()) {
     if (autoAuditRunning) return
     autoAuditRunning = true
     autoAuditLastAt = Date.now()
+    // 自动审计只跑一个工作区：作用域内按会话，作用域外按最近活跃会话，都没有才是配置根。
+    const context = workspaceContextFor(target)
+    const sessionId = target?.source === 'session' && typeof target.sessionId === 'string' ? target.sessionId : ''
     try {
-      // 先让 reportProbe 认一下当前产物，避免拿旧结论当新结果。
-      reportProbe.refresh()
+      // 先让本工作区的报告探针认一下当前产物，避免拿旧结论当新结果。
+      context.probe.refresh(sessionId)
       const started = await backend.call('coderef_audit', {
-        project_path: projectRoot,
+        project_path: context.root,
         // 后台跑：审计是重活，不该卡住用户当前这一轮对话。
         background: true,
       })
@@ -1056,13 +1094,13 @@ export async function apply(ctx, config = {}) {
       const taskId = started?.task_id
       if (typeof taskId === 'string' && taskId.length > 0) {
         log.debug?.(`coderef-dsh: 自动审计已在后台跑（${taskId}），完成后补刷记分卡`)
-        void watchAutoAuditTask(taskId)
+        void watchAutoAuditTask(taskId, target)
       } else if (started?.ok === true) {
         log.debug?.('coderef-dsh: 自动审计同步完成，产物已更新')
         emitEvent('audit.finished', { source: 'auto', ok: true, taskId: null, reason: '' }, { run_id: randomUUID() })
-        reportProbe.refresh()
+        context.probe.refresh(sessionId)
         // 审计刚落盘，记分卡还是上一轮的：同步链路里顺手补一次（内部仍有新旧判断）。
-        void scorecardRefresher?.refresh?.()
+        void context.refresher?.refresh?.()
       } else {
         const reason = String(started?.error ?? started?.status ?? '未知')
         log.debug?.(`coderef-dsh: 自动审计没跑成：${reason}`)
@@ -1105,7 +1143,7 @@ export async function apply(ctx, config = {}) {
       // the host once, and the refusal was swallowed here.)
       for (const definition of createKernelToolDefinitions({
         backend,
-        projectRoot: () => projectRoot,
+        projectRoot: activeRoot,
         intentBinding,
         // coderef_task_list reads the opt-in queue; null means not configured
         // and its assert fails closed instead of claiming an empty queue.
@@ -1120,7 +1158,7 @@ export async function apply(ctx, config = {}) {
         timeoutMs: Number(options.auditTimeoutMs ?? 600_000),
       })) {
         try {
-          ctx.tools.register(definition)
+          ctx.tools.register(scopedDefinition(definition))
           log.info?.(`coderef-dsh: ${definition.name} registered (kernel on demand)`)
         } catch (error) {
           const reason = String(error?.message ?? error)
@@ -1135,7 +1173,8 @@ export async function apply(ctx, config = {}) {
   // 宿主没有 webServer（CLI/TUI）时如实不注册，侧栏会显示「读不到画布列表」而
   // 不是「还没有画布」——后者会把"没有接口"误报成"没有产物"。
   try {
-    const route = registerCanvasRoute({ ctx, projectRoot: () => projectRoot, log })
+    // 画布列表与四态/报告页/画布工具共用同一个工作区解析器（按 sessionId → header.cwd）。
+    const route = registerCanvasRoute({ ctx, projectRoot: () => projectRoot, log, sessionRoot: workspaces.resolve })
     if (route.registered === true) {
       log.info?.(`coderef-dsh: canvas list route registered (${CANVAS_ROUTE_PATH})`)
       if (typeof route.dispose === 'function' && typeof ctx.effect === 'function') {
@@ -1167,8 +1206,8 @@ export async function apply(ctx, config = {}) {
   // 分母为 0 时输出「不可算」；近似口径改名，不冒充本名指标。
   if (options.metricsTool !== false) {
     try {
-      const definition = createMetricsToolDefinition({ root: projectRoot })
-      ctx.tools.register(definition)
+      const definition = createMetricsToolDefinition({ root: activeRoot })
+      ctx.tools.register(scopedDefinition(definition))
       log.info?.(`coderef-dsh: ${definition.name} registered (read-only metrics)`)
     } catch (error) {
       const reason = String(error?.message ?? error)
@@ -1181,8 +1220,8 @@ export async function apply(ctx, config = {}) {
   // 默认开启；写失败只 warn，绝不影响工具调用本身。
   if (options.metricsSnapshotTool !== false) {
     try {
-      const definition = createSnapshotToolDefinition({ root: projectRoot, log })
-      ctx.tools.register(definition)
+      const definition = createSnapshotToolDefinition({ root: activeRoot, log })
+      ctx.tools.register(scopedDefinition(definition))
       log.info?.(`coderef-dsh: ${definition.name} registered (metrics snapshot)`)
     } catch (error) {
       const reason = String(error?.message ?? error)
@@ -1339,15 +1378,14 @@ export async function apply(ctx, config = {}) {
     log,
   })
   const dreamProtocol = createDreamProtocol({
-    readDream: () => readDream(projectRoot),
+    // 作用域内取当前会话工作区，作用域外退回配置根。
+    readDream: () => readDream(activeRoot()),
     seed: async note => {
       if (backend === null) return
       await backend.call('coderef_dream', {
         action: 'seed',
-        // 同上：projectRoot 在这里是字符串，不是函数。原来写 projectRoot()
-        // 会抛 "projectRoot is not a function"，被读 skill 那段的 try 吞掉，
-        // 于是「梦 seed 一直失败」却看不到任何报错。
-        project_path: projectRoot,
+        // 按当前工作区根落盘：会话工作区是 B 时写到 B，不再固定写启动根。
+        project_path: activeRoot(),
         text: note.text,
         kind: note.kind,
       })
@@ -1355,7 +1393,7 @@ export async function apply(ctx, config = {}) {
     log,
   })
   if (governance) {
-    ctx.tools.register(createStageToolDefinition({ stageMachine, confirmation }))
+    ctx.tools.register(scopedDefinition(createStageToolDefinition({ stageMachine, confirmation })))
     log.info?.('coderef-dsh: governance stage gate enabled')
   }
 
@@ -1365,7 +1403,7 @@ export async function apply(ctx, config = {}) {
   const probeChain = createProbeChain({
     stages: createStageMachine({ stages: PROBE_STAGES }),
     backend,
-    projectRoot: () => projectRoot,
+    projectRoot: activeRoot,
     log,
   })
   // 绑定到真链：模型用 coderef_probe 查进度/推进时，看到的就是注入里那条链。
@@ -1373,7 +1411,7 @@ export async function apply(ctx, config = {}) {
   const assetChain = createAssetChain({
     stages: createStageMachine({ stages: ASSET_STAGES }),
     backend,
-    projectRoot: () => projectRoot,
+    projectRoot: activeRoot,
     log,
   })
 
@@ -1476,7 +1514,7 @@ export async function apply(ctx, config = {}) {
   // 它是宿主侧工具（不走内核）：签字是人做的动作，不该混进「模型能调」的内核工具表。
   try {
     if (typeof ctx.tools?.register === 'function') {
-      ctx.tools.register(buildRetrofitSignTool({ retrofitChain, journal: retrofitJournal, confirmation }))
+      ctx.tools.register(scopedDefinition(buildRetrofitSignTool({ retrofitChain, journal: retrofitJournal, confirmation })))
       log.info?.('coderef-dsh: coderef_retrofit_sign registered')
     }
   } catch (error) {
@@ -1488,7 +1526,7 @@ export async function apply(ctx, config = {}) {
   // 治理那边的签字入口。缺了它，同一句「等你拿主意」就一半能办、一半办不了。
   try {
     if (typeof ctx.tools?.register === 'function') {
-      ctx.tools.register(buildGovConfirmTool({ backend, projectRoot: () => projectRoot, confirmation }))
+      ctx.tools.register(scopedDefinition(buildGovConfirmTool({ backend, projectRoot: activeRoot, confirmation })))
       log.info?.('coderef-dsh: coderef_gov_confirm registered')
     }
   } catch (error) {
@@ -1501,7 +1539,7 @@ export async function apply(ctx, config = {}) {
   // 所以它必须是独立入口，不能混在「生成画布」里顺手改配置。
   try {
     if (typeof ctx.tools?.register === 'function') {
-      ctx.tools.register(createCanvasAnnotateTool({ projectRoot: () => projectRoot, confirmation }))
+      ctx.tools.register(scopedDefinition(createCanvasAnnotateTool({ projectRoot: activeRoot, confirmation })))
       log.info?.('coderef-dsh: coderef_canvas_annotate registered (host-side)')
     }
   } catch (error) {
@@ -1514,7 +1552,7 @@ export async function apply(ctx, config = {}) {
   // 但原来没有工具能登记——话说得对，路是断的。
   try {
     if (typeof ctx.tools?.register === 'function') {
-      ctx.tools.register(buildAssetChainTool({ assetChain, projectRoot: () => projectRoot }))
+      ctx.tools.register(scopedDefinition(buildAssetChainTool({ assetChain, projectRoot: activeRoot })))
       log.info?.('coderef-dsh: coderef_asset_chain registered')
     }
   } catch (error) {
@@ -1525,58 +1563,135 @@ export async function apply(ctx, config = {}) {
   // 意图守卫：拿现成的意图集合与梦摘要，逐条盘查有无证据。
   const residentIntentGuard = createResidentIntentGuard({
     intentSet: () => current,
-    readDream: () => readDream(projectRoot),
+    readDream: () => readDream(activeRoot()),
     log,
   })
-  // 四态数据源：report 读落盘产物（纯本地 IO）；innovation 走限频内核调用。
-  // innovation 不在 resident allowlist —— 不让它自动跑，只在实例创建时备好，
-  // 由显式入口触发 refresh；pre-step 只读上次结果，绝不拖慢每轮。
-  const reportProbe = createReportProbe({
-    projectRoot: () => projectRoot,
-    // 四态与画布路由同一口径：先看当前会话工作区，再看配置根。
-    sessionRoot: createSessionRootResolver({ ctx, projectRoot: () => projectRoot }),
-    log,
-  })
-  // 记分卡刷新器：审计产物更新后、报告页生成前补一次记分卡。
-  // projectRoot 这里是字符串（apply 开头 resolve 过），不是函数；别写 projectRoot()。
-  scorecardRefresher = createScorecardRefresher({
-    projectRoot,
-    backend,
-    autoAudit: autoAuditOn(),
-    scanTs: () => {
-      const st = reportProbe.status()
-      return st?.available === true ? String(st.scanTs ?? '') : ''
-    },
-    log,
-  })
-  // 报告页的生成器：assemble 写好了但一直没人调，页面停在 12-04。
-  // 数据指纹变了才重写；拿不到审计数据就不生成（不产一份空报告冒充结论）。
-  // 架构汇报取数的缓存。5 分钟：数据来自审计产物，本来就不会比这更新。
-  /** @type {{ at: number, health: any, pending: boolean }} */
-  const archCache = { at: 0, health: null, pending: false }
-  /** 报告页刷新是否在进行中（防止每轮重入）。 */
-  let regenInFlight = false
+  /** 当前记分口径指纹（读内核的 scorecard_weights.json 算）：报告页读旧记分卡时
+   * 用它比对，口径变过就把旧分数标「按旧口径、需重算」，不当现行结论读。 */
+  function criteriaDigestNow() {
+    try {
+      if (kernelHome?.cwd === undefined) return null
+      const weights = readFileSync(join(kernelHome.cwd, 'core', 'scorecard_weights.json'), 'utf8')
+      return criteriaDigest(JSON.parse(weights))
+    } catch {
+      return null // 读不到口径文件：不比，不装作比过
+    }
+  }
   /**
-   * 保证架构汇报的取数已完成（缓存有效就直接返回）。
+   * 每个工作区根一套侧栏数据源：报告探针（四态/报告页）、记分卡刷新器、治理探针、
+   * 自证指标、巡检、记忆摘要与报告页写入器。按需懒创建并缓存。
+   *
+   * 为什么按根隔离而不是全局一份：这些对象各自带 cache / lastAt / lastKey 等状态。
+   * 多工作区共用一份时，切到 B 会话会先读到 A 的缓存（甚至因限频不再刷新），
+   * 正是 issue #23 里「四态留在旧项目」的成因。
+   */
+  const workspaceContexts = new Map()
+  /**
+   * @param {{ root: string, source?: 'session'|'config', sessionId?: string }} resolved 已解析的工作区
+   */
+  function workspaceContextFor(resolved) {
+    const root = typeof resolved?.root === 'string' && resolved.root.length > 0 ? resolved.root : projectRoot
+    const existing = workspaceContexts.get(root)
+    if (existing !== undefined) return existing
+    const source = resolved?.source === 'session' ? 'session' : 'config'
+    // 四态数据源：report 读落盘产物（纯本地 IO），按根实例化，避免缓存跨工作区串味。
+    const probe = createReportProbe({
+      projectRoot: root,
+      // 与画布路由同一口径：来源是会话时保持 session 措辞，退回配置根时不冒充会话。
+      sessionRoot: () => ({ root, source }),
+      log,
+    })
+    const refresher = createScorecardRefresher({
+      projectRoot: root,
+      backend,
+      autoAudit: autoAuditOn(),
+      scanTs: () => {
+        const st = probe.status()
+        return st?.available === true ? String(st.scanTs ?? '') : ''
+      },
+      log,
+    })
+    // 配置根复用启动期那套单例（保留启动刷新与事件行为），其它根按需另建。
+    const governanceProbe = root === projectRoot && governanceDigest !== null
+      ? governanceDigest
+      : backend === null
+        ? null
+        : createGovernanceProbe({
+            backend, projectRoot: () => root, log, digest: govIssuesDigest, askHuman: askHuman(), onEvent: emitEvent,
+          })
+    const metricsProbe = root === projectRoot && metrics !== null
+      ? metrics
+      : backend === null ? null : createMetricsProbe({ backend, projectRoot: () => root, log })
+    const scan = root === projectRoot && scanProbe !== null
+      ? scanProbe
+      : backend === null ? null : createScanProbe({ backend, projectRoot: () => root, log })
+    const context = {
+      root,
+      source,
+      probe,
+      refresher,
+      governance: governanceProbe,
+      metrics: metricsProbe,
+      scan,
+      // 架构汇报取数的缓存（5 分钟）：数据来自审计产物，本来就不会比这更新。按根隔离。
+      archCache: /** @type {{ at: number, health: any, pending: boolean }} */ ({ at: 0, health: null, pending: false }),
+      /** 报告页刷新是否在进行中（防止每轮重入）。 */
+      regenInFlight: false,
+      memoryDigest: backend === null || options.memory === false
+        ? null
+        : createMemoryDigest({ backend, projectRoot: () => root, onEvent: emitEvent }),
+      writer: null,
+    }
+    // 报告页的生成器：数据指纹变了才重写；拿不到审计数据就不生成（不产空报告冒充结论）。
+    context.writer = createPlainReportWriter({
+      projectRoot: root,
+      probe,
+      // 架构汇报的健康分来自内核 coderef_interpret；取数由 ensureArchHealth 在
+      // regenerate 之前 await 完成，这里只读本工作区的缓存。dimensions 不传
+      // （内核 health 不返回五方面分项，不拿审计分级冒充）。
+      archData: () => ({ health: context.archCache.health, askHuman: askHuman() }),
+      chains: () => ({
+        probe: probeChain.status(''),
+        asset: assetChain.status(''),
+        retrofit: retrofitChain.status(''),
+        governance: typeof context.governance?.status === 'function' ? context.governance.status() : {},
+      }),
+      criteriaDigestNow: () => criteriaDigestNow(),
+      log,
+    })
+    workspaceContexts.set(root, context)
+    return context
+  }
+  /**
+   * 按会话（id / 工具 exec / pre-step payload）取工作区上下文。
+   * 旧调用方在没有会话时传 'global'，这里按“没有会话”处理，退回配置根。
+   */
+  function contextOf(sessionLike) {
+    const id = sessionIdOf(sessionLike)
+    const resolved = workspaces.resolve(id === 'global' ? '' : sessionLike)
+    return { resolved, context: workspaceContextFor(resolved) }
+  }
+  /**
+   * 保证某个工作区的架构汇报取数已完成（缓存有效就直接返回）。
    *
    * 为什么单独成函数而不塞进 archData：archData 是同步回调，
    * 而这里要 await 内核。把「取数」与「读缓存」分开，顺序才可控。
    *
    * 失败不抛：报告页降级为「没拿到健康分」，但不影响其余内容生成。
+   * @param {{ root: string, archCache: { at: number, health: any, pending: boolean } }} context 工作区上下文
    * @returns {Promise<void>}
    */
-  async function ensureArchHealth() {
+  async function ensureArchHealth(context) {
     if (backend === null) return
+    const archCache = context.archCache
     if (archCache.at !== 0 && Date.now() - archCache.at < 300_000) return
     if (archCache.pending === true) return
     archCache.pending = true
     try {
       let answer = await backend.call('coderef_interpret', {
         action: 'health',
-        // 注意：这个作用域里的 projectRoot 是**字符串**（apply 开头 resolve 出来的），
-        // 不是函数。早先写成 projectRoot() 直接抛 "projectRoot is not a function"，
-        // 异常被 catch 吞掉，所以 interpret 一次都没被调用——查了很久才定位到。
-        project_path: projectRoot,
+        // 用该工作区自己的根取数：会话 cwd=B 时健康分来自 B，不是启动目录 A。
+        project_path: context.root,
         // 显式 false：不指定时内核按「重型工具」默认后台化，返回 task_id 而不是分数。
         background: false,
       })
@@ -1645,12 +1760,15 @@ export async function apply(ctx, config = {}) {
    * 运行位；失败/超时只记日志，绝不去伪造一份新记分卡。
    *
    * @param {string} taskId
+   * @param {any} [target] 发起这次自动审计时解析好的工作区（root/source/sessionId）
    * @returns {Promise<void>}
    */
-  async function watchAutoAuditTask(taskId) {
+  async function watchAutoAuditTask(taskId, target = workspaces.active()) {
     if (!autoAuditOn() || autoAuditWatchTasks.has(taskId)) return
     autoAuditWatchTasks.add(taskId)
     const until = Date.now() + AUTO_AUDIT_WATCH_TIMEOUT_MS
+    const context = workspaceContextFor(target)
+    const sessionId = target?.source === 'session' && typeof target.sessionId === 'string' ? target.sessionId : ''
     try {
       while (Date.now() < until) {
         // 这里不 unref：我们确实在等一个任务结束，不能让进程悄悄丢掉轮询。
@@ -1670,9 +1788,9 @@ export async function apply(ctx, config = {}) {
           return
         }
         // 任务完成后才认新产物：早读会把上一轮 scan_ts 当成这一轮的。
-        reportProbe.refresh()
+        context.probe.refresh(sessionId)
         emitEvent('audit.finished', { source: 'auto', ok: true, taskId, reason: '' }, { run_id: randomUUID() })
-        const result = await scorecardRefresher?.refresh?.()
+        const result = await context.refresher?.refresh?.()
         if (result?.status === 'refreshed') {
           log.info?.(`coderef-dsh: 自动审计完成，记分卡已刷新（${result.generatedAt}）`)
         } else {
@@ -1686,39 +1804,7 @@ export async function apply(ctx, config = {}) {
     }
   }
 
-  let plainReportWriter = null
-  plainReportWriter = createPlainReportWriter({
-    projectRoot: () => projectRoot,
-    probe: reportProbe,
-    // 架构汇报的两份数据（健康分）来自内核 coderef_interpret。
-    //
-    // 为什么取数不放在这里：这是**同步**回调（regenerate 是同步的），而取数要 await。
-    // 早先版本在这里起一个后台取数、取到了再重生成，结果页面先写盘写了「没拿到」，
-    // 而重生成那一步因为指纹相同被跳过（内容确实没变），分数永远进不了页面。
-    // 现在改成：取数由 ensureArchHealth() 在 regenerate **之前** await 完成，
-    // 这里只读缓存——职责单一，也不会再有先后顺序的问题。
-    // dimensions 不传：archCache 里从来没有这个字段（内核 health 不返回分项），
-    // 保留一个恒为 null 的字段只会让读代码的人以为某处会填它。
-    archData: () => ({ health: archCache.health, askHuman: askHuman() }),
-    chains: () => ({
-      probe: probeChain.status(''),
-      asset: assetChain.status(''),
-      retrofit: retrofitChain.status(''),
-      governance: typeof governanceDigest?.status === 'function' ? governanceDigest.status() : {},
-    }),
-    // 当前记分口径指纹（读内核的 scorecard_weights.json 算）：报告页读旧记分卡时
-    // 用它比对，口径变过就把旧分数标「按旧口径、需重算」，不当现行结论读。
-    criteriaDigestNow: () => {
-      try {
-        if (kernelHome?.cwd === undefined) return null
-        const weights = readFileSync(join(kernelHome.cwd, 'core', 'scorecard_weights.json'), 'utf8')
-        return criteriaDigest(JSON.parse(weights))
-      } catch {
-        return null // 读不到口径文件：不比，不装作比过
-      }
-    },
-    log,
-  })
+  // 报告页写入器已按工作区根建在 workspaceContextFor 里（probe/writer/archCache 同根）。
   // 创新传播的常驻探针已不再需要：四态改为从人话报告里挖（见 four-states 段）。
   // 内核的 coderef_innovation 工具仍在（AI 要主动深挖时还能调），
   // 但「侧栏那一行」的真相来源是报告，不是独立扫描。
@@ -1738,15 +1824,13 @@ export async function apply(ctx, config = {}) {
     }
   }
 
-  ctx.on(
-    'agent/pre-step',
-    createPreStepHandler({
+  const preStepHandler = createPreStepHandler({
       intentSet: () => current,
       maxBytes: maxDigestBytes,
       oncePerTurn: options.oncePerTurn !== false,
       trace,
-      // 梦的引用核验与生命周期账本都按项目根定位；缺省时只解析不核验。
-      projectRoot: () => projectRoot,
+      // 梦的引用核验与生命周期账本按当前会话工作区定位（无会话时退回配置根）。
+      projectRoot: activeRoot,
       governanceStatus: () => ({
         roleGuards: roleGuardsEnabled,
         governance: governanceEnabled,
@@ -1757,15 +1841,15 @@ export async function apply(ctx, config = {}) {
         roleSystem: Object.keys(effectiveRoles()).length > 0,
         bans: bansState,
       }),
-      readDream: options.dream === false ? undefined : () => readDream(projectRoot),
+      readDream: options.dream === false ? undefined : () => readDream(activeRoot()),
       // 架构身份是「读」不是「守卫」；YAML 配置里传不了函数，所以必须给默认 reader。
       // 用户显式传函数时优先用用户的（向后兼容）；默认只读内核落盘的 identity 列表。
       // 文件不存在/坏了都返回空数组：渲染层会如实说「无架构身份数据」，绝不编造 verdict。
       readArchitecture: typeof options.readArchitecture === 'function'
         ? options.readArchitecture
         : () => {
-            // projectRoot 在 apply() 开头已是 resolve() 出来的字符串，不是函数。
-            const file = join(projectRoot, '.coderef', 'arch', 'identity.json')
+            // 按当前会话工作区读；无会话时 activeRoot() 退回配置根。
+            const file = join(activeRoot(), '.coderef', 'arch', 'identity.json')
             try {
               if (!existsSync(file)) return []
               const parsed = JSON.parse(readFileSync(file, 'utf8'))
@@ -1785,12 +1869,15 @@ export async function apply(ctx, config = {}) {
       // previous turn left dirty gets consolidated in the background, and this
       // turn reports the result from the run before it.
       readResident: async (payload) => {
+        const payloadSession = sessionIdOf(payload)
+        const sessionKey = payloadSession === 'global' ? '' : payloadSession
+        const { context } = contextOf(sessionKey)
         const lines = [
           resident?.summary?.(payload?.turn),
           graph?.summary?.(),
           dreamRunner?.summary?.(),
         ].filter(line => typeof line === 'string' && line.length > 0)
-        // 报告页的取数与生成挪到这里。
+        // 报告页的取数与生成挪到这里（按当前会话工作区的报告探针/写入器）。
         //
         // 为什么不在 readSkill 里做：那条链路依赖会话走到「读 skill」那一步，
         // 实测不可靠（探针零命中，页面停在旧时间）。readResident 是每轮
@@ -1799,26 +1886,28 @@ export async function apply(ctx, config = {}) {
         // 顺序仍然是「先取数、再生成」，所以生成时手里已经有健康分。
         // 失败各自隔离：取不到分不该让 resident 那几行也消失。
         //
-        // regenInFlight：这一轮已经有刷新在跑时就不再起第二个。
+        // regenInFlight：这一轮已经有刷新在跑时就不再起第二个（按工作区各自防重入）。
         // 没有它会怎样：每轮都起一个异步任务，多个任务 await 完会同时调
         // regenerate。它内部有 lastKey 和原子写，最坏只是重复写同样内容，
         // 不损坏文件——但没必要，白占 IO。挡在这里成本为零。
-        if (regenInFlight !== true) {
-          regenInFlight = true
+        if (context.regenInFlight !== true) {
+          context.regenInFlight = true
           void (async () => {
             try {
-              await ensureArchHealth()
+              // 先把本会话工作区的审计产物读进来：不能拿上一个会话的缓存生成报告页。
+              try { context.probe.refresh(sessionKey) } catch { /* 探针自己降级 */ }
+              await ensureArchHealth(context)
               // 报告页读的是 scorecard.json 快照。若它比本轮审计旧，先让内核
               // 确定性重算一次，再生成页面；否则页面只能照实说「比本轮检查旧」。
-              await scorecardRefresher?.refresh?.()
-              const made = plainReportWriter?.regenerate?.()
+              await context.refresher?.refresh?.()
+              const made = context.writer?.regenerate?.()
               if (made && made.ok !== true) {
                 log.debug?.(`coderef-dsh: 报告页没更新：${made.reason ?? '未知原因'}`)
               }
             } catch (error) {
               log.debug?.(`coderef-dsh: 报告页刷新失败：${String(error?.message ?? error)}`)
             } finally {
-              regenInFlight = false
+              context.regenInFlight = false
             }
           })()
         }
@@ -1841,6 +1930,11 @@ export async function apply(ctx, config = {}) {
         // 用户最先想问的只有一句：「这项目现在有没有事、几件非我不可」。
         // 之前这句挂在 readSkill 里，而 readSkill 是第 5 段注入——
         // 结果它落在第 29 行，被 [能力]、[禁令]、意图、梦全压在下面。
+        // 总纲里的治理数按本会话工作区取：先让该工作区的治理探针刷新一次（自带限频）。
+        const healthContext = contextOf(session).context
+        if (healthContext.governance !== null && typeof healthContext.governance.refresh === 'function') {
+          try { await healthContext.governance.refresh('pre-step') } catch { /* 读不到就不算这一项 */ }
+        }
         const overview = overviewOf()
         if (overview.length > 0) lines.push(overview)
         if (health !== null) {
@@ -1860,26 +1954,31 @@ export async function apply(ctx, config = {}) {
         }
         return lines.join('\n')
       },
-      readExtra: async () => {
+      readExtra: async sessionId => {
+        // 常驻探针按当前会话工作区刷新（各自缓存按根隔离，切会话不会复用旧项目的限频结果）。
+        const { context } = contextOf(sessionId)
         const lines = []
-        if (metrics !== null) {
-          await metrics.refresh('pre-step')
-          const line = metrics.summary()
+        if (context.metrics !== null && context.metrics !== undefined) {
+          await context.metrics.refresh('pre-step')
+          const line = context.metrics.summary()
           if (line.length > 0) lines.push(line)
         }
-        if (governanceDigest !== null) {
-          await governanceDigest.refresh('pre-step')
-          const line = governanceDigest.summary()
+        if (context.governance !== null && context.governance !== undefined) {
+          await context.governance.refresh('pre-step')
+          const line = context.governance.summary()
           if (line.length > 0) lines.push(line)
         }
-        if (scanProbe !== null) {
-          await scanProbe.refresh('pre-step')
-          const line = scanProbe.summary()
+        if (context.scan !== null && context.scan !== undefined) {
+          await context.scan.refresh('pre-step')
+          const line = context.scan.summary()
           if (line.length > 0) lines.push(line)
         }
         return lines.join('\n')
       },
       readSkill: async sessionId => {
+        // 本会话工作区对应的报告探针/治理探针/根路径（切会话时随之切换）。
+        const { context } = contextOf(sessionId)
+        const reportProbe = context.probe
         const parts = []
         // 每段独立降级：一处失败只丢那一行，不能让整段 skill 静默消失
         // （此前四态/探查链从未进过注入，就是因为一个异常把整段吞了）。
@@ -1930,7 +2029,12 @@ export async function apply(ctx, config = {}) {
           reportProbe.refresh(sessionId)
           return ''
         })
-        await safe('four-states', () => {
+        await safe('four-states', async () => {
+          // 治理四态按本会话工作区的治理探针取：先刷新一次（探针自带 120s 限频，
+          // 不会每轮敲内核），避免切会话后四态里的治理行还是上一个项目的缓存。
+          if (context.governance !== null && typeof context.governance.refresh === 'function') {
+            try { await context.governance.refresh('pre-step') } catch { /* 状态由探针降级表达 */ }
+          }
           // 数字口径统一：侧栏这句和报告标题段必须用同一套算法。
           // 以前侧栏数的是内核原始分级（含已核实误报），报告数的是降噪后的三分类，
           // 于是同一个「15」在两边含义不同、总数还差 1（4+15=19 vs 15+5=20）。
@@ -1945,12 +2049,20 @@ export async function apply(ctx, config = {}) {
           // 同一条建议出现 1185 次 = 同一个做法要在 1185 个地方落地，那就是「传播」。
           // 所以这里只做聚合，零额外内核调用、零 LLM——报告说什么，这里只能说什么。
           const innovationState = mineInnovation(reportProbe.allFindings())
-          const residentState = resident.status().last
+          // resident 关掉（resident:false）时没有深检结果，审计态退回报告产物结论；
+          // 深检结果属于别的工作区根时同样不采用（不能把 A 的常驻结论贴到 B 会话）。
+          const residentStatus = resident?.status?.()
+          const residentRaw = residentStatus?.last ?? null
+          const residentState = residentRaw !== null
+            && (typeof residentStatus.lastRoot !== 'string' || residentStatus.lastRoot.length === 0
+              || residentStatus.lastRoot === context.root)
+            ? residentRaw
+            : null
           // 治理四态取台账实况，不是阶段机开关：
           // 「阶段机开没开」只说明工具能不能用，「台账里有多少条待确认」才是用户关心的现状。
-          const governanceState = governanceDigest === null
+          const governanceState = context.governance === null
             ? { status: 'unknown', summary: '内核不可用，看不到治理台账' }
-            : governanceDigest.status()
+            : context.governance.status()
           // 审计态：本轮深检结论优先；没有深检就退回审计产物的结论，
           // 不再写「无法判断」——那是状态词，用户要的是"现在有什么值得我管"。
           const fourLines = renderFourStates({
@@ -2043,7 +2155,7 @@ export async function apply(ctx, config = {}) {
           const pending = Array.isArray(state?.pending) ? state.pending : []
           if (pending.length > 0) {
             try {
-              const dir = join(projectRoot, '.coderef', 'retrofit')
+              const dir = join(context.root, '.coderef', 'retrofit')
               mkdirSync(dir, { recursive: true })
               writeFileSync(join(dir, '待确认清单.md'), renderRetrofitPending(state), 'utf8')
             } catch (error) {
@@ -2060,8 +2172,13 @@ export async function apply(ctx, config = {}) {
       },
       readMemory: backend === null || options.memory === false
         ? undefined
-        : createMemoryDigest({ backend, projectRoot: () => projectRoot, onEvent: emitEvent }),
-    }),
+        : sessionId => contextOf(sessionId).context.memoryDigest?.(),
+  })
+  // 每次 pre-step 绑定当前会话工作区：作用域内四态/报告页/梦/常驻探针都按该会话解析，
+  // 解析不到（无会话 / 无 cwd / 目录失效）退回配置根。监听器签名仍是 (payload, next)。
+  ctx.on(
+    'agent/pre-step',
+    (payload, next) => workspaces.run(payload, () => preStepHandler(payload, next)),
     { prepend: true },
   )
 

@@ -47,6 +47,10 @@ _PY_SOURCE_PATTERNS = (
     (re.compile(r"\bsys\.stdin\b|\bprocess\.stdin\b"), "标准输入"),
 )
 
+# process.env 作为「配置根目录」与 HTTP/argv 等外部输入分级不同（issue #19）：
+# 能改进程环境变量的本地用户已能控制进程配置，单独来自 env 的路径段不判 high。
+_JS_ENV_LABEL = "环境变量配置根目录（process.env）"
+
 _JS_SOURCE_PATTERNS = (
     (re.compile(r"\breq(?:uest)?\.(?:query|params|body|headers|cookies|files|file)\b"),
      "HTTP 请求参数/体/头"),
@@ -54,7 +58,8 @@ _JS_SOURCE_PATTERNS = (
      "HTTP 请求参数/体"),
     (re.compile(r"\bevent\.body\b|\bevent\.queryStringParameters\b"),
      "HTTP 请求体"),
-    (re.compile(r"\bprocess\.(?:argv|env)\b"), "进程参数/环境变量"),
+    (re.compile(r"\bprocess\.argv\b"), "进程参数 process.argv"),
+    (re.compile(r"\bprocess\.env\b"), _JS_ENV_LABEL),
     (re.compile(r"\.filename\b|\boriginalname\b"), "上传文件名"),
 )
 
@@ -965,6 +970,91 @@ class _PyTaint:
                     source="、".join(sorted(prov.sources)), sink=where)
 
 
+def _is_test_scope_path(filepath: str) -> bool:
+    """文件是否位于测试/夹具范围（参照 SharedFilter.is_test_scope 口径）。
+
+    在原有 tests/test/fixtures/e2e 目录与 *.test.js 等命名基础上，补充
+    Node 脚本常见的测试命名：test-*.mjs、*.test.mjs / *.spec.cjs 等。
+    """
+    if not filepath:
+        return False
+    p = filepath.replace("\\", "/").lower()
+    parts = [x for x in p.split("/") if x]
+    if not parts:
+        return False
+    if any(part in ("tests", "test", "__tests__", "fixtures", "__fixtures__",
+                    "e2e", "__mocks__") for part in parts[:-1]):
+        return True
+    name = parts[-1]
+    if name.startswith("test_") or name.endswith("_test.py"):
+        return True
+    return bool(re.match(r'^(?:test[-_.].*|.*\.(?:test|spec)\.[cm]?[jt]sx?)$', name))
+
+
+def _js_regex_literal_safe(literal: str) -> bool:
+    """JS 正则字面量是否只匹配「安全路径段字符」（可作路径段白名单）。
+
+    要求锚定 ^...$，且字面量字符只含字母/数字/`-`/`_` 与正则结构符号；
+    出现 `.`（通配，可匹配 `/` 与 `.`）、未转义斜杠、取反类 `[^`、其它转义
+    一律判否（保守）。
+    """
+    m = re.match(r'^/(.*)/([a-z]*)$', (literal or "").strip())
+    if not m:
+        return False
+    body = m.group(1)
+    if not (body.startswith("^") and body.endswith("$")) or len(body) < 3:
+        return False
+    allowed = ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+               "0123456789-_()[]{}?+*:,|")
+    i = 1
+    while i < len(body) - 1:
+        ch = body[i]
+        if ch == "\\":
+            nxt = body[i + 1] if i + 1 < len(body) - 1 else ""
+            if nxt not in ("d", "w", "-"):
+                return False
+            i += 2
+            continue
+        if ch not in allowed:
+            return False
+        i += 1
+    bare = re.sub(r'\\[dw-]', "", body)
+    if bare.count("(") != bare.count(")") or bare.count("[") != bare.count("]"):
+        return False
+    return True
+
+
+def _js_func_ranges(lines: List[str]) -> List[Tuple[str, str, int, int]]:
+    """返回 JS 函数定义 [(函数名, 参数文本, 起始行, 结束行)]（1-based，花括号配平）。"""
+    out: List[Tuple[str, str, int, int]] = []
+    pat = re.compile(
+        r'(?:^|\s)(?:export\s+)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*\{'
+        r'|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(([^)]*)\)\s*=>\s*\{')
+    for i, line in enumerate(lines, 1):
+        mm = pat.search(line)
+        if not mm:
+            continue
+        name = mm.group(1) or mm.group(3)
+        params = mm.group(2) if mm.group(1) else mm.group(4)
+        depth = 0
+        started = False
+        end = i
+        for j in range(i, len(lines) + 1):
+            text = _strip_js_comment(lines[j - 1])
+            text = re.sub(r"\"(?:\\.|[^\"])*\"|'(?:\\.|[^'])*'|`(?:\\.|[^`])*`", " ", text)
+            for ch in text:
+                if ch == "{":
+                    depth += 1
+                    started = True
+                elif ch == "}":
+                    depth -= 1
+            end = j
+            if started and depth <= 0:
+                break
+        out.append((name, params, i, end))
+    return out
+
+
 class _JsTaint:
     """JS/TS 行级轻量污点：覆盖 path.join/resolve 与 readFile/writeFile/sendFile。
 
@@ -977,18 +1067,25 @@ class _JsTaint:
         r"|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(([^)]*)\)\s*=>")
     _PARAM_RE = re.compile(r"([A-Za-z_$][\w$]*)")
 
-    def __init__(self, content: str):
+    def __init__(self, content: str, filepath: str = ""):
         self.lines = content.splitlines()
+        self.filepath = filepath or ""
         self.tainted: Dict[str, str] = {}
         self.static_vars: Set[str] = set()
         self.static_params: Set[str] = set()
         self.sanitized_vars: Set[str] = set()
+        # 同文件白名单校验 helper 返回的对象变量 -> 已校验字段集合（issue #19）
+        self.sanitized_objs: Dict[str, Set[str]] = {}
+        self.sanitized_field_res: List[re.Pattern] = []
         self.result = PathTaintResult()
 
     def analyze(self) -> PathTaintResult:
         assigns: List[Tuple[str, str]] = []
         funcs: Dict[str, List[str]] = {}
         calls: List[Tuple[str, List[str]]] = []
+        # 同文件白名单校验 helper（如 parseSkillDocument）：其返回对象的已校验字段
+        # 视为净化路径段，先于污点传播建立，供 _prov_labels 剥离。
+        self._apply_sanitizing_helpers(self._detect_sanitizing_helpers())
         for i, raw in enumerate(self.lines, 1):
             line = _strip_js_comment(raw)
             fm = self._FUNC_RE.search(line)
@@ -1034,19 +1131,124 @@ class _JsTaint:
                 continue
             self._check_sanitizer(i, line)
             self._scan_line(i, line)
+        # 测试/夹具文件不与生产入口同权：high 降级为 low 并写明测试路径（issue #19）
+        if _is_test_scope_path(self.filepath):
+            self._downgrade_test_scope()
         return self.result
 
-    def _prov_text(self, text: str) -> str:
-        label = _source_label(text, _JS_SOURCE_PATTERNS)
-        if label:
-            return label
+    # ─── 同文件白名单校验 helper（issue #19） ───
+
+    def _detect_sanitizing_helpers(self) -> Dict[str, Set[str]]:
+        """识别同文件白名单校验 helper：正则校验字段后将其放入返回对象。
+
+        如 `const NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/` 配合
+        `if (!NAME_RE.test(name)) return null` 与 `return { name, ... }`：
+        调用点 `parsed = parseSkillDocument(text)` 的 `parsed.name` 即已净化。
+        仅在正则只匹配安全路径段字符（锚定、不含 ./斜杠/通配/取反）时认账。
+        """
+        lines = self.lines
+        safe_regex_names: Set[str] = set()
+        for raw in lines:
+            line = _strip_js_comment(raw)
+            for m in re.finditer(
+                    r'\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(/[^/\n]+/[a-z]*)', line):
+                if _js_regex_literal_safe(m.group(2)):
+                    safe_regex_names.add(m.group(1))
+        helpers: Dict[str, Set[str]] = {}
+        for fname, _params, start, end in _js_func_ranges(lines):
+            body = "\n".join(_strip_js_comment(x) for x in lines[start - 1:end])
+            validated: Set[str] = set()
+            for m in re.finditer(
+                    r'(?:\b([A-Za-z_$][\w$]*)|(/(?:[^/\n\\]|\\.)+/[a-z]*))\s*\.\s*test\s*\(\s*([A-Za-z_$][\w$]*)\s*\)',
+                    body):
+                rname, rlit, ident = m.group(1), m.group(2), m.group(3)
+                if rname:
+                    if rname not in safe_regex_names:
+                        continue
+                elif not _js_regex_literal_safe(rlit):
+                    continue
+                validated.add(ident)
+            if not validated:
+                continue
+            fields: Set[str] = set()
+            for rm in re.finditer(r'\breturn\s*\{([^{}]*)\}', body):
+                inner = rm.group(1) + ","
+                for ident in validated:
+                    if re.search(r'(?<![\w$.:])' + re.escape(ident) + r'\s*(?=[,])', inner) \
+                            or re.search(r'(?<![\w$.:])' + re.escape(ident) + r'\s*:\s*'
+                                         + re.escape(ident) + r'\b', inner):
+                        fields.add(ident)
+            if fields:
+                helpers[fname] = fields
+        return helpers
+
+    def _apply_sanitizing_helpers(self, helpers: Dict[str, Set[str]]):
+        """调用白名单 helper 的返回对象/解构变量记为已净化；建立字段剥离正则。"""
+        if not helpers:
+            return
+        for raw in self.lines:
+            line = _strip_js_comment(raw)
+            for fname, fields in helpers.items():
+                m = re.search(r'\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*'
+                              + re.escape(fname) + r'\s*\(', line)
+                if m:
+                    self.sanitized_objs.setdefault(m.group(1), set()).update(fields)
+                m2 = re.search(r'\b(?:const|let|var)\s*\{([^{}]*)\}\s*=\s*'
+                               + re.escape(fname) + r'\s*\(', line)
+                if m2:
+                    for prop in _split_top_level(m2.group(1)):
+                        key = prop.split(":")[0].split("=")[0].strip()
+                        alias = (prop.split(":")[-1].split("=")[0].strip()
+                                 if ":" in prop else key)
+                        if key in fields:
+                            self.sanitized_vars.add(alias)
+        for obj, fields in self.sanitized_objs.items():
+            for fld in fields:
+                self.sanitized_field_res.append(re.compile(
+                    r'(?<![\w$.])' + re.escape(obj) + r'\s*(?:\.|\?\.)\s*'
+                    + re.escape(fld) + r'\b'))
+                self.sanitized_field_res.append(re.compile(
+                    r'(?<![\w$.])' + re.escape(obj) + r'\s*\[\s*[\'"]'
+                    + re.escape(fld) + r'[\'"]\s*\]'))
+
+    def _prov_labels(self, text: str) -> Set[str]:
+        """表达式涉及的全部不可信来源标签（直接模式 + 已污点变量）。"""
+        labels: Set[str] = set()
+        for pattern, label in _JS_SOURCE_PATTERNS:
+            if pattern.search(text):
+                labels.add(label)
         if _READ_CONTENT_RE.search(text):
-            return "被读取文件的内容"
+            labels.add("被读取文件的内容")
         stripped = re.sub(r"\"(?:\\.|[^\"])*\"|'(?:\\.|[^'])*'|`(?:\\.|[^`])*`", " ", text)
+        # 已净化字段（helper 白名单校验过的 obj.name / obj['name']）不参与污点归类
+        for pat in self.sanitized_field_res:
+            stripped = pat.sub(" ", stripped)
         for name in re.findall(r"[A-Za-z_$][\w$]*", stripped):
-            if name in self.tainted:
-                return self.tainted[name]
-        return ""
+            lab = self.tainted.get(name)
+            if lab:
+                labels.add(lab)
+        return labels
+
+    def _prov_text(self, text: str) -> str:
+        labels = self._prov_labels(text)
+        if not labels:
+            return ""
+        # 非环境变量配置根（HTTP/argv/上传/读文件内容）优先作为来源说明
+        others = sorted(lab for lab in labels if lab != _JS_ENV_LABEL)
+        if others:
+            return "、".join(others)
+        return _JS_ENV_LABEL
+
+    def _downgrade_test_scope(self):
+        """测试/夹具文件路径不按生产入口同权：high 降为 low 并写明测试范围。"""
+        note = "测试/夹具范围文件（非生产入口），路径动态段不按生产高优先级处理："
+        for f in self.result.findings:
+            if f.severity == HIGH:
+                f.severity = LOW
+                f.detail = note + f.detail
+        for ln, (sev, detail) in list(self.result.line_verdicts.items()):
+            if sev == HIGH:
+                self.result.line_verdicts[ln] = (LOW, note + detail)
 
     def _static_text(self, text: str) -> bool:
         stripped = re.sub(r"\"(?:\\.|[^\"])*\"|'(?:\\.|[^'])*'|`(?:\\.|[^`])*`", " ", text)
@@ -1093,22 +1295,33 @@ class _JsTaint:
             if not path_args or all(self._static_text(a) for a in path_args):
                 self._record(i, DROP, "纯静态路径，不构成路径穿越")
                 return
-            verdicts = []
+            strong_labels: Set[str] = set()
+            env_only = False
+            checked = False
             for arg in path_args:
-                label = self._prov_text(arg)
+                labels = self._prov_labels(arg)
                 if _EXPR_SANITIZER_RE.search(arg) or self._has_check(arg):
-                    verdicts.append((LOW, "校验后降级"))
-                elif label:
-                    verdicts.append((HIGH, label))
-                else:
-                    verdicts.append((LOW, ""))
-            if any(v[0] == HIGH for v in verdicts):
-                labels = "、".join(sorted({v[1] for v in verdicts if v[0] == HIGH}))
+                    checked = True
+                    continue
+                strong = {lab for lab in labels if lab != _JS_ENV_LABEL}
+                if strong:
+                    strong_labels |= strong
+                elif labels:
+                    env_only = True
+            if strong_labels:
+                labels = "、".join(sorted(strong_labels))
                 self._record(i, HIGH,
                              f"不可信源（{labels}）经路径拼接直达 {sink}，中间无 basename/"
                              f"前缀校验/固定枚举等白名单校验，可构造 ../ 越权读写任意文件",
                              source=labels, sink=sink)
-            elif any(v[1] == "校验后降级" for v in verdicts):
+            elif env_only:
+                # process.env 是进程级配置根目录（本地用户已能控制进程配置），
+                # 不等同于 HTTP/argv 级不可信路径段，不判 high（issue #19）。
+                self._record(i, LOW,
+                             f"检测到 {sink} 的路径来自进程环境变量配置根目录（process.env）"
+                             f"或经同文件白名单校验的路径段，非 HTTP/argv 级不可信输入，"
+                             f"降级为提示", source=_JS_ENV_LABEL, sink=sink)
+            elif checked:
                 self._record(i, LOW,
                              f"检测到 {sink} 的路径参数含不可信源，但已做 basename/前缀/"
                              f"枚举校验，降级为提示", sink=sink)
@@ -1247,8 +1460,11 @@ def analyze_python(content: str, filepath: str = "", cross=None) -> PathTaintRes
 
 
 def analyze_javascript(content: str, filepath: str = "") -> PathTaintResult:
-    """分析 JS/TS 文件的路径污点（轻量行级，无跨文件解析）。"""
+    """分析 JS/TS 文件的路径污点（轻量行级，无跨文件解析）。
+
+    filepath 用于测试/夹具范围降级（测试文件 high 降为 low，见 issue #19）。
+    """
     try:
-        return _JsTaint(content).analyze()
+        return _JsTaint(content, filepath).analyze()
     except Exception:  # noqa: BLE001
         return PathTaintResult(parsed=False)

@@ -383,6 +383,11 @@ DOC_SECRET_PATTERNS = [
     (re.compile(r'\bsk-[A-Za-z0-9_\-]{8,}\b'),
      "IRON-SEC-01", "文档明文密钥赋值", "critical",
      "文档中出现了 sk- 开头的明文 API 密钥，可能是泄露的真实密钥。应立即撤销并改用密钥管理服务。"),
+    # 通用敏感变量赋值（如 openai_key = "..."）：是否真实密钥由扫描层按高熵字面量判定，
+    # 占位符/变量名/纯小写词在 governance_checks._scan_doc_secrets 中过滤。
+    (re.compile(r'\b[A-Za-z0-9_]*(?:key|secret|token|password|passwd)\s*[:=]\s*["\'][A-Za-z0-9_\-]{16,}["\']', re.IGNORECASE),
+     "IRON-SEC-01", "文档明文密钥赋值", "critical",
+     "文档中出现了敏感变量的明文赋值（如 api_key = \"...\"），可能是泄露的真实密钥。应立即撤销并改用密钥管理服务。"),
 ]
 
 # 文档中引导把密钥写入凭据配置文件（.env 等）

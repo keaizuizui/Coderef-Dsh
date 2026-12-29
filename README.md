@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.19** ｜ 判定层 CodeRef 6.6.19 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.20** ｜ 判定层 CodeRef 6.6.20 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.19。**
+> **当前版本 6.6.20。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -855,6 +855,19 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.20 更新（扫描精度收口 + 侧栏与多工作区：#15–#23）
+
+- **#15 `scope` 通配符目录规则覆盖目录自身**：`skills/*/scripts/**` 这类规则除文件外，同时排除 `skills/brooks-test/scripts` 等中间/末端目录自身（对带通配符的 base 做 glob 并覆盖祖先目录），目录级 finding 不再进入 audit/report。
+- **#16 `MAT-CFG-03` 跳过测试夹具与 scope 排除范围**：敏感内容扫描复用 `is_test_scope` 口径并尊重 `.coderef/scope.json`；测试里的假密钥常量不再判 fail，生产源码真实硬编码密钥仍报。
+- **#17 `AGENT-SEC-36` 扩展静态可执行文件识别**：支持条件表达式、数组/对象解构别名、静态命令表、同文件 helper 参数与默认值、`process.env.X || 'default'` 默认值链；`shell: true`、动态拼接与未知命令仍报 blocker。
+- **#18 `IRON-SEC-01` 文档规则只对真实高熵密钥上报**：`sk-lf-...` 占位符、环境变量存在性检查、在 shell/`.env` 设置凭据的通用说明、历史误报讨论不再误报 critical；真实可复制的密钥字面量仍报。
+- **#19 `AGENT-SEC-PT` 降噪**：`process.env` 配置根目录不再按 HTTP 级不可信来源报 high（降 low 并注明）；同文件白名单 helper（`^[a-z0-9-]+$` 校验后返回 `name`）视为净化；`*.test.*` / `test-*.mjs` / `__tests__` 等测试夹具文件命中降 low；真实路径穿越正例仍 high。
+- **#20 侧栏「这个项目现在怎么样」空态兜底**：四态已注入但无流程行且无 metrics 时显示空态提示，不再只剩空标题。
+- **#21 「梦」空态文案与实现一致**：自动梦默认关闭（需开启 `dreamAutoRun`），后台笔记不会自动出现在侧栏；只展示本会话对话观察与手动 `coderef_dream` / `coderef_operation_memory` 结果。
+- **#22 「这些数字从哪来」纳入四态注入来源**：显示 Host 注入说明、收到时间与统计范围；有注入数字时不再说「还没有可以追溯的记录」。
+- **#23 多工作区根统一解析**：新增 `workspace-root.js`，按当前会话 `header.cwd` 解析工作区、解析不到退回配置根；四态注入、报告页、梦、常驻探针、宿主画布工具与画布列表共用同一解析器，并按工作区隔离探针/报告/缓存。
+- 新增回归：scope 通配符、MAT-CFG-03 测试范围、文档占位符、SEC-36 静态表达式、PT 净化/测试降级、侧栏空态（10 项）、宿主多工作区（10 项）；客户端产物 `coderef-ui/lib/client.js` 已按新源码重建。
 
 ## 6.6.19 更新（内核误报与漏报收口：#13–#14）
 

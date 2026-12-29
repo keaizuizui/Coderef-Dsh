@@ -197,11 +197,19 @@ def _matches(rel: str, pattern: str) -> bool:
         return p in rel.split("/")
     if rel == p or rel.startswith(p + "/"):
         return True
-    # `evals/**` 这类目录级规则也要匹配 `evals` 目录自身的目录级 finding
+    # `evals/**` / `skills/*/scripts/**` 这类目录级规则也要匹配目录自身的目录级 finding：
+    # 字面量 base 用相等/前缀判断；含通配符的 base（如 `skills/*/scripts`）还要对
+    # rel 及其各级祖先目录做 glob 匹配（fnmatch 的 `*` 可跨路径分隔符）。
     if p.endswith("/**"):
         base = p[:-3].rstrip("/")
-        if base and (rel == base or rel.startswith(base + "/")):
-            return True
+        if base:
+            if rel == base or rel.startswith(base + "/"):
+                return True
+            if any(ch in base for ch in "*?["):
+                parts = rel.split("/")
+                for i in range(len(parts), 0, -1):
+                    if fnmatch.fnmatch("/".join(parts[:i]), base):
+                        return True
     return False
 
 

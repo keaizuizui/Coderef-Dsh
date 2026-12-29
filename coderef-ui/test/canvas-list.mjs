@@ -302,13 +302,20 @@ await check('20. locale 与组件用同一组 key（没有残留的 canvasList.c
   }
 })
 
-await check('21. 侧栏梦文案按宿主实际间隔：默认 2 小时，不是内核 dream job 的 6 小时', () => {
+await check('21. 侧栏梦文案如实说明：自动梦默认关闭、需 dreamAutoRun，不再声称后台定时运行', () => {
   const source = readFileSync(join(PKG, 'src', 'client', 'sidebar.js'), 'utf8')
   const line = source.split('\n').find(text => text.includes("'assistant.dreamStandingBy'"))
   assert.ok(line, '侧栏梦文案必须存在')
-  assert.match(line, /默认每 2 小时/)
-  assert.match(line, /dreamAutoIntervalMs/)
-  assert.doesNotMatch(line, /每 6 小时/)
+  // 宿主 dream runner 默认不启动（仅 dreamAutoRun === true 才开），后台 DREAM.md 也没接到侧栏：
+  // 文案只能如实说「默认关闭、需手动触发」，不能再说「后台自己醒着 / 每 2 小时整理一次」。
+  assert.match(line, /默认关闭/)
+  assert.match(line, /dreamAutoRun/)
+  assert.match(line, /coderef_dream/)
+  assert.match(line, /coderef_operation_memory/)
+  assert.doesNotMatch(line, /后台自己醒着/)
+  assert.doesNotMatch(line, /每 2 小时|每 6 小时|默认每/)
+  assert.doesNotMatch(line, /dreamAutoIntervalMs/)
+  assert.doesNotMatch(line, /就会出现在这里/)
 })
 
 console.log(`\n${passed} checks passed`)

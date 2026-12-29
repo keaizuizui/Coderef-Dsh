@@ -36,17 +36,22 @@ const COPIES = {
   'assistant.evidenceMetrics': '从最近一次度量结果来的',
   'assistant.evidenceGov': '从最近一次项目体检结果来的',
   'assistant.evidenceMemory': '从项目记忆里取回来的',
+  // 四态是 Host 每轮注入的，不是本会话的工具结果；来源区也要单列这一类。
+  'assistant.evidenceStates': '从系统每轮注入的四态来的（Host 注入，不是工具结果）',
+  'assistant.statesSeenAt': '四态收到时间：{at}',
+  'assistant.statesScope': '四态统计范围：{scope}',
   'assistant.lastUpdate': '最近更新：{at}',
   'assistant.placeholder': '问一句，或让我看看现在什么情况…',
   'assistant.send': '发送',
   'assistant.sending': '正在问…',
   'assistant.sent': '已发出，助理回来后会更新这里。',
   'assistant.sendFailed': '没发出去，可能这个会话没连上。',
-  // 间隔以 Host 的实际默认为准：resident/dream.js 的 minIntervalMs 缺省 2 小时
-  // （index.js 传 dreamAutoIntervalMs，缺省 7200000）。写「每 6 小时」是内核
-  // dream job 自己的节奏，不是宿主这一层叫醒的频率——两者混写会让人以为
-  // 「配了 2 小时也不生效」。
-  'assistant.dreamStandingBy': '梦在后台自己醒着，默认每 2 小时整理一次（dreamAutoIntervalMs 可调）。它攒到值得说的事，就会出现在这里。',
+  // 文案必须和实现一致：宿主的 dream 后台 runner 只在 dreamAutoRun === true 时启动
+  // （coderef-dsh/src/index.js），默认是关的；即使开了，后台写出的 DREAM.md 目前
+  // 也没有通向本侧栏的数据通路。这一栏只展示当前会话的对话观察，以及本会话里
+  // 触发 coderef_dream / coderef_operation_memory 工具后返回的结果——所以空态要
+  // 如实说「默认关闭、需手动触发」，不能再写「梦在后台自己醒着、每 2 小时整理」。
+  'assistant.dreamStandingBy': '梦的自动整理默认关闭（要在宿主配置里开启 dreamAutoRun 才会启动），后台写出的梦笔记目前也不会自动出现在这里。这一栏只展示当前会话的对话观察，以及手动触发 coderef_dream 或 coderef_operation_memory 后返回的结果；想看看梦记下了什么，可以让我手动跑一次 coderef_dream。',
   'assistant.fetchMemoryPrompt': '请调用 coderef_operation_memory 取回这个项目的记忆，然后用人话说你注意到什么。不要读文件、不要跑命令。',
   'assistant.fetchMemoryBusy': '正在取…',
   'assistant.confirmPrompt': '先把「{title}」的原文给我看。我看过后再告诉你我的称呼，你把确认人写成我本人，不要替我写。',
@@ -235,11 +240,14 @@ export function AssistantBody(props) {
     set(list.includes(key) ? list.filter(item => item !== key) : [...list, key])
   }
   let stateSection = null
+  /** 四态卡片的解析结果；下面来源区复用它取「统计范围」（与卡片第二层同源，不另解析一遍）。 */
+  let stateItems = []
   try {
     if (states === null) {
       stateSection = section(t('assistant.states'), emptyHint(t('assistant.noStates')))
     } else {
       const { items, detailError } = buildFourStateItems(states)
+      stateItems = items
       stateSection = section(t('assistant.states'), FourStatesCard({
         t,
         items,
@@ -308,10 +316,11 @@ export function AssistantBody(props) {
     } else {
       overview.push(emptyHint(t('assistant.metricsUnparsed')))
     }
-  } else if (states === null) {
-    // 有注入状态时不显示「还没跑过」——否则明明有数，界面却说没有。
-    overview.push(emptyHint(t('assistant.noMetrics')))
   }
+  // 兜底空态：前面的流程行与度量结果都没产出内容时（包括四态已注入、但既没有
+  // 流程行也没跑过度量这一支），必须显式说「还没跑过」。以前只补了 states===null
+  // 那一支，导致 states!==null 时 section 只剩一个标题和空白正文。
+  if (overview.length === 0) overview.push(emptyHint(t('assistant.noMetrics')))
 
   const observations = []
   if (observationsFromStream.length > 0) {
@@ -337,15 +346,35 @@ export function AssistantBody(props) {
       }
     }
   } else {
-    // 梦是常驻观察者：它在后台自己醒、自己攒。这里不该催人去"取"。
+    // 没有对话观察、也没有梦/记忆工具结果：如实说自动梦默认关闭、要手动触发，
+    // 不假装后台正在定时整理（详见 COPIES 里 assistant.dreamStandingBy 的说明）。
     observations.push(emptyHint(t('assistant.dreamStandingBy')))
   }
 
   const provenance = []
   const stamps = [metrics, gov, memory].filter(Boolean)
-  if (stamps.length === 0) {
+  // 来源不只三类工具结果：Host 每轮注入的四态（snapshot.states）同样是上方数字的来源。
+  // 漏算它就会出现「上面四态明明有数，下面却说还没有可以追溯的记录」。
+  if (states === null && stamps.length === 0) {
     provenance.push(emptyHint(t('assistant.noEvidence')))
   } else {
+    if (states !== null) {
+      provenance.push(h('div', { className: 'coderef-assistant__evidence' }, t('assistant.evidenceStates')))
+      // 注入时间：store 写 states 时落的 at，与四态卡片第二层的「收到时间」同一个值；拿不到就不画。
+      const seenAt = humanTime(states.at)
+      if (seenAt.length > 0) {
+        provenance.push(h('div', { className: 'coderef-assistant__stamp' },
+          t('assistant.statesSeenAt', { at: seenAt })))
+      }
+      // 统计范围：只取 stateDetail 里真正带了的 scope（与四态卡片第二层同源），缺字段就不写。
+      const scopes = stateItems
+        .map(item => item.facts.find(fact => fact.label === '统计范围')?.value ?? '')
+        .filter(value => value.length > 0)
+      if (scopes.length > 0) {
+        provenance.push(h('div', { className: 'coderef-assistant__stamp' },
+          t('assistant.statesScope', { scope: scopes.join('；') })))
+      }
+    }
     if (metrics !== null) provenance.push(h('div', { className: 'coderef-assistant__evidence' }, t('assistant.evidenceMetrics')))
     if (gov !== null) provenance.push(h('div', { className: 'coderef-assistant__evidence' }, t('assistant.evidenceGov')))
     if (memory !== null) provenance.push(h('div', { className: 'coderef-assistant__evidence' }, t('assistant.evidenceMemory')))

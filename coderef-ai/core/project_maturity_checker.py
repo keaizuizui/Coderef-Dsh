@@ -196,6 +196,23 @@ def _render_suggestion_summary(lines: List[str], report: MaturityReport) -> None
 # 检查器
 # ═══════════════════════════════════════════════════════════════════
 
+# Node 生态测试文件后缀：SharedFilter.is_test_scope 目前只覆盖 .test.js/.spec.js 等，
+# 这里补齐 ESM/CJS/JSX/TSX 变体（如根目录 x.test.mjs），与安全规则口径保持一致。
+_JS_TEST_FILE_SUFFIXES = (
+    ".test.mjs", ".spec.mjs", ".test.cjs", ".spec.cjs",
+    ".test.jsx", ".spec.jsx", ".test.tsx", ".spec.tsx",
+    ".test.mts", ".spec.mts", ".test.cts", ".spec.cts",
+)
+
+
+def _is_test_scope_path(rel_path: str) -> bool:
+    """是否为测试/夹具路径（复用 SharedFilter.is_test_scope 并补齐 Node 测试后缀）。"""
+    from core.shared_filter import SharedFilter
+    if SharedFilter.is_test_scope(rel_path):
+        return True
+    return rel_path.replace("\\", "/").lower().endswith(_JS_TEST_FILE_SUFFIXES)
+
+
 class ProjectMaturityChecker:
     """项目成熟度审计器"""
 
@@ -304,14 +321,20 @@ class ProjectMaturityChecker:
     # 任意层级跳过会让日志/健康检查/异常处理检查出现假缺失（外部复审 minor）。
     _ROOT_ONLY_SKIP_DIRS = {"lib", "data", "cache", "output", "dist", "build"}
 
-    def _scan_content(self, project_path: str, pattern: str, file_ext=None) -> bool:
+    def _scan_content(self, project_path: str, pattern: str, file_ext=None,
+                      skip_test_and_scope: bool = False) -> bool:
         """扫描项目文件内容，检查是否包含某模式（带目录排除与总预算超时）。
 
         file_ext 缺省跟随项目主语言（.py 或 .js/.ts 家族），避免拿 Python 口径
         去 JS 仓里找 logging.* 之类的证据。
+        skip_test_and_scope=True 仅用于敏感内容扫描（如 MAT-CFG-03）：与安全规则
+        `_check_security` 的测试夹具口径一致跳过测试/夹具范围，并尊重
+        `.coderef/scope.json`；其它证据型扫描保持默认 False 不受影响。
         """
         import time as _time
         from core.pr_whitelist import whitelist_exclude_dirs, path_hits_excluded_dir
+        if skip_test_and_scope:
+            from core.scope import is_excluded as _scope_is_excluded
         exts = self._source_exts() if file_ext is None else (
             file_ext if isinstance(file_ext, tuple) else (file_ext,))
         rgx = re.compile(pattern, re.IGNORECASE)
@@ -342,6 +365,11 @@ class ProjectMaturityChecker:
                     logger.warning("[matu] 内容扫描超出总预算，返回未命中（避免阻塞审计管线）")
                     return False
                 fp = os.path.join(root, f)
+                if skip_test_and_scope:
+                    rel_fp = os.path.relpath(fp, project_path).replace("\\", "/")
+                    # 测试/夹具里刻意构造的假密钥是被测输入，不算敏感信息泄露
+                    if _is_test_scope_path(rel_fp) or _scope_is_excluded(project_path, rel_fp):
+                        continue
                 try:
                     if os.path.getsize(fp) > 2 * 1024 * 1024:
                         continue
@@ -739,8 +767,11 @@ class ProjectMaturityChecker:
                 suggestion="创建 .env.example 文件，列出所有需要的环境变量（不含真实值），方便他人部署",
             ))
 
-        # 敏感信息泄露
-        has_secrets_in_code = self._scan_content(project_path, r'(?:api_key|api_secret|password|secret|token)\s*[:=]\s*["\']\w{10,}')
+        # 敏感信息泄露（跳过测试/夹具范围并尊重 scope.json，避免测试假密钥误报）
+        has_secrets_in_code = self._scan_content(
+            project_path,
+            r'(?:api_key|api_secret|password|secret|token)\s*[:=]\s*["\']\w{10,}',
+            skip_test_and_scope=True)
         if has_secrets_in_code:
             checks.append(MaturityCheck(
                 check_id="MAT-CFG-03", category="config", name="敏感信息泄露",
