@@ -26,6 +26,22 @@ import { readService } from './skill/host.js'
 const nonEmpty = value => typeof value === 'string' && value.trim().length > 0
 
 /**
+ * 工作区根的归一化键：只用于 Map 去重/查找，不改变对外展示与落盘用的原始根路径。
+ *
+ * Windows 路径大小写不敏感：`header.cwd` 与配置根仅大小写不同（或带 `.` / `..`、
+ * 重复分隔符）时仍是同一个工作区，不能因此建两套缓存/探针。其它平台保持原样
+ * （大小写敏感）。空值返回空串。
+ *
+ * @param {unknown} root
+ * @returns {string}
+ */
+export function workspaceKey(root) {
+  if (!nonEmpty(root)) return ''
+  const normalized = resolve(String(root).trim())
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized
+}
+
+/**
  * @typedef {object} RootResolution
  * @property {string} root 绝对路径
  * @property {'session'|'config'} source 依据
@@ -146,12 +162,17 @@ export function createWorkspaceScope({ ctx, projectRoot, exists = existsSync, st
   }
 
   /**
-   * 记住有会话依据的解析结果（后台任务跟随最近活跃工作区）。
+   * 记住最近一次（显式发起的）解析结果：后台任务跟随最近活跃工作区。
+   *
+   * 不只是 `source:'session'` 要记：会话 B 解析不到 cwd 而回退配置根时，
+   * 作用域外若还留着更早的会话 A，后台任务就会跑在 A。回退配置根也是本次
+   * 解析的真实结论，必须覆盖旧会话根；`active()` 因此返回配置根。
+   *
    * @param {RootResolution} resolved
    * @returns {RootResolution}
    */
   function remember(resolved) {
-    if (resolved !== null && resolved !== undefined && resolved.source === 'session' && nonEmpty(resolved.root)) {
+    if (resolved !== null && resolved !== undefined && nonEmpty(resolved.root)) {
       lastActive = resolved
     }
     return resolved

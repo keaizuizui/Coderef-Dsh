@@ -219,8 +219,10 @@ export function buildStateDetail({ resident, report, governance, innovation, con
           .slice(0, MAX_ITEMS)
         if (items.length > 0) entry.items = items
       }
-      // 可下钻入口：内核真实存在的创新识别工具，全量明细可从那里取（没有报告页就不编路径）。
-      entry.tool = 'coderef_innovation'
+      // 可下钻入口：数据源是内核 inn 检测器（coderef_scan tool="inn"），
+      // 下钻工具名必须与真实来源一致——coderef_innovation 是另一套引擎，拿不到这里的缺口清单。
+      entry.tool = 'coderef_scan'
+      entry.toolArgs = { tool: 'inn' }
     } else if (text(innovation.summary)) {
       // idle / running / failed 只如实转述状态，不给假数字
       entry.scope = text(innovation.summary)

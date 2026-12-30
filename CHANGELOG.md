@@ -1,6 +1,6 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.6.26** ｜ 判定层：**CodeRef 6.6.26** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.6.27** ｜ 判定层：**CodeRef 6.6.27** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
@@ -11,6 +11,13 @@
 - **新增实测支持 `dsh 0.4.0-rc.2`**：逐条对照 rc.2 新增官方中文升级指南（POSIX 上 `write` / `apply_patch` 新建文本文件权限由 `0600` 改为 `0644`，可通过 `umask 077` 收紧）与 0.4 系列破坏性变更，确认内核不违反 `L0-0005`；在官方 npm 发行版 `@deepseek-ai/dsh@0.4.0-rc.2` 真启动 web 宿主实测安装激活、两个 fiber 无报错、66 条 `coderef_*` 工具注册、侧栏 `client.js` 下发 200、画布路由 401/200。
 - **兼容区间精确放行单个候选版**：第五段新增 `>=0.4.0-rc.2 <0.4.0-rc.3`（根 `package.json`、两个插件包、lock、两份 README 同步），只放行已实测的 `0.4.0-rc.2`，未测的 `0.4.0-alpha.2` / `alpha.3` / `0.4.0` 与 `0.4.1-alpha.1` 仍拒绝；`host-range` / `host-version` 边界断言同步。
 - **升 0.4 前请备份**：0.4 线会把工作区存储升级为版本 3，升级后旧版 0.3 会拒绝读取。
+
+## 6.6.27 更新（review 修复 + 展示口径纠正）
+
+- **展示口径纠正**：`assets/banner.svg` 与 `assets/screenshot-1.png` 更新为 6.6.26 新侧栏真实渲染，创新传播改为真实 `inn` 口径「扫描了 135 个文件，没发现传播缺口（0 处）」，清除旧版「47 处小毛病」文案；README 的 dsh engines 徽章同步到 `0.4.0-rc.2`，并更新截图配文。
+- **内核 review 修复**：`asa_scan` 堵住 7 类 `AGENT-SEC-36` 静态可执行判定绕过（迭代变量重赋值、数组解构空位、对象属性覆盖、参数/循环重赋值、对象 spread、函数别名逃逸、未知解构默认值）；`governance_checks` 修同行多赋值漏检、收紧文档讨论语境豁免到本行、修正全大写含数字凭据被误当变量名；`path_taint` 收紧白名单净化（必须使用校验返回值/失败分支拒绝、别名不保护整条 `path.join`、重赋值失效、拒绝顶层裸 `|` 弱锚定正则）；`wiki_generator` 取消/异常路径清理旧 `.last-update.json`；`wiki_text_quality` 修正完整短列表项与英文并列被误判截断；`canvas_engine` 同格复制节点错位、流程画布新增节点带默认 `props` 不重叠。
+- **宿主/侧栏 review 修复**：`tech-plain` 规则号清洗只剥真实规则号（不再误伤 `params[userId]` / `items[0]` / 路径 `[id]`）；`MAT-CFG-03` 从工程补强清单拆出独立成问题块，one-thing 优先普通项（仅剩它时仍如实输出）；`findingRuleId` 统一用于误报识别/计数；`report` 工具技术报告与 plain 报告统一使用生效根；创新探针按项目根缓存、计算 `stale`、兼容任务信封、加载全局并发闸门 + 工作区上下文 LRU（上限 12）+ 卸载 close；`workspace-root` 会话回退配置根时不残留旧活跃根；记忆 episode 跟随下探后的生效根；`state-detail` 创新下钻工具改为 `coderef_scan` 并附 `toolArgs`；`cards.js` 空串 name 回退 title；稳定化时区/时间相关断言。
+- 新增/更新回归：内核 1088 passed / 32 skipped（新增 23 项）；宿主新增 `workspace-contexts` 等用例（184 个测试文件，4 个 Windows 既有失败与基线一致）；UI 21 文件全过并重建 `lib/client.js`；doctor 本地/远程通过。
 
 ## 6.6.26 更新（展示升级 + 人话报告 + 创新传播 + 业务画布）：#33–#35
 

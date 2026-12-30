@@ -1476,8 +1476,17 @@ function menuAddNode(){
   if (!ctxTarget || ctxTarget.kind !== 'canvas') return;
   const nid = 'n' + Date.now();
   recordPre();
+  // 流程画布（lanes/stage_bands）下新建的通用节点给默认 actor/stage（取首个
+  // 泳道/阶段），否则节点没有 props 不被泳道布局安置、点分层布局不归位
+  // （CodeRabbit minor）；非流程画布保持 props 为空。
+  const props = {};
+  if (hasFlowLanes()){
+    const lane = (DATA.lanes || [])[0], band = (DATA.stage_bands || [])[0];
+    if (band && band.id !== undefined) props.stage = band.id;
+    if (lane && lane.id !== undefined) props.actor = lane.id;
+  }
   nodes.push({id:nid, type:'node', label:'新节点', x:ctxTarget.wx, y:ctxTarget.wy,
-              w:180, h:60, color:'#3B82F6', icon:'📌', layer:'default', props:{}, ports:['top','right','bottom','left']});
+              w:180, h:60, color:'#3B82F6', icon:'📌', layer:'default', props, ports:['top','right','bottom','left']});
   commitChange();
   render();
   openProps('node', nid);
@@ -1583,15 +1592,39 @@ function hasFlowLanes(){
 }
 function layoutFlowLanes(){
   const laneY = {}, stageX = {};
-  (DATA.lanes || []).forEach(l => { if (l && l.id !== undefined) laneY[l.id] = l.y; });
+  let maxBottom = 0;
+  (DATA.lanes || []).forEach(l => {
+    if (!l || l.id === undefined) return;
+    laneY[l.id] = l.y;
+    maxBottom = Math.max(maxBottom, (l.y || 0) + (l.h || 80));
+  });
   (DATA.stage_bands || []).forEach(s => { if (s && s.id !== undefined) stageX[s.id] = s.x; });
+  const cellSlots = {};
+  const overflow = [];
   nodes.forEach(n => {
     if (n.pinned === true) return;
     const p = n.props || {};
     // 与 arch_flow 的初始坐标同源：stage 列 x = stage_band.x；
     // 角色行 y = lane.y + 16（lane.y = actor_y - 8，节点 y = actor_y + 8）。
-    if (stageX[p.stage] !== undefined) n.x = stageX[p.stage];
-    if (laneY[p.actor] !== undefined) n.y = laneY[p.actor] + 16;
+    const sx = stageX[p.stage], ly = laneY[p.actor];
+    if (sx === undefined || ly === undefined) {
+      // 未映射 actor/stage 的节点（如流程画布上新建的通用节点）：不再直接跳过
+      // 留在任意坐标，收进下方兜底行统一安置（CodeRabbit minor）。
+      overflow.push(n);
+      return;
+    }
+    // 同一 actor×stage 格子里有多个节点（例如复制带 actor/stage 的节点）时
+    // 逐个错位 +24px，避免副本与原节点完全重叠被盖住（CodeRabbit minor）。
+    const key = sx + ',' + (ly + 16);
+    const slot = cellSlots[key] || 0;
+    cellSlots[key] = slot + 1;
+    n.x = sx + slot * 24;
+    n.y = ly + 16 + slot * 24;
+  });
+  const perRow = Math.max(1, Math.floor((CANVAS.width - 160) / 168));
+  overflow.forEach((n, i) => {
+    n.x = 120 + (i % perRow) * 168;
+    n.y = (maxBottom || 0) + 32 + Math.floor(i / perRow) * 90;
   });
 }
 function layoutLanes(){

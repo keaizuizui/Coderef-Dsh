@@ -1531,22 +1531,31 @@ class _WikiDocMixin:
             result.warnings.append(
                 "增量模式：仅更新受影响模块与全局文档；未重新生成的页面保持原样，"
                 "不清理旧页、不更新子项目。如需完整重建请传 mode=full。")
-            docs = self._incremental_update(
-                project_path, output_dir, changed_files, wiki_style,
-                cross_verify, cross_entry_spec, result, progress_cb=progress_cb,
-            )
-            result.documents = docs
-        else:
-            # ─── 全量路径：三级管线 + 子项目 ───
-            subprojects = _generate_full_pipeline(
-                self, project_path, project_name, output_dir, wiki_style,
-                include_subprojects, cross_verify, cross_entry_spec, result,
-                progress_cb=progress_cb)
-            if subprojects is None:
-                return result
-            if subprojects:
-                _generate_subproject_wikis(self, subprojects, output_dir, wiki_style,
-                                           result, progress_cb=progress_cb)
+        try:
+            if incremental_mode:
+                docs = self._incremental_update(
+                    project_path, output_dir, changed_files, wiki_style,
+                    cross_verify, cross_entry_spec, result, progress_cb=progress_cb,
+                )
+                result.documents = docs
+            else:
+                # ─── 全量路径：三级管线 + 子项目 ───
+                subprojects = _generate_full_pipeline(
+                    self, project_path, project_name, output_dir, wiki_style,
+                    include_subprojects, cross_verify, cross_entry_spec, result,
+                    progress_cb=progress_cb)
+                if subprojects is None:
+                    return result
+                if subprojects:
+                    _generate_subproject_wikis(self, subprojects, output_dir, wiki_style,
+                                               result, progress_cb=progress_cb)
+        except BaseException:
+            # 取消（progress_cb 抛 TaskCancelled）/异常中断会绕过 finalize 的检查点清理：
+            # 旧 `.last-update.json` 仍宣称「上次生成成功」，下次增量会据此跳过本次
+            # 已写成失败占位的模块，甚至把坏输出当 last-good。中断路径同样必须失效
+            # 成功标记（CodeRabbit major），然后原样抛出取消/异常。
+            self._invalidate_last_update(output_dir)
+            raise
 
         # 阶段 4：Git hook / Agent 指针 / 失败汇总 / 增量状态与 Last-good 门控
         _finalize_generation(self, project_path, output_dir, enable_git_hook,
@@ -3361,6 +3370,20 @@ class _WikiDocMixin:
 # _WikiEmitMixin：落盘 / 索引 / 钩子（front matter、模块/全局索引、git hook、agent 指针）
 # ═══════════════════════════════════════════════════════════════════
 class _WikiEmitMixin:
+    def _invalidate_last_update(self, output_dir: str) -> None:
+        """删除表示「上次生成成功」的增量检查点 .last-update.json（幂等、容错）。
+
+        失败/截断（issue #27）与取消/异常中断（progress_cb 抛 TaskCancelled 绕过
+        finalize）路径都必须调用：旧成功标记残留会让下次增量把含失败占位的模块
+        误当已同步跳过。
+        """
+        stale = os.path.join(output_dir or "", WIKI_LAST_UPDATE_FILE)
+        try:
+            if os.path.exists(stale):
+                os.remove(stale)
+        except OSError:
+            pass
+
     def _finalize_generation(self, project_path: str, output_dir: str,
                              enable_git_hook: bool, enable_agent_pointer: bool,
                              git_bin, result: WikiResult,
@@ -3394,12 +3417,7 @@ class _WikiEmitMixin:
         else:
             # issue #27：本次存在截断/失败文档时，不保留上一次的成功状态标记，
             # 避免下游把旧 `.last-update.json` 误读成「本次 Wiki 已完整更新」。
-            stale = os.path.join(output_dir, WIKI_LAST_UPDATE_FILE)
-            try:
-                if os.path.exists(stale):
-                    os.remove(stale)
-            except OSError:
-                pass
+            self._invalidate_last_update(output_dir)
 
         # R3: Last-good 门控（本次无错误则备份当前产物；有错误保留上次可用版本）
         if not result.errors and not has_failures:

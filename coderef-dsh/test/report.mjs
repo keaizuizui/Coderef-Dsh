@@ -165,6 +165,62 @@ try {
     })
   }
 
+  console.log('\n# 同一请求统一目标：技术报告 / 人话报告 / 误报登记用同一生效根')
+  await check('父工作区 A 下探子项目 B：内核 project_path、人话报告与误报登记都指向 B', async () => {
+    const childB = join(root, 'proj-b')
+    mkdirSync(join(childB, '.coderef', 'report', 'plain'), { recursive: true })
+    mkdirSync(join(childB, '.coderef', 'dsh'), { recursive: true })
+    const plainB = join(childB, '.coderef', 'report', 'plain', 'index.html')
+    writeFileSync(plainB, '<html>B 的人话报告</html>')
+    writeFileSync(join(childB, '.coderef', 'dsh', 'false-positives.json'), JSON.stringify({
+      version: 1,
+      entries: [{
+        id: 'b-fp-1', kind: 'rule', rule_id: 'RULE-B-1', reason: '子项目 B 的误报登记理由足够长',
+        status: 'active', expires_at: '2099-01-01T00:00:00.000Z',
+      }],
+    }), 'utf8')
+    const indexB = join(childB, '.coderef', 'report', 'html', 'index.html')
+    const calls = []
+    const backend = {
+      available: true,
+      async call(name, args) {
+        calls.push({ name, args })
+        return { ok: true, index: indexB, files: [indexB], auto_evals: [] }
+      },
+    }
+    const tool = createKernelTool(reportToolSpec({ backend, projectRoot: root, reportRoot: () => childB }))
+    const outcome = await tool.call({})
+    assert.equal(outcome.isError, false, outcome.error?.message ?? '')
+    const text = outcome.content[0].text
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].args.project_path, childB, '内核 project_path 必须走生效根 B，不能是父根 A')
+    assert.ok(text.includes(indexB))
+    assert.ok(text.includes(`人话报告（用户入口）：${plainB}`), `应读到 B 的人话报告：${text}`)
+    assert.doesNotMatch(text, /人话报告尚未生成/)
+    assert.ok(text.includes('误报登记：生效 1 条 / 过期 0 条'), `误报登记应读 B 的：${text}`)
+  })
+
+  await check('显式 path 覆盖：内核 project_path 与读的人话报告/误报登记用同一个显式目标', async () => {
+    const override = join(root, 'explicit-target')
+    mkdirSync(join(override, '.coderef', 'report', 'plain'), { recursive: true })
+    const plain = join(override, '.coderef', 'report', 'plain', 'index.html')
+    writeFileSync(plain, '<html>显式目标的人话报告</html>')
+    const calls = []
+    const backend = {
+      available: true,
+      async call(name, args) {
+        calls.push({ name, args })
+        const index = join(args.project_path, '.coderef', 'report', 'html', 'index.html')
+        return { ok: true, index, files: [index], auto_evals: [] }
+      },
+    }
+    const tool = createKernelTool(reportToolSpec({ backend, projectRoot: root, reportRoot: () => join(root, 'proj-b') }))
+    const outcome = await tool.call({ path: override })
+    assert.equal(outcome.isError, false, outcome.error?.message ?? '')
+    assert.equal(calls[0].args.project_path, override, '显式 path 优先于生效根')
+    assert.ok(outcome.content[0].text.includes(`人话报告（用户入口）：${plain}`), outcome.content[0].text)
+  })
+
   console.log('\n# 零数据 / running / spill：不许假绿')
   await check('零产物断言为 ok:false，reason 写明"不可评"', () => {
     const zero = { ok: true, index: '', files: [] }

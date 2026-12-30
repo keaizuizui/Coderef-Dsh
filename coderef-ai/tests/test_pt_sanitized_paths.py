@@ -219,5 +219,110 @@ class TestSecPtPositiveKept(unittest.TestCase):
         self.assertEqual([r.severity for r in risks], ["high"])
 
 
+class TestSecPtSanitizerBypassBlocked(unittest.TestCase):
+    """CodeRabbit major（#19 净化判定过宽）4 类漏报面：必须仍报 high。"""
+
+    def _js(self, code, path="packages/dsh-skill-center/index.js"):
+        return analyze_javascript(code, path)
+
+    def test_regex_test_result_unused_not_sanitized(self):
+        unused = (
+            "const NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/\n"
+            "function parseSkillDocument(text) {\n"
+            "  const data = JSON.parse(text)\n"
+            "  const name = String(data.name || '').trim()\n"
+            "  NAME_RE.test(name)\n"
+            "  return { name }\n"
+            "}"
+        )
+        res = self._js(READ_TEXT_TEMPLATE.replace("__VALIDATOR__", unused))
+        self.assertIn("high", [f.severity for f in res.findings], res.findings)
+
+    def test_regex_test_failure_branch_not_rejecting_not_sanitized(self):
+        bad_branch = (
+            "const NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/\n"
+            "function parseSkillDocument(text) {\n"
+            "  const data = JSON.parse(text)\n"
+            "  const name = String(data.name || '').trim()\n"
+            "  if (!NAME_RE.test(name)) {\n"
+            "    console.log('bad name')\n"
+            "  }\n"
+            "  return { name }\n"
+            "}"
+        )
+        res = self._js(READ_TEXT_TEMPLATE.replace("__VALIDATOR__", bad_branch))
+        self.assertIn("high", [f.severity for f in res.findings], res.findings)
+
+    def test_sanitized_alias_does_not_protect_whole_join(self):
+        code = (
+            "const path = require('path')\n"
+            "const fs = require('fs')\n"
+            "__VALIDATOR__\n"
+            "function load(req, text) {\n"
+            "  const skillsDir = process.env.SKILLS_DIR || defaultDir\n"
+            "  const { name } = parseSkillDocument(text)\n"
+            "  fs.readFileSync(path.join(skillsDir, name, req.query.file))\n"
+            "}\n"
+        )
+        res = self._js(code.replace("__VALIDATOR__", VALID_VALIDATOR))
+        self.assertIn("high", [f.severity for f in res.findings],
+                      "已净化的 name 只能净化它自己，req.query.file 仍须报 high")
+
+    def test_sanitized_field_invalidated_after_reassignment(self):
+        field_reassigned = (
+            "const path = require('path')\n"
+            "const fs = require('fs')\n"
+            "__VALIDATOR__\n"
+            "function load(req, text) {\n"
+            "  const skillsDir = process.env.SKILLS_DIR || defaultDir\n"
+            "  const parsed = parseSkillDocument(text)\n"
+            "  parsed.name = req.query.other\n"
+            "  fs.readFileSync(path.join(skillsDir, parsed.name))\n"
+            "}\n"
+        )
+        res = self._js(field_reassigned.replace("__VALIDATOR__", VALID_VALIDATOR))
+        self.assertIn("high", [f.severity for f in res.findings], res.findings)
+
+        alias_reassigned = (
+            "const path = require('path')\n"
+            "const fs = require('fs')\n"
+            "__VALIDATOR__\n"
+            "function load(req, text) {\n"
+            "  const skillsDir = process.env.SKILLS_DIR || defaultDir\n"
+            "  let { name } = parseSkillDocument(text)\n"
+            "  name = req.query.other\n"
+            "  fs.readFileSync(path.join(skillsDir, name))\n"
+            "}\n"
+        )
+        res2 = self._js(alias_reassigned.replace("__VALIDATOR__", VALID_VALIDATOR))
+        self.assertIn("high", [f.severity for f in res2.findings], res2.findings)
+
+    def test_top_level_alternation_anchors_not_full_match(self):
+        weak = (
+            "const NAME_RE = /^safe|safe$/\n"
+            "function parseSkillDocument(text) {\n"
+            "  const data = JSON.parse(text)\n"
+            "  const name = String(data.name || '').trim()\n"
+            "  if (!NAME_RE.test(name)) return null\n"
+            "  return { name }\n"
+            "}"
+        )
+        res = self._js(READ_TEXT_TEMPLATE.replace("__VALIDATOR__", weak))
+        self.assertIn("high", [f.severity for f in res.findings],
+                      "/^safe|safe$/ 可匹配 safe/../../private，不算整段白名单")
+        # 对照：分组内分支 + 整段锚定仍是合法白名单
+        grouped = (
+            "const NAME_RE = /^(?:safe|ok)$/\n"
+            "function parseSkillDocument(text) {\n"
+            "  const data = JSON.parse(text)\n"
+            "  const name = String(data.name || '').trim()\n"
+            "  if (!NAME_RE.test(name)) return null\n"
+            "  return { name }\n"
+            "}"
+        )
+        res2 = self._js(READ_TEXT_TEMPLATE.replace("__VALIDATOR__", grouped))
+        self.assertNotIn("high", [f.severity for f in res2.findings], res2.findings)
+
+
 if __name__ == "__main__":
     unittest.main()

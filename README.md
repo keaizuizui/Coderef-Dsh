@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/banner.svg" alt="CodeRef 6.6.26 — 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单" width="100%">
+<img src="assets/banner.svg" alt="CodeRef 6.6.27 — 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单" width="100%">
 
 # CodeRef
 
@@ -8,12 +8,12 @@
 
 DeepSeek Harness（dsh）的常驻代码治理插件：回合结束它自己跑，结论在下一轮注入里等着。
 
-<a href="CHANGELOG.md"><img alt="version" src="https://img.shields.io/badge/version-6.6.26-1d4ed8"></a>
+<a href="CHANGELOG.md"><img alt="version" src="https://img.shields.io/badge/version-6.6.27-1d4ed8"></a>
 <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-LicenseRef--CodeRef--DSH-64748b"></a>
-<img alt="dsh engines" src="https://img.shields.io/badge/dsh_engines-0.2.3_~_0.4.0--rc.1-7c3aed">
+<img alt="dsh engines" src="https://img.shields.io/badge/dsh_engines-0.2.3_~_0.4.0--rc.2-7c3aed">
 <img alt="node" src="https://img.shields.io/badge/Node-24-339933">
 <img alt="python" src="https://img.shields.io/badge/Python-3.10%2B-3776ab">
-<img alt="kernel tests" src="https://img.shields.io/badge/kernel_tests-1065_passed-16a34a">
+<img alt="kernel tests" src="https://img.shields.io/badge/kernel_tests-1088_passed-16a34a">
 
 **简体中文** · [亮点](#亮点) · [功能详解](#功能详解) · [快速上手](#快速上手) · [配置](#配置) · [可靠性](#可靠性) · [常见问题](#常见问题) · [更新记录](CHANGELOG.md) · [宿主侧技术文档](coderef-dsh/README.md)
 
@@ -38,15 +38,18 @@ DeepSeek Harness（dsh）的常驻代码治理插件：回合结束它自己跑�
 
 ## 界面长什么样
 
-仓库里保留的是**真实界面截图**（左侧配置页、右侧四态面板与底部入口已就位时期；之后新增的流程画布布局、梦环境事实等区块未重截）：
+仓库里保留的是**真实界面截图**（由 `coderef-ui` 当前组件渲染，图中为示例数据）：
 
-![CodeRef 配置页与右侧「项目审计官」四态面板](assets/screenshot-1.png)
+![右侧常驻栏「项目审计官」总览：四态卡 + 体检单指标 + 来源卡](assets/screenshot-1.png)
 
-- **左**：`CodeRef 配置` 页——确认策略、自动审计、右侧四态显示开关，保存后写入当前项目的 `.coderef/settings.json`。
-- **右**：侧栏 **「项目审计官」**——四态卡片（常驻审计 / 人话报告 / 屎山治理 / 创新传播），每张卡片带状态词与来源入口。
-- **底部状态栏**：输入框下方（tok/s、缓存命中旁边）的 **「项目审计官」** 按钮，点一下打开 / 收起右侧面板。
+- **顶部页签**：「总览 / 报告 / 观察 / 画布」——总览看四态与指标，报告看四态明细与流程进度，观察看对话观察与环境事实，画布看已生成画布列表。
+- **四态卡片**：常驻审计 / 人话报告 / 屎山治理 / 创新传播；每张卡片带状态词，点击展开来源与明细。创新传播来自真实 `inn` 检测器（0 缺口显示「扫描了 N 个文件，没发现传播缺口（0 处）」）。
+- **体检单与来源**：规范遵守率 / 跑偏率 / 返工率 / 验一次通过率做成指标 tile（不可算会明确标注）；「这些数字从哪来」列出四态注入、注入时间、统计范围与最近更新。
+- **提问栏**：输入框下方是 **「项目审计官」** 入口按钮，点一下打开 / 收起右侧面板。
 
 ![CodeRef 配置页](assets/screenshot-2.png)
+
+- **`CodeRef 配置` 页**：确认策略、自动审计、右侧四态显示开关，保存后写入当前项目的 `.coderef/settings.json`。
 
 ---
 
@@ -306,7 +309,7 @@ node scripts/install-skills.mjs --force      # 覆盖本地改动，先备份成
 ## 可靠性
 
 - **工具面**：模型可见 **66 条**工具 = 60 条内核声明（`KERNEL_TOOL_SPECS` 实测）+ 6 条宿主侧工具；开启治理阶段门后 67 条。
-- **测试基线（6.6.26）**：内核 `pytest` **1065 项通过 / 32 项跳过 / 0 失败**；宿主侧 **183 个测试文件、2800+ 项断言**；UI 侧 **21 个测试文件**；发布前全链路自检（doctor）全绿。数字随版本变化，以当次输出为准。
+- **测试基线（6.6.27）**：内核 `pytest` **1088 项通过 / 32 项跳过 / 0 失败**；宿主侧 **184 个测试文件、2800+ 项断言**；UI 侧 **21 个测试文件**；发布前全链路自检（doctor）全绿。数字随版本变化，以当次输出为准。
 - **诚实门**：两类情况判 **FAIL 而非警告**——① 空跑（0 条发现却说「项目健康」）② 假绿（断言形同虚设）。缺基线时打 `SKIP` 并写明缺什么，不伪装 `PASS`。
 - **失败可追溯**：
   - 守卫拒绝全部落 `.coderef/audit_log/dsh-guard.jsonl`（规则号、标的、判据、出路）；
@@ -338,7 +341,7 @@ node scripts/install-skills.mjs --force      # 覆盖本地改动，先备份成
 
 ## 为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.26。** 5.X 已于 2026-11-16 封板，最终版 5.21.22；5.X 的公开仓在 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
+> **当前版本 6.6.27。** 5.X 已于 2026-11-16 封板，最终版 5.21.22；5.X 的公开仓在 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
 
 5.X 对真实大型遗留工程做了完整实测，暴露出三条**交付形态本身**的限制——修代码修不掉：
 

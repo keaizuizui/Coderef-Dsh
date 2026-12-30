@@ -17,6 +17,13 @@ const check = (label, fn) => {
 
 const parse = json => JSON.parse(json)
 
+/** 按本机本地时区把时间戳格式化成与 state-detail 的 when() 同形的 `YYYY-MM-DD HH:MM`。 */
+function localStamp(ts) {
+  const d = new Date(ts)
+  const pad = n => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
 check('什么都拿不到时返回 null（不注入空行）', () => {
   assert.equal(buildStateDetail({}), null)
   assert.equal(buildStateDetail({ resident: null, report: null, governance: null, innovation: null }), null)
@@ -116,10 +123,13 @@ check('输出必须是单行（注入按行解析）', () => {
 })
 
 check('时间戳能转成可读时间，拿不到就不写 at', () => {
+  const ts = Date.UTC(2026, 11, 6, 2, 0)
   const detail = parse(buildStateDetail({
-    resident: { at: Date.UTC(2026, 11, 6, 2, 0), high: 3 },
+    resident: { at: ts, high: 3 },
   }))
-  assert.match(detail.audit.at, /^2026-12-06/)
+  // 按本机本地时区换算出的完整时刻（不写死 UTC 日期，换时区也不假失败）。
+  assert.equal(detail.audit.at, localStamp(ts))
+  assert.match(detail.audit.at, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)
   const noAt = parse(buildStateDetail({
     resident: { high: 3 },
   }))
@@ -168,7 +178,7 @@ check('创新传播（inn 真实形状）：at/scope/缺口数/明细都投影�
       summary: '发现 3 处传播缺口：generate 缺少 输入校验链 模式 等',
     },
   }))
-  assert.match(detail.innovation.at, /^2026-12-30/)
+  assert.match(detail.innovation.at, new RegExp(`^${localStamp(Date.UTC(2026, 11, 30, 2, 0)).slice(0, 10)}`))
   assert.match(detail.innovation.scope, /扫描 17 文件 \/ 11301 行 · 传播缺口 3 处/)
   assert.equal(detail.innovation.gaps, 3)
   assert.deepEqual(detail.innovation.items, [
@@ -176,7 +186,9 @@ check('创新传播（inn 真实形状）：at/scope/缺口数/明细都投影�
     { name: 'fetch 缺少 重试/回退逻辑 模式', module: 'fetch' },
     { name: 'routing 缺少 LLM 调用能力 模式', module: 'routing' },
   ])
-  assert.equal(detail.innovation.tool, 'coderef_innovation')
+  // 下钻工具名与真实数据源一致：内核 inn 检测器是 coderef_scan(tool="inn")
+  assert.equal(detail.innovation.tool, 'coderef_scan')
+  assert.deepEqual(detail.innovation.toolArgs, { tool: 'inn' })
 })
 
 check('创新传播：0 缺口给 0 处、不给 items；未运行/失败不给假数字', () => {

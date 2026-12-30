@@ -162,9 +162,54 @@ const DEGRADED_TEXT = '数据不足，不可评'
 /** 状态里最多带几条缺口明细（注入侧还会再截断到 3 条）。 */
 const MAX_GAP_ITEMS = 20
 
+/**
+ * 进程内跨工作区闸门：同一时刻至多一个 inn 全量扫描在跑。
+ *
+ * 每个工作区各有一条探针，但内核的 inn 扫描要遍历全项目做 AST；多条探针同时
+ * 触发只会互相抢 CPU。后来的刷新直接跳过本轮（不排队、不堆积），下一轮
+ * pre-step 再试；每个探针自己的限频窗口照旧生效。
+ */
+let innScanInFlight = false
+
 /** @param {unknown} value */
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * 解开后台任务信封：兼容三种形状——
+ *   1. 直接结果（顶层就有 findings / dimension）；
+ *   2. 任务信封 `{status:'completed', content}`，content 可能是对象或 JSON 字符串；
+ *   3. 任务信封 `{status:'completed', result}` / 多层嵌套（string 里再包 JSON）。
+ * 解不开就原样返回，交给 classifyInnScan 按畸形返回如实判失败。
+ *
+ * @param {any} value
+ * @returns {any}
+ */
+function unwrapTaskPayload(value) {
+  let current = value
+  for (let depth = 0; depth < 6; depth += 1) {
+    if (typeof current === 'string') {
+      const text = current.trim()
+      if (text.length === 0) return current
+      try {
+        current = JSON.parse(text)
+      } catch {
+        return current
+      }
+      continue
+    }
+    if (!isObject(current)) return current
+    // 已经是扫描结果本身：不再往下剥。
+    if (Array.isArray(current.findings) || typeof current.dimension === 'string') return current
+    let next
+    if (current.content !== undefined) next = current.content
+    else if (current.result !== undefined) next = current.result
+    else return current
+    if (next === undefined || next === null) return current
+    current = next
+  }
+  return current
 }
 
 /** @param {unknown} value */
@@ -360,6 +405,10 @@ export function classifyInnScan(raw, { at = Date.now() } = {}) {
  * 投影成侧栏四态与 `buildStateDetail` 共用的同一份状态。
  *
  * - 默认 10 分钟最多真实扫描一次；期间 refresh 直接复用上次结果，不碰内核；
+ * - 结论与限频都按 projectRoot 绑定：getter 从 A 切到 B 后不返回 A 的结论，
+ *   换根后首次 refresh 会重新扫；stale 按最近一次真实结论的时间与 intervalMs 计算；
+ * - 进程内同一时刻至多一个 inn 全量扫描（跨工作区闸门）：已有扫描在跑时本轮
+ *   直接跳过、不排队不堆积，下一轮 pre-step 再试；
  * - refresh 是异步的，调用方可非阻塞触发，不拖慢本轮注入；
  * - 调用失败/超时/返回畸形：状态为 unknown + 明确原因，不保留旧数字冒充新结论；
  * - 复用 resident 准入名单：coderef_scan 是条件工具，必须带空值闸门。
@@ -388,11 +437,17 @@ export function createInnovationProbe({
   const gate = createInnGate()
   let closed = false
   let running = false
+  /** 每个根最近一次尝试的时间戳：限频按根算，换到别的根必须重新解析。 */
+  const attempts = new Map()
   let lastAttemptAt = 0
   let polls = 0
   let lastError = ''
-  /** @type {ReturnType<typeof classifyInnScan> | ReturnType<typeof failedInnovationVerdict> | null} */
-  let current = null
+  /**
+   * 结论按根存：`root -> { verdict, error }`。getter 从 A 切到 B 后，B 只能看到
+   * B 自己的结论（没扫过就是未运行）；A 的结论留在键 A 下，不会冒充 B 的结果。
+   * @type {Map<string, { verdict: ReturnType<typeof classifyInnScan> | ReturnType<typeof failedInnovationVerdict>, error: string }>}
+   */
+  const results = new Map()
 
   function root() {
     const value = typeof projectRoot === 'function' ? projectRoot() : projectRoot
@@ -412,11 +467,8 @@ export function createInnovationProbe({
         throw new Error(`后台扫描未完成（${String(status.status)}）`)
       }
       if (status.status === 'completed') {
-        if (typeof status.content === 'string') {
-          try { return JSON.parse(status.content) } catch { return status }
-        }
-        if (isObject(status.content)) return status.content
-        return status
+        // 任务信封（content / result 里再包一层）与直接结果两种形状都解开再判读。
+        return unwrapTaskPayload(status)
       }
       if (typeof status.status !== 'string' || status.status !== 'running') {
         throw new Error(`查任务状态失败：${String(status.error ?? status.status ?? '未知状态')}`)
@@ -425,18 +477,22 @@ export function createInnovationProbe({
     throw new Error(`创新传播扫描超过 ${taskDeadlineMs}ms 仍未结束`)
   }
 
-  /** 当前状态（同步、不碰内核）；没跑过时如实说未运行/无法判断。 */
+  /** 当前状态（同步、不碰内核）；没跑过 / 当前根还没结论时如实说未运行/无法判断。 */
   function status() {
-    if (current === null) {
+    const hit = results.get(root())
+    if (hit === undefined) {
       const base = unavailableInnovationStatus()
-      return { ...base, pending: running, stale: false, lastError }
+      return { ...base, pending: running, stale: false, lastError: '' }
     }
+    const verdict = hit.verdict
+    const at = Number.isFinite(verdict.at) && verdict.at > 0 ? verdict.at : 0
     return {
-      ...current,
-      lastRunAt: current.at,
+      ...verdict,
+      lastRunAt: at,
       pending: running,
-      stale: false,
-      lastError: current.kind === 'failed' ? current.reason : '',
+      // stale：最近一次真实结论已经超过限频窗口（数据可能过期），按时间算而不是恒 false。
+      stale: at > 0 && Date.now() - at > intervalMs,
+      lastError: hit.error || (verdict.kind === 'failed' ? verdict.reason : ''),
     }
   }
 
@@ -447,8 +503,22 @@ export function createInnovationProbe({
    */
   async function refresh(trigger = 'manual', { force = false } = {}) {
     if (closed || running) return status().summary
-    if (!force && lastAttemptAt !== 0 && Date.now() - lastAttemptAt < intervalMs) return status().summary
-    lastAttemptAt = Date.now()
+    const targetRoot = root()
+    const now = Date.now()
+    // 限频按根算：窗口内同一根的结论直接复用；换到别的根必须重新扫，不能拿旧项目的结论。
+    const lastAt = attempts.get(targetRoot) ?? 0
+    if (!force && lastAt !== 0 && now - lastAt < intervalMs) {
+      return status().summary
+    }
+    // 跨工作区并发闸门：已有别的 inn 扫描在跑时本轮直接跳过（不排队不堆积），下一轮再试。
+    // 跳过时既不记尝试时间（不占本根限频窗口），也不改 running/缓存。
+    if (innScanInFlight) {
+      log?.debug?.('coderef-dsh: 已有创新传播扫描在跑，本轮跳过（不排队）')
+      return status().summary
+    }
+    innScanInFlight = true
+    attempts.set(targetRoot, now)
+    lastAttemptAt = now
     polls += 1
     running = true
     try {
@@ -458,7 +528,7 @@ export function createInnovationProbe({
       // 探针随后用 coderef_task_status 轮询到终态（绝不把 running 当结论）。
       const raw = await backend.call(
         'coderef_scan',
-        { project_path: root(), tool: INN_DIMENSION, background: true },
+        { project_path: targetRoot, tool: INN_DIMENSION, background: true },
         { timeoutMs },
       )
       if (closed) return status().summary
@@ -467,16 +537,20 @@ export function createInnovationProbe({
         settled = await waitForTask(raw.task_id)
       }
       if (closed) return status().summary
+      // 直接结果与任务信封（content / result）统一解包后再判读。
+      settled = unwrapTaskPayload(settled)
       const verdict = classifyInnScan(settled, { at: Date.now() })
-      current = verdict
-      lastError = verdict.kind === 'failed' ? verdict.reason : ''
+      const error = verdict.kind === 'failed' ? verdict.reason : ''
+      results.set(targetRoot, { verdict, error })
+      lastError = error
       log?.debug?.(`coderef-dsh: 创新传播扫描已刷新（${trigger}）— ${verdict.summary}`)
     } catch (error) {
       lastError = String(error?.message ?? error)
-      current = failedInnovationVerdict(lastError, 0)
+      results.set(targetRoot, { verdict: failedInnovationVerdict(lastError, 0), error: lastError })
       log?.warn?.(`coderef-dsh: 创新传播扫描失败（${trigger}）：${lastError}`)
     } finally {
       running = false
+      innScanInFlight = false
     }
     return status().summary
   }

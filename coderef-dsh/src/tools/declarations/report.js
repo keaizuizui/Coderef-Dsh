@@ -175,8 +175,12 @@ export function reportToolSpec({ backend, projectRoot, reportRoot, timeoutMs = 3
     timeoutMs,
     ctx: { backend, projectRoot },
     buildArgs: (args, ctx) => {
+      // 同一请求只认一个目标：生效根（reportRoot，父工作区下探到子项目 B 时就是 B）
+      // 优先，退回 projectRoot；显式 path 覆盖（相对路径也按生效根解析）。
+      // 内核生成的技术报告与下方 render 读的人话报告 / 误报登记因此永远指向同一个项目。
+      const effective = resolvePlainReportRoot({ projectRoot: ctx?.projectRoot ?? projectRoot, reportRoot })
       const mapped = {
-        project_path: resolveProjectPath(args, ctx),
+        project_path: resolveProjectPath(args, { projectRoot: effective }),
         background: false,
       }
       if (typeof args?.output_dir === 'string' && args.output_dir.length > 0) {
@@ -191,13 +195,30 @@ export function reportToolSpec({ backend, projectRoot, reportRoot, timeoutMs = 3
     // 人话报告在生效根下，只有这里知道根在哪：先按 reportRoot 取生效根
     // （父工作区下探到子项目 B 时就是 B，与常驻报告写入位置一致），
     // 再交给 shapeReport 做「有就追加、没有就说没有」的容错。
-    render: result => [{
+    // 显式 path 覆盖时与 buildArgs 同一目标（相对路径按生效根解析），不再读别的项目。
+    render: (result, args) => [{
       type: 'text',
       text: shapeReport(result, {
-        projectRoot: resolvePlainReportRoot({ projectRoot, reportRoot }),
+        projectRoot: reportTargetRoot(args, { projectRoot, reportRoot }),
       }),
     }],
   }
+}
+
+/**
+ * 本请求的生效项目根：显式 `path` 覆盖 > reportRoot 生效根 > projectRoot。
+ * 与 buildArgs 的 `project_path` 同一口径；只做路径拼接，不校验存在性（render 不抛）。
+ *
+ * @param {any} args
+ * @param {{ projectRoot?: string | (() => string), reportRoot?: () => string }} options
+ * @returns {string}
+ */
+function reportTargetRoot(args, { projectRoot, reportRoot }) {
+  const base = resolvePlainReportRoot({ projectRoot, reportRoot })
+  const raw = typeof args?.path === 'string' && args.path.trim().length > 0 ? args.path.trim() : ''
+  if (raw.length === 0) return base
+  if (isAbsolute(raw)) return raw
+  return base.length > 0 ? resolve(base, raw) : raw
 }
 
 /**

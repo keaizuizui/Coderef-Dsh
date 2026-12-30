@@ -144,5 +144,160 @@ class Sec36StillBlockerTest(unittest.TestCase):
                 self._assert_blocker(snippet)
 
 
+class Sec36StaticBypassBlockedTest(unittest.TestCase):
+    """CodeRabbit major（#17 静态可执行判定过宽）7 类漏报面回归：均应维持 blocker。"""
+
+    def _assert_blocker(self, code):
+        risks = _sec36(code)
+        self.assertTrue(risks, "应判为动态并报 blocker：" + code)
+        self.assertEqual(risks[0].severity, "blocker")
+
+    def _assert_not_flagged(self, code):
+        self.assertEqual(_sec36(code), [], "静态形态不应误报：" + code)
+
+    def test_iterator_variable_reassigned_after_declaration(self):
+        code = (
+            "import { spawnSync } from 'node:child_process'\n"
+            "let commands = ['node']\n"
+            "commands = getCommands()\n"
+            "for (const c of commands) { spawnSync(c, ['--version']) }\n"
+        )
+        self._assert_blocker(code)
+
+    def test_array_destructure_elision_keeps_index(self):
+        # `[, command]` 中 command 绑定到 index 1（userInput），不能错绑到 index 0='node'
+        code = (
+            "import { spawnSync } from 'node:child_process'\n"
+            "for (const [, command] of [['node', userInput]]) {\n"
+            "  spawnSync(command, ['--version'])\n"
+            "}\n"
+        )
+        self._assert_blocker(code)
+        ok = (
+            "import { spawnSync } from 'node:child_process'\n"
+            "for (const [, command] of [['node', 'git']]) {\n"
+            "  spawnSync(command, ['--version'])\n"
+            "}\n"
+        )
+        self._assert_not_flagged(ok)
+
+    def test_object_literal_property_last_assignment_wins(self):
+        # JS 同名属性后写覆盖前写：最终值 userInput 是动态
+        code = (
+            "import { spawnSync } from 'node:child_process'\n"
+            "const commands = [{ exe: 'node', exe: userInput }]\n"
+            "for (const { exe } of commands) {\n"
+            "  spawnSync(exe, ['--version'])\n"
+            "}\n"
+        )
+        self._assert_blocker(code)
+        # 反向（后写为静态值 'node'）最终值静态，不误报
+        ok = (
+            "import { spawnSync } from 'node:child_process'\n"
+            "const commands = [{ exe: getCmd(), exe: 'node' }]\n"
+            "for (const { exe } of commands) {\n"
+            "  spawnSync(exe, ['--version'])\n"
+            "}\n"
+        )
+        self._assert_not_flagged(ok)
+
+    def test_object_spread_in_iterable_element_blocks(self):
+        code = (
+            "import { spawnSync } from 'node:child_process'\n"
+            "const commands = [{ exe: 'node', ...options }]\n"
+            "for (const { exe } of commands) {\n"
+            "  spawnSync(exe, ['--version'])\n"
+            "}\n"
+        )
+        self._assert_blocker(code)
+
+    def test_param_default_and_loop_binding_reassigned(self):
+        param = (
+            "import { spawnSync } from 'node:child_process'\n"
+            "function run(command = 'node') {\n"
+            "  command = userInput\n"
+            "  return spawnSync(command, ['--version'])\n"
+            "}\n"
+            "run()\n"
+        )
+        self._assert_blocker(param)
+        loop = (
+            "import { spawnSync } from 'node:child_process'\n"
+            "const commands = ['node']\n"
+            "for (let c of commands) {\n"
+            "  c = getCmd()\n"
+            "  spawnSync(c, ['--version'])\n"
+            "}\n"
+        )
+        self._assert_blocker(loop)
+
+    def test_helper_call_arg_object_spread_blocks(self):
+        code = (
+            "import { spawnSync } from 'node:child_process'\n"
+            "function run({ exe = 'node' } = {}) {\n"
+            "  return spawnSync(exe, ['--version'])\n"
+            "}\n"
+            "run({ exe: 'node', ...options })\n"
+        )
+        self._assert_blocker(code)
+
+    def test_helper_alias_or_escape_blocks(self):
+        alias = (
+            "import { spawnSync } from 'node:child_process'\n"
+            "function run(command = 'node') {\n"
+            "  return spawnSync(command, ['--version'])\n"
+            "}\n"
+            "const invoke = run\n"
+            "invoke(userInput)\n"
+        )
+        self._assert_blocker(alias)
+        callback = (
+            "import { spawnSync } from 'node:child_process'\n"
+            "function run(command = 'node') {\n"
+            "  return spawnSync(command, ['--version'])\n"
+            "}\n"
+            "items.forEach(run)\n"
+        )
+        self._assert_blocker(callback)
+        exported = (
+            "import { spawnSync } from 'node:child_process'\n"
+            "export function run(command = 'node') {\n"
+            "  return spawnSync(command, ['--version'])\n"
+            "}\n"
+        )
+        self._assert_blocker(exported)
+        # 对照：无逃逸且无调用点时，静态默认值仍按静态处理（不误报）
+        only_default = (
+            "import { spawnSync } from 'node:child_process'\n"
+            "function run(command = 'node') {\n"
+            "  return spawnSync(command, ['--version'])\n"
+            "}\n"
+        )
+        self._assert_not_flagged(only_default)
+
+    def test_destructure_default_unknown_source_blocks(self):
+        unknown = (
+            "import { spawnSync } from 'node:child_process'\n"
+            "function f() {\n"
+            "  const { command = 'node' } = loadOptions()\n"
+            "  spawnSync(command, ['--version'])\n"
+            "}\n"
+        )
+        self._assert_blocker(unknown)
+        # 对照：来源为 {} / 明确字面量时仍按静态默认值处理
+        empty = (
+            "import { spawnSync } from 'node:child_process'\n"
+            "const { command = 'node' } = {}\n"
+            "spawnSync(command, ['--version'])\n"
+        )
+        self._assert_not_flagged(empty)
+        literal = (
+            "import { spawnSync } from 'node:child_process'\n"
+            "const { command = 'node' } = { command: 'git' }\n"
+            "spawnSync(command, ['--version'])\n"
+        )
+        self._assert_not_flagged(literal)
+
+
 if __name__ == "__main__":
     unittest.main()

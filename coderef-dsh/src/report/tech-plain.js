@@ -244,9 +244,16 @@ function labelOf(title) {
   return text.trim()
 }
 
+/**
+ * 方括号规则号的形态：`[MAT-CFG-04]` / `[AGENT-SEC-36]` / `[AGENT-SEC-PT]` / `[SIMP-01]`。
+ * 只认「大写字母数字段 + 连字符」的规则编号——代码证据里的 `params[userId]`、
+ * `items[0]`、`src/routes/[id]/page.ts` 不是规则号，必须原样保留。
+ */
+const BRACKET_RULE_ID = /\[[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\]/g
+
 /** 输出前抹掉方括号规则号：规则 ID 可以给，但不要以 [RULE-ID] 的原始形态残留。 */
 function plainText(value) {
-  return asText(value).replace(/\[([A-Za-z0-9][A-Za-z0-9-]*)\]/g, '$1')
+  return asText(value).replace(BRACKET_RULE_ID, (token) => token.slice(1, -1))
 }
 
 /** 保证以句号结尾，避免一段话悬空。 */
@@ -310,7 +317,8 @@ function matchedExpiredEntry(finding, matcher) {
 
 /** 该条是否应被扔进「不用你管」。 */
 function isIgnorable(finding, matcher = null) {
-  const ruleId = ruleIdOfTitle(finding.title)
+  // 与 findingRuleId 同一口径：标题方括号优先，其次结构化 rule 字段。
+  const ruleId = findingRuleId(finding)
   if (isKnownFalsePositiveRule(ruleId)) return true
   if (matchedFpEntry(finding, matcher) !== null) return true
   if (isKnownSuggestion(finding)) return true
@@ -391,7 +399,7 @@ export function classifyFindings(findings, matcher = null) {
 function tallyOf(mustDecide, discuss, ignore, matcher = null) {
   let falsePositive = 0
   for (const finding of ignore) {
-    const ruleId = ruleIdOfTitle(finding.title)
+    const ruleId = findingRuleId(finding)
     if (isKnownFalsePositiveRule(ruleId) || matchedFpEntry(finding, matcher) !== null) {
       falsePositive += 1
     }
@@ -550,8 +558,23 @@ function describeFinding(finding) {
   }
 }
 
+/**
+ * 安全/凭据类的 matu 检查规则：硬编码密钥是缺陷，不是「可排期的工程化补强」。
+ * 内核 matu 规则里只有 MAT-CFG-03 做密钥/凭据扫描（project_maturity_checker.py）。
+ */
+const SECURITY_DEFECT_RULES = new Set(['MAT-CFG-03'])
+
+/** 这条 finding 是否属于安全/凭据类缺陷（独立成问题块，不并进补强清单）。 */
+function isSecurityDefect(finding) {
+  if (SECURITY_DEFECT_RULES.has(findingRuleId(finding))) return true
+  const category = asText(finding?.category)
+  return category === 'security' || category === 'credentials'
+}
+
 /** 业务上属于「工程化成熟度检查」的 finding：在正文里收敛成简短清单，不逐条展开。 */
 function isMatuFinding(finding) {
+  // 安全/凭据类 matu 检查（如 MAT-CFG-03 硬编码密钥）不算补强清单项：按问题逐条展开。
+  if (SECURITY_DEFECT_RULES.has(findingRuleId(finding))) return false
   if (asText(finding.tool) === 'matu') return true
   return findingRuleId(finding).startsWith('MAT-')
 }
@@ -586,20 +609,26 @@ function renderFindingBlock(finding, index, matcher = null) {
  * 把多条 matu 工程化建议收敛成简短清单：同一规则合并成一行，
  * 只给「实际触发 / 风险 / 建议动作」，不写三问，不写二选一。
  */
-function renderMatuChecklist(findings) {
-  /** @type {Map<string, { info: ReturnType<typeof describeFinding>, details: string[], locations: string[], count: number }>} */
+function renderMatuChecklist(findings, matcher = null) {
+  /** @type {Map<string, { info: ReturnType<typeof describeFinding>, details: string[], locations: string[], count: number, expired: string[] }>} */
   const groups = new Map()
   for (const finding of findings) {
     const info = describeFinding(finding)
     const key = info.ruleId || info.rawLabel
     if (!groups.has(key)) {
-      groups.set(key, { info, details: [], locations: [], count: 0 })
+      groups.set(key, { info, details: [], locations: [], count: 0, expired: [] })
     }
     const group = groups.get(key)
     group.count += 1
     if (info.detail && !group.details.includes(info.detail)) group.details.push(info.detail)
     const loc = locationOf(finding)
     if (loc && !group.locations.includes(loc)) group.locations.push(loc)
+    // 过期误报登记只标注、不过滤：清单合并显示也不能把这条标注弄丢。
+    const expiredEntry = matchedExpiredEntry(finding, matcher)
+    if (expiredEntry !== null) {
+      const id = String(expiredEntry.id ?? '?')
+      if (!group.expired.includes(id)) group.expired.push(id)
+    }
   }
 
   const lines = []
@@ -614,6 +643,9 @@ function renderMatuChecklist(findings) {
     if (group.details.length > 0) parts.push(`实际触发：${group.details.map(trimStop).join('；')}`)
     parts.push(`风险：${trimStop(info.risk)}`)
     parts.push(`建议动作：${trimStop(info.action)}`)
+    if (group.expired.length > 0) {
+      parts.push(`过期误报登记：${group.expired.map(id => `\`${id}\``).join('、')}（登记已过期，等你复核；本次仍按问题列出，没有按误报过滤）`)
+    }
     lines.push(`- ${head}：${parts.join('；')}。`)
   }
   return lines.join('\n')
@@ -632,7 +664,7 @@ function renderIgnoreSection(ignore, matcher = null) {
   const noticeGroups = new Map()
   let noticeTotal = 0
   for (const finding of ignore) {
-    const ruleId = ruleIdOfTitle(finding.title)
+    const ruleId = findingRuleId(finding)
     const entry = matchedFpEntry(finding, matcher)
     if (isKnownFalsePositiveRule(ruleId) || entry !== null) {
       const label = FP_LABELS[ruleId] || labelOf(finding.title) || entry?.rule_id || ruleId
@@ -716,7 +748,7 @@ function renderActionSections(mustDecide, discuss, askHuman = true, matcher = nu
     if (matu.length > 0) {
       blocks.push('### 工程化补强清单（按项给做法，可排期逐条补）')
       blocks.push('')
-      blocks.push(renderMatuChecklist(matu))
+      blocks.push(renderMatuChecklist(matu, matcher))
       blocks.push('')
     }
   }
@@ -724,9 +756,17 @@ function renderActionSections(mustDecide, discuss, askHuman = true, matcher = nu
   return blocks.join('\n').replace(/\n+$/, '')
 }
 
-/** 渲染「如果只做一件事」。 */
+/**
+ * 渲染「如果只做一件事」。
+ *
+ * 候选顺序：需要拍板的项 → 可商量项里的普通问题（非 matu 工程化补强、非安全/凭据类缺陷）
+ * → 其余非 matu 项 → 可商量项第一项。安全/凭据类缺陷（如硬编码密钥）照常作为问题列出，
+ * 但只要还有普通问题，就不把它当成「顺手只做这一件」；可商量项里只剩它时仍如实输出。
+ */
 function renderOneThing(mustDecide, discuss) {
-  const first = mustDecide[0] || discuss[0]
+  const ordinary = discuss.find((finding) => !isMatuFinding(finding) && !isSecurityDefect(finding))
+  const nonMatu = discuss.find((finding) => !isMatuFinding(finding))
+  const first = mustDecide[0] || ordinary || nonMatu || discuss[0]
   if (!first) return '## 如果只做一件事\n\n这次没有必须动手的事，保持现状即可。'
 
   const info = describeFinding(first)
@@ -797,7 +837,8 @@ export function renderTechReport(findings, meta = {}, askHuman = true, matcher =
 export function plainTitle(finding) {
   const raw = asText(/** @type {any} */ (finding)?.title ?? /** @type {any} */ (finding)?.detail)
   if (raw.length === 0) return ''
-  const ruleId = ruleIdOfTitle(raw)
+  // 规则号口径与 classifyFindings 一致：标题方括号优先，其次结构化 rule 字段。
+  const ruleId = findingRuleId(finding)
   if (ruleId !== '' && Object.prototype.hasOwnProperty.call(RULE_PLAYBOOK, ruleId)) {
     const title = asText(RULE_PLAYBOOK[ruleId]?.title)
     if (title.length > 0) return title

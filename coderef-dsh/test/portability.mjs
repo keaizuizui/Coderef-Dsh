@@ -43,6 +43,11 @@ const ALLOWED = {
   'state-detail.mjs': {
     'D:/x/index.html': '四态明细投影用例的假报告页路径，纯断言数据，不访问文件系统',
   },
+  'workspace-root.mjs': {
+    'C:\\Proj\\App': 'workspaceKey 大小写归一用例的假路径，纯断言数据，不访问文件系统',
+    'c:\\proj\\app': 'workspaceKey 大小写归一用例的假路径，纯断言数据，不访问文件系统',
+    'C:/Proj/App/': 'workspaceKey 斜杠/尾随分隔符归一用例的假路径，纯断言数据，不访问文件系统',
+  },
 }
 for (const map of Object.values(ALLOWED)) Object.assign(map, ENV_DEFAULTS)
 

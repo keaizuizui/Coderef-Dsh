@@ -442,19 +442,22 @@ function fakeHost() {
 }
 
 /** 假 backend + coderef_report 声明：验证工具渲染出的人话报告路径是否指向实际报告对象。 */
-async function reportToolText({ projectRoot, reportRoot }) {
-  const root = typeof projectRoot === 'function' ? projectRoot() : projectRoot
-  const index = join(root, '.coderef', 'report', 'html', 'index.html')
+async function reportToolText({ projectRoot, reportRoot, args = {} }) {
+  const calls = []
   const backend = {
     available: true,
-    async call() {
+    async call(name, callArgs) {
+      calls.push({ name, args: callArgs })
+      // 技术报告按内核收到 project_path 落盘：响应里的 index 必须与同一请求的生效根同项目。
+      const root = callArgs.project_path
+      const index = join(root, '.coderef', 'report', 'html', 'index.html')
       return { ok: true, index, files: [index], auto_evals: [] }
     },
   }
   const tool = createKernelTool(reportToolSpec({ backend, projectRoot, reportRoot }))
-  const outcome = await tool.call({})
+  const outcome = await tool.call(args)
   assert.equal(outcome.isError, false, outcome.error?.message ?? '')
-  return outcome.content[0].text
+  return { text: outcome.content[0].text, calls }
 }
 
 async function waitForPage(path) {
@@ -515,8 +518,11 @@ await check('apply 集成：会话工作区是父目录 A 时，报告页落到 
   // coderef_report 读取人话报告页也必须按生效根 B：不能再报「人话报告尚未生成」。
   assert.equal(typeof api?.reportRoot, 'function', 'index.js 应向报告工具提供生效根解析器')
   assert.equal(api.reportRoot(), intChild, '报告工具读取入口的生效根应自动定位到 B')
-  const reportText = await reportToolText({ projectRoot: () => intParent, reportRoot: () => api.reportRoot() })
+  const { text: reportText, calls: reportCalls } = await reportToolText({ projectRoot: () => intParent, reportRoot: () => api.reportRoot() })
+  assert.equal(reportCalls[0].args.project_path, intChild, '内核生成技术报告也必须针对 B，不能父根 A 生成、B 处读人话报告')
   assert.ok(reportText.includes(`人话报告（用户入口）：${pageOf(intChild)}`), `coderef_report 应读到 B 的报告页，实际：${reportText}`)
+  assert.ok(reportText.includes(`项目评估台已生成（技术深挖页）：${join(intChild, '.coderef', 'report', 'html', 'index.html')}`), '技术报告与人话报告应指向同一项目 B')
+  assert.ok(!reportText.includes(join(intParent, '.coderef')), `响应里不应混入父根 A 的产物路径：${reportText}`)
   assert.doesNotMatch(reportText, /人话报告尚未生成/)
 })
 
@@ -537,7 +543,8 @@ await check('apply 集成回归：会话工作区 A 自己有产物时不下探�
 
   // 回归：A 自己有产物/报告时，coderef_report 仍读 A 的报告页，不能被下探到子目录干扰。
   assert.equal(api.reportRoot(), intOwn, 'A 自己有审计产物时生效根应保持 A')
-  const reportText = await reportToolText({ projectRoot: () => intOwn, reportRoot: () => api.reportRoot() })
+  const { text: reportText, calls: reportCalls } = await reportToolText({ projectRoot: () => intOwn, reportRoot: () => api.reportRoot() })
+  assert.equal(reportCalls[0].args.project_path, intOwn, 'A 自己有产物时内核 project_path 就是 A')
   assert.ok(reportText.includes(`人话报告（用户入口）：${pageOf(intOwn)}`), `coderef_report 应读到 A 的报告页，实际：${reportText}`)
   assert.ok(!reportText.includes(pageOf(intChild)), '不得读取 B 的报告页')
   assert.doesNotMatch(reportText, /人话报告尚未生成/)

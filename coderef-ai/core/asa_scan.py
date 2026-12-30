@@ -1318,8 +1318,12 @@ def _js_split_ternary(text: str):
     return None
 
 
-def _js_split_commas(text: str) -> List[str]:
-    """按顶层逗号切分参数/数组元素（忽略引号/模板与括号内部）。"""
+def _js_split_commas(text: str, keep_empty: bool = False) -> List[str]:
+    """按顶层逗号切分参数/数组元素（忽略引号/模板与括号内部）。
+
+    keep_empty=True 时保留空位（用于数组解构的 elision，如 `[, c]`：
+    空位必须占住 index 0，c 才是 index 1，不能被丢弃后错位绑定）。
+    """
     parts: List[str] = []
     buf: List[str] = []
     depth = 0
@@ -1340,7 +1344,7 @@ def _js_split_commas(text: str) -> List[str]:
             buf.append(ch)
         elif ch == "," and depth == 0:
             part = "".join(buf).strip()
-            if part:
+            if part or keep_empty:
                 parts.append(part)
             buf = []
         else:
@@ -1350,6 +1354,29 @@ def _js_split_commas(text: str) -> List[str]:
     if tail:
         parts.append(tail)
     return parts
+
+
+def _js_ident_reassigned(lines: List[str], name: str, start_idx: int,
+                         end_idx: int) -> bool:
+    """start_idx 之后到 end_idx（含）之间是否存在对 name 的重新赋值（保守）。
+
+    声明行 `const/let/var name = ...`（含 for 初始化里的 let name = 0）不算
+    重新赋值；比较 == / === 与箭头 => 也不算。命中任意裸赋值/复合赋值即认为
+    初始静态值已失效，调用方须判否（维持 blocker）。
+    """
+    pat = re.compile(
+        r'(?<![\w$.])' + re.escape(name)
+        + r'\s*(?:\+|-|\*|/|%|\*\*|\|\||&&|\?\?|\||&|\^)?=(?![=>])')
+    decl = re.compile(r'\b(?:const|let|var)\s+$')
+    if end_idx < start_idx + 1:
+        return False
+    for j in range(start_idx + 1, min(end_idx, len(lines) - 1) + 1):
+        line = lines[j]
+        for mm in pat.finditer(line):
+            if decl.search(line[:mm.start()]):
+                continue
+            return True
+    return False
 
 
 def _js_collect_expr_from(lines: List[str], idx: int, start_col: int) -> str:
@@ -1540,15 +1567,81 @@ def _js_call_arg_lists(src: str, fn_name: str):
     return out
 
 
+def _js_mask_strings_comments(src: str) -> str:
+    """把 JS 源码里的字符串/模板/注释内容替换为空格（保持偏移），供标识符逃逸检查。"""
+    out: List[str] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if ch in "'\"`":
+            j = _js_skip_quoted(src, i)
+            end = min(j, n)
+            if end - i >= 2 and src[end - 1] == ch:
+                out.append(ch)
+                out.append(" " * (end - i - 2))
+                out.append(ch)
+            else:
+                out.append(ch)
+                out.append(" " * max(0, end - i - 1))
+            i = end
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "/":
+            j = src.find("\n", i)
+            j = n if j < 0 else j
+            out.append(" " * (j - i))
+            i = j
+            continue
+        if ch == "/" and i + 1 < n and src[i + 1] == "*":
+            j = src.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out.append(" " * (j - i))
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _js_func_reference_escapes(src: str, fn_name: str) -> bool:
+    """函数名是否以别名/导出/回调等非直接调用形式逃逸。
+
+    逃逸后调用点无法在文件内枚举（`const invoke = run; invoke(userInput)`、
+    `export { run }`、`arr.map(run)` 等），实参不可证 → 调用方必须判否。
+    只认可：函数定义自身、`const/let/var fn = ...` 定义，以及直接调用 `fn(...)`；
+    字符串/注释里出现的同名文本不算引用。
+    """
+    masked = _js_mask_strings_comments(src)
+    pat = re.compile(r'(?<![\w$.])' + re.escape(fn_name) + r'(?![\w$])')
+    for mm in pat.finditer(masked):
+        pre = masked[max(0, mm.start() - 60):mm.start()]
+        line_pre = pre.rsplit("\n", 1)[-1]
+        post = masked[mm.end():mm.end() + 20].lstrip()
+        if re.search(r'\bfunction\s+$', line_pre):
+            # `export function run` / `export default function run` 对外暴露 → 逃逸
+            if re.search(r'\bexport\s+[^;{}]*$', line_pre):
+                return True
+            continue
+        if re.search(r'\b(?:const|let|var)\s+$', line_pre):
+            continue
+        if post.startswith("("):
+            continue  # 直接调用点，实参由调用点列表逐一核验
+        return True
+    return False
+
+
 def _js_helper_param_static(fn_name: str, binding: dict, lines: List[str],
                             src: str, depth: int) -> bool:
     """helper 函数参数是否静态：默认值静态且同文件所有调用点实参均静态（保守）。
 
-    调用点无法解析（实参为未知变量/未知对象）判否；同文件没有任何调用点时
-    仅当参数带静态默认值才按静态处理。
+    调用点无法解析（实参为未知变量/未知对象）判否；函数名别名/导出/回调逃逸
+    （无法枚举全部调用点）判否；同文件没有任何调用点时仅当参数带静态默认值且
+    函数未逃逸才按静态处理。
     """
     calls = _js_call_arg_lists(src, fn_name)
     default_expr = binding.get("default")
+    if _js_func_reference_escapes(src, fn_name):
+        return False
 
     def _default_static(call_line: int) -> bool:
         return bool(default_expr) and _js_static_exe_expr(
@@ -1577,10 +1670,24 @@ def _js_helper_param_static(fn_name: str, binding: dict, lines: List[str],
             return False  # 实参是变量/未知对象，无法证明
         found = False
         for prop in _js_split_commas(a[1:-1]):
-            pm = re.match(r'\s*' + re.escape(binding["prop"]) + r'\s*:\s*(.+)$', prop, re.S)
+            ps = prop.strip()
+            if not ps:
+                continue
+            if ps.startswith("..."):
+                return False  # 对象 spread 可覆盖目标属性，实参最终值不可证
+            if ps.startswith("["):
+                return False  # 计算属性名可覆盖目标属性，无法静态证明
+            pm = re.match(r'\s*' + re.escape(binding["prop"]) + r'\s*:\s*(.+)$', ps, re.S)
             if pm:
                 found = True
                 if not _js_static_exe_expr(pm.group(1), lines, call_line, depth + 1):
+                    return False
+                continue
+            # 简写属性 { ghBin } 等价于 { ghBin: ghBin }
+            if re.match(r'^(?:[\'"]?)' + re.escape(binding["prop"])
+                        + r'(?:[\'"]?)$', ps):
+                found = True
+                if not _js_static_exe_expr(binding["prop"], lines, call_line, depth + 1):
                     return False
         if not found and not _default_static(call_line):
             return False
@@ -1603,7 +1710,10 @@ def _js_forof_binding(lines: List[str], cur_idx: int, name: str):
         pat_text = mm.group(1).strip()
         kind, key = None, None
         if pat_text.startswith("["):
-            elems = [e.strip() for e in _js_split_commas(pat_text[1:-1])]
+            # 保留空位（elision）：`[, command]` 的 command 必须绑定到 index 1，
+            # 不能因为空位被丢弃而错绑到 index 0（CodeRabbit major）。
+            elems = [e.strip() for e in
+                     _js_split_commas(pat_text[1:-1], keep_empty=True)]
             if name in elems:
                 kind, key = "array", elems.index(name)
         elif pat_text.startswith("{"):
@@ -1642,6 +1752,10 @@ def _js_iterable_elements(lines: List[str], idx: int, iter_expr: str, depth: int
                 break
             mm = re.search(r'\b(?:const|let|var)\s+' + re.escape(e) + r'\s*=\s*(?!=)', lines[j])
             if mm:
+                # 声明后被重新赋值（`let commands=[...]; commands=getCommands()`）
+                # 初始静态数组不再可信，判否（CodeRabbit major）。
+                if _js_ident_reassigned(lines, e, j, idx - 1):
+                    return None
                 rhs = _js_collect_expr_from(lines, j, mm.end())
                 return _js_iterable_elements(lines, j, rhs, depth)
         return None
@@ -1688,8 +1802,9 @@ def _js_forof_iter_static(kind: str, key, iter_expr: str, lines: List[str],
             el_s = el.strip()
             if not (el_s.startswith("[") and _js_find_matching(el_s, 0, "[", "]") == len(el_s) - 1):
                 return False
-            inner = _js_split_commas(el_s[1:-1])
-            if len(inner) <= key:
+            # 保留空位，按真实下标取第 key 个元素（`[, command]` 不能错位）
+            inner = _js_split_commas(el_s[1:-1], keep_empty=True)
+            if len(inner) <= key or not inner[key]:
                 return False
             picked.append(inner[key])
         elems = picked
@@ -1701,11 +1816,23 @@ def _js_forof_iter_static(kind: str, key, iter_expr: str, lines: List[str],
                 return False
             hit = None
             for prop in _js_split_commas(el_s[1:-1]):
-                mm = re.match(re.escape(str(key)) + r'\s*:\s*(.+)$', prop.strip(), re.S)
+                ps = prop.strip()
+                if not ps:
+                    continue
+                if ps.startswith("..."):
+                    return False  # 展开未知对象，可覆盖目标属性
+                if ps.startswith("["):
+                    return False  # 计算属性名可覆盖目标属性
+                # JS 对象字面量同名属性后写覆盖前写：按顺序取最后一个赋值，
+                # 不能命中首个就 break（`{exe:'node', exe:userInput}` 实际是动态）。
+                mm = re.match(r'(?:[\'"]?)' + re.escape(str(key))
+                              + r'(?:[\'"]?)\s*:\s*(.+)$', ps, re.S)
                 if mm:
                     hit = mm.group(1).strip()
-                    break
-            if hit is None:
+                    continue
+                if re.match(r'^(?:[\'"]?)' + re.escape(str(key)) + r'(?:[\'"]?)$', ps):
+                    hit = str(key)
+            if not hit:
                 return False
             vals.append(hit)
         elems = vals
@@ -1758,6 +1885,9 @@ def _js_static_exe_ident(name: str, lines: List[str], cur_idx: int, depth: int) 
     for_bind = _js_forof_binding(lines, cur_idx, name)
     if for_bind is not None:
         kind, key, iter_expr, for_idx = for_bind
+        # 循环绑定变量在循环体内被重新赋值（let/var）时，按最终值判否
+        if _js_ident_reassigned(lines, name, for_idx, cur_idx - 1):
+            return False
         return _js_forof_iter_static(kind, key, iter_expr, lines, for_idx, depth)
 
     # 3) 同文件 helper 函数参数（含对象解构默认值 { ghBin = 'gh' } = {}）
@@ -1767,12 +1897,18 @@ def _js_static_exe_ident(name: str, lines: List[str], cur_idx: int, depth: int) 
             continue
         binding = _js_param_binding(d["params"], name)
         if binding and binding["kind"] != "array":
+            # 参数默认值/绑定在函数体内被重新赋值后，默认值不再代表调用时实参
+            if _js_ident_reassigned(lines, name, d["start"], cur_idx - 1):
+                return False
             return _js_helper_param_static(d["name"], binding, lines, src, depth)
 
     # 4) 局部对象解构默认值：const { ghBin = 'gh' } = {} / = opts
     destr = _js_lookup_destructure_default(lines, cur_idx, name)
     if destr is not None:
         default_expr, rhs, d_idx = destr
+        # 解构绑定变量后续被重新赋值，默认值不再可信
+        if _js_ident_reassigned(lines, name, d_idx, cur_idx - 1):
+            return False
         if not _js_static_exe_expr(default_expr, lines, d_idx, depth + 1):
             return False
         rhs_s = rhs.strip().rstrip(";").strip()
@@ -1790,8 +1926,28 @@ def _js_static_exe_ident(name: str, lines: List[str], cur_idx: int, depth: int) 
                          "default": default_expr, "prop": name},
                         lines, src, depth)
                 break
-        # 其它来源：文件内无对该属性的动态覆盖才按静态默认值处理
-        return not _js_dynamic_property_override(src, lines, name, depth)
+        # 对象字面量来源：按 JS 语义取该属性的最终值（后者覆盖前者）再判静态
+        if rhs_s.startswith("{") and _js_find_matching(rhs_s, 0, "{", "}") == len(rhs_s) - 1:
+            hit = None
+            for prop in _js_split_commas(rhs_s[1:-1]):
+                ps = prop.strip()
+                if not ps:
+                    continue
+                if ps.startswith("...") or ps.startswith("["):
+                    return False  # spread / 计算属性可能覆盖该属性
+                mm = re.match(r'(?:[\'"]?)' + re.escape(name)
+                              + r'(?:[\'"]?)\s*:\s*(.+)$', ps, re.S)
+                if mm:
+                    hit = mm.group(1).strip()
+                    continue
+                if re.match(r'^(?:[\'"]?)' + re.escape(name) + r'(?:[\'"]?)$', ps):
+                    hit = name
+            if not hit:
+                return True  # 字面量里没有该属性 → 使用已校验的默认值
+            return _js_static_exe_expr(hit, lines, d_idx, depth + 1)
+        # 其它来源（`= loadOptions()` 等）：无法证明解构值来自静态来源，
+        # 默认值只在属性缺省时生效，来源未知一律判否（保守维持 blocker）。
+        return False
     return False
 
 

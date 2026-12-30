@@ -18,7 +18,7 @@ import { CANVAS_ROUTE_PATH } from '../src/canvas/route.js'
 import { apply } from '../src/index.js'
 import { createArchCanvasToolDefinition } from '../src/tools/declarations/arch-canvas.js'
 import { createFlowCanvasToolDefinition } from '../src/tools/declarations/flow-canvas.js'
-import { createWorkspaceScope, sessionIdOf } from '../src/workspace-root.js'
+import { createWorkspaceScope, sessionIdOf, workspaceKey } from '../src/workspace-root.js'
 import { fixtureSemantics, fixtureTargetArch } from './helpers/canvas-fixture.mjs'
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -163,6 +163,38 @@ await check('run 作用域内 activeRoot 跟随会话；作用域外只有最近
   assert.equal(fallbackInside, rootA, '解析不到时作用域内也退回配置根')
   scope.reset()
   assert.equal(scope.activeRoot(), rootA)
+})
+
+await check('回退配置根也更新最近活跃：A 会话之后 B 会话回退配置根，未 scope 的 activeRoot 是配置根而不是 A', () => {
+  const ctx = { sessions: { get: id => (id === 'a' ? { header: { cwd: rootA } } : undefined) } }
+  const scope = createWorkspaceScope({ ctx, projectRoot: rootC })
+  scope.markActive('a')
+  assert.equal(scope.activeRoot(), rootA, 'A 会话显式标记后跟 A')
+  const inside = scope.run('session-gone', () => scope.current())
+  assert.equal(inside.source, 'config')
+  assert.equal(inside.root, rootC, 'B 会话解析不到 cwd → 回退配置根')
+  const active = scope.active()
+  assert.equal(active.source, 'config')
+  assert.equal(active.root, rootC, '未 scope 的 activeRoot 必须是配置根，不能残留更早的会话 A')
+  assert.equal(scope.activeRoot(), rootC)
+  // 直接 markActive 一个解析不到 cwd 的会话：同样按本次结果覆盖旧会话根
+  scope.markActive('a')
+  assert.equal(scope.activeRoot(), rootA)
+  scope.markActive('session-gone')
+  assert.equal(scope.activeRoot(), rootC)
+})
+
+await check('workspaceKey：消掉 ./.. 与重复分隔符；Windows 下大小写不敏感，其它平台保持大小写敏感', () => {
+  assert.equal(workspaceKey(''), '')
+  assert.equal(workspaceKey(null), '')
+  assert.equal(workspaceKey('  '), '')
+  assert.equal(workspaceKey('/a/b/../c/./d'), workspaceKey('/a/c/d'), '同一路径的等价写法必须得到同一个键')
+  if (process.platform === 'win32') {
+    assert.equal(workspaceKey('C:\\Proj\\App'), workspaceKey('c:\\proj\\app'), 'Windows 大小写不敏感：同一工作区同一键')
+    assert.equal(workspaceKey('C:/Proj/App/'), workspaceKey('c:\\proj\\app'), '斜杠方向/尾随分隔符不同也归一')
+  } else {
+    assert.notEqual(workspaceKey('/Proj/App'), workspaceKey('/proj/app'), '非 Windows 路径大小写敏感，不能误合并两个项目')
+  }
 })
 
 console.log('\n# 真实 apply：Host 从 A 启动，会话 B / C 各自工作区')

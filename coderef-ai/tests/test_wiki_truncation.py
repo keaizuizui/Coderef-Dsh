@@ -66,6 +66,29 @@ class TruncationDetectionTest(unittest.TestCase):
             with self.subTest(text=text[-24:]):
                 self.assertFalse(_looks_truncated(text), f"完整文档误判: {text!r}")
 
+    def test_complete_short_list_items_not_misjudged_truncated(self):
+        """CodeRabbit major：完整短列表项 / 英文并列名词短语不得误判截断。"""
+        from core.wiki_generator import _looks_truncated
+        good = (
+            "# 文档\n\n- 支持自动生成项目使用文档",
+            "# 文档\n\n- Python, JavaScript and TypeScript",
+            "# 文档\n\n- 支持 Python, JavaScript 和 TypeScript",
+            "# 文档\n\n- 支持自动生成项目使用文档与示例",
+        )
+        for text in good:
+            with self.subTest(text=text[-24:]):
+                self.assertFalse(_looks_truncated(text), f"完整列表项误判: {text!r}")
+        # 真实截断样本仍须判截断
+        truncated = (
+            "# 文档\n\n- **环境形态**：据参考说明，是 1 个主",
+            "# 文档\n\n- **地位**：其余 7 ",
+            "# 文档\n\n- 通过清理函数收尾，避免测试",
+            "# 文档\n\n- 通过清理函数收尾,避免测试",
+        )
+        for text in truncated:
+            with self.subTest(text=text[-24:]):
+                self.assertTrue(_looks_truncated(text), f"截断漏判: {text!r}")
+
 
 class EmitTruncationGateTest(unittest.TestCase):
     def test_emit_replaces_each_real_ending_with_placeholder(self):
@@ -242,6 +265,78 @@ class ScorecardDocsCoverageTest(unittest.TestCase):
             dim = _dim_docs(tmp, 2)
             self.assertEqual(dim.get("status"), "unknown")
             self.assertIsNone(dim.get("score"))
+
+
+class CancelPathInvalidatesLastUpdateTest(unittest.TestCase):
+    """CodeRabbit major：progress_cb 取消/异常绕过 finalize 时也要失效成功检查点。"""
+
+    class _Cancel(Exception):
+        pass
+
+    class _OkLLM:
+        def is_available(self):
+            return True
+
+        def reset_budget(self):
+            return None
+
+        def is_error_response(self, text):
+            return False
+
+        def chat_completion(self, messages, max_tokens=0, temperature=0):
+            return "# 文档\n\n这是完整的正文说明。\n"
+
+    def _project(self, tmp, wiki):
+        proj = os.path.join(tmp, "proj")
+        os.makedirs(proj, exist_ok=True)
+        with open(os.path.join(proj, "app.py"), "w", encoding="utf-8") as f:
+            f.write("def main():\n    return 0\n\nif __name__ == '__main__':\n    main()\n")
+        os.makedirs(wiki, exist_ok=True)
+        old = os.path.join(wiki, ".last-update.json")
+        with open(old, "w", encoding="utf-8") as f:
+            json.dump({"gitHead": "old", "docCount": 1}, f)
+        cache = os.path.join(tmp, "_cache")
+        os.makedirs(cache, exist_ok=True)
+        return proj, old, cache
+
+    def test_progress_cb_cancel_invalidates_success_checkpoint(self):
+        from core.wiki_generator import WikiGenerator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wiki = os.path.join(tmp, "proj", "docs", "wiki")
+            proj, old, cache = self._project(tmp, wiki)
+            gen = WikiGenerator(llm_client=self._OkLLM())
+            gen._project_cache_path = lambda p: cache
+
+            class _Cb:
+                def __call__(self, *a, **k):
+                    raise CancelPathInvalidatesLastUpdateTest._Cancel()
+
+            with self.assertRaises(self._Cancel):
+                gen.generate(proj, output_dir=wiki, include_subprojects=False,
+                             cross_verify=False, mode="full", progress_cb=_Cb())
+            self.assertFalse(
+                os.path.exists(old),
+                "取消绕过 finalize 时也必须失效旧 .last-update.json 成功标记")
+
+    def test_cancel_in_incremental_branch_also_invalidates(self):
+        from unittest import mock
+        from core.wiki_generator import WikiGenerator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wiki = os.path.join(tmp, "proj", "docs", "wiki")
+            proj, old, cache = self._project(tmp, wiki)
+            gen = WikiGenerator(llm_client=self._OkLLM())
+            gen._project_cache_path = lambda p: cache
+            with mock.patch("core.wiki_generator._decide_incremental",
+                            return_value=("git", True, ["app.py"])), \
+                    mock.patch.object(WikiGenerator, "_incremental_update",
+                                      side_effect=self._Cancel()):
+                with self.assertRaises(self._Cancel):
+                    gen.generate(proj, output_dir=wiki, include_subprojects=False,
+                                 cross_verify=False, mode="auto")
+            self.assertFalse(os.path.exists(old),
+                             "增量分支取消同样必须失效旧成功标记")
 
 
 if __name__ == "__main__":

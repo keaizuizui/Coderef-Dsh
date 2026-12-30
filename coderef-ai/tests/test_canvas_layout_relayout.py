@@ -55,7 +55,8 @@ class CanvasLayoutRelayoutTest(unittest.TestCase):
         })
         cls.funcs = "\n".join(_extract_function(html, n) for n in _LAYOUT_FUNCS)
 
-    def _run(self, nodes, edges, script_tail, canvas_width=1200, data=None):
+    def _run(self, nodes, edges, script_tail, canvas_width=1200, data=None,
+             extra_funcs="", extra_globals=""):
         if not self.node:
             self.skipTest("未找到 node，无法执行画布布局 JS")
         harness = "\n".join([
@@ -69,7 +70,9 @@ class CanvasLayoutRelayoutTest(unittest.TestCase):
             "function render(){} function fitView(){} function initNav(){}",
             f"let nodes = {json.dumps(nodes)};",
             f"let edges = {json.dumps(edges)};",
+            extra_globals,
             self.funcs,
+            extra_funcs,
             "function pos(){ return Object.fromEntries(nodes.map(n => [n.id, [Math.round(n.x*100)/100, Math.round(n.y*100)/100]])); }",
             script_tail,
         ])
@@ -332,6 +335,98 @@ console.log(JSON.stringify({ initial, moved: pos(), history: history.length, toa
         self.assertEqual(res["moved"], res["initial"], "0 连线时力导向不得移动节点")
         self.assertEqual(res["history"], 0, "0 连线拒绝执行不得写撤销栈")
         self.assertIn("没有连线", res["toast"])
+
+    def test_flow_canvas_duplicate_same_cell_offsets_copy(self):
+        """同格多节点（复制带 actor/stage 的节点）分层布局后必须错位，不能完全重叠。"""
+        nodes, edges, data = self._flow_grid_fixture()
+        src = nodes[0]
+        dup = {
+            "id": "cell:user_ui:trigger-copy", "type": "cell", "label": "2 个模块 (副本)",
+            "layer": "cell", "tier": "",
+            "x": src["x"] + 30, "y": src["y"] + 30, "w": 150, "h": 64,
+            "props": {"actor": src["props"]["actor"], "stage": src["props"]["stage"]},
+        }
+        script = """
+const out = {};
+layoutLayered();
+out.l1 = { pos: pos(), history: history.length, toast: toasts[toasts.length-1] };
+layoutLayered();
+out.l2 = { pos: pos(), history: history.length, toast: toasts[toasts.length-1] };
+console.log(JSON.stringify(out));
+"""
+        res = self._run(nodes + [dup], edges, script, canvas_width=1400, data=data)
+        p_src = res["l1"]["pos"][src["id"]]
+        p_dup = res["l1"]["pos"][dup["id"]]
+        self.assertEqual(p_src, [src["x"], src["y"]], "原节点应回到原泳道坐标")
+        self.assertNotEqual(p_dup, p_src, "同格副本不能与原节点完全重叠")
+        self.assertEqual(p_dup[0] - p_src[0], 24)
+        self.assertEqual(p_dup[1] - p_src[1], 24)
+        self.assertEqual(res["l2"]["pos"], res["l1"]["pos"], "错位结果应可重现")
+        self.assertEqual(res["l2"]["history"], res["l1"]["history"], "重复分层无变化不得入撤销栈")
+        self.assertEqual(res["l2"]["toast"], "已是最新布局")
+
+    def test_flow_canvas_unmapped_node_gets_fallback_position(self):
+        """流程画布上无 actor/stage 的节点也要被安置（不再留在任意坐标）。"""
+        nodes, edges, data = self._flow_grid_fixture()
+        extra = {"id": "new-node", "type": "node", "label": "新节点",
+                 "x": 17, "y": 19, "w": 180, "h": 60,
+                 "layer": "default", "props": {}}
+        script = """
+const out = {};
+layoutLayered();
+out.l1 = { pos: pos(), history: history.length, toast: toasts[toasts.length-1] };
+layoutLayered();
+out.l2 = { pos: pos(), history: history.length, toast: toasts[toasts.length-1] };
+console.log(JSON.stringify(out));
+"""
+        res = self._run(nodes + [extra], edges, script, canvas_width=1400, data=data)
+        l1, l2 = res["l1"], res["l2"]
+        self.assertNotEqual(l1["pos"]["new-node"], [17, 19],
+                            "未映射 actor/stage 的节点也要被泳道布局安置")
+        max_bottom = max(l["y"] + l["h"] for l in data["lanes"])
+        self.assertGreater(l1["pos"]["new-node"][1], max_bottom,
+                           "兜底行应放在所有泳道下方，不压住泳道格子")
+        # 已映射节点仍按 actor 行 × stage 列原位
+        lane_y = {l["id"]: l["y"] + 16 for l in data["lanes"]}
+        stage_x = {s["id"]: s["x"] for s in data["stage_bands"]}
+        p = l1["pos"]["cell:api:validate"]
+        self.assertAlmostEqual(p[0], stage_x["validate"], places=2)
+        self.assertAlmostEqual(p[1], lane_y["api"], places=2)
+        self.assertEqual(l2["pos"], l1["pos"])
+        self.assertEqual(l2["history"], l1["history"])
+        self.assertEqual(l2["toast"], "已是最新布局")
+
+    def test_menu_add_node_on_flow_canvas_gets_default_props_and_lane_position(self):
+        """流程画布上「添加节点」给默认 actor/stage 并按泳道格错位安置。"""
+        nodes, edges, data = self._flow_grid_fixture()
+        html = render_canvas({"canvas": {"title": "t"}, "nodes": nodes, "edges": edges})
+        extra_funcs = "\n".join([
+            _extract_function(html, "menuAddNode"),
+            _extract_function(html, "menuDuplicate"),
+        ])
+        script = """
+ctxTarget = { kind: 'canvas', wx: 500, wy: 400 };
+menuAddNode();
+const added = nodes[nodes.length - 1];
+const addedProps = Object.assign({}, added.props);
+layoutLayered();
+const base = nodes.find(n => n.id === 'cell:user_ui:trigger');
+const after = nodes.find(n => n.id === added.id);
+console.log(JSON.stringify({
+  props: addedProps,
+  addedPos: [Math.round(after.x * 100) / 100, Math.round(after.y * 100) / 100],
+  basePos: [base.x, base.y],
+}));
+"""
+        res = self._run(nodes, edges, script, canvas_width=1400, data=data,
+                        extra_funcs=extra_funcs,
+                        extra_globals=("let ctxTarget = null; function openProps(){}"))
+        self.assertEqual(res["props"].get("actor"), data["lanes"][0]["id"])
+        self.assertEqual(res["props"].get("stage"), data["stage_bands"][0]["id"])
+        self.assertNotEqual(res["addedPos"], res["basePos"],
+                            "新节点应被安置且不与同格已有节点重叠")
+        self.assertEqual(res["addedPos"][0] - res["basePos"][0], 24)
+        self.assertEqual(res["addedPos"][1] - res["basePos"][1], 24)
 
     def test_zero_edges_force_button_marked_disabled_in_html(self):
         html = render_canvas({"canvas": {"title": "t"}, "nodes": [], "edges": []})

@@ -327,8 +327,9 @@ def _doc_value_looks_real_secret(value: str) -> bool:
     lv = v.lower()
     if _DOC_PLACEHOLDER_TOKEN_RE.search(lv):
         return False
-    # 纯小写词 / 纯大写单词 / 环境变量名
-    if re.fullmatch(r'[a-z]+', v) or re.fullmatch(r'[A-Z][A-Z0-9_]+', v):
+    # 纯小写词 / 无数字的纯大写变量名（如 LANGFUSE_SECRET_KEY）不算真实密钥；
+    # 含数字的纯大写随机串（随机凭据）仍按高熵规则继续判定（CodeRabbit major）。
+    if re.fullmatch(r'[a-z]+', v) or re.fullmatch(r'[A-Z_]+', v):
         return False
     # 需同时含字母与数字，且字符种类足够多（低熵串不算）
     if not re.search(r'[A-Za-z]', v) or not re.search(r'\d', v):
@@ -1167,27 +1168,30 @@ def _scan_doc_secrets(project_path: str) -> List[GovernanceViolation]:
             seen = set()
             for idx, line in enumerate(doc_lines):
                 lineno = idx + 1
-                discussion = _doc_in_discussion_context(doc_lines, idx)
+                # 讨论/否定语境只认本行自身（明确说「误报/历史/不要写入/占位符」），
+                # 不跨行把相邻行的说明拿来压掉本行真实可复制的密钥（CodeRabbit major）。
+                discussion = bool(_DOC_DISCUSSION_RE.search(line))
                 presence_only = _doc_is_env_presence_check(line)
                 # 1) 文档明文密钥赋值：只有真实可复制的高熵字面量才报；
                 #    占位符（sk-lf-... / <...> / xxx / your_xxx）、纯变量名、
                 #    纯小写词、低熵短串一律跳过。
+                #    同一行可能有多个赋值：逐个匹配检查（不能只看第一个，否则
+                #    「占位符在前 + 真实密钥在后」会漏报）。
                 for pattern, rule_id, rule_name, severity, detail in DOC_SECRET_PATTERNS:
-                    m = pattern.search(line)
-                    if not m:
-                        continue
-                    value = _doc_matched_secret_value(line, m)
-                    if not _doc_value_looks_real_secret(value):
-                        continue
-                    # 讨论语境里的弱候选不算真实泄露；强高熵密钥（真实可复制）仍上报
-                    if discussion and not _doc_value_is_strong_secret(value):
-                        continue
-                    key = (lineno, rule_id, rule_name)
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    violations.append(_doc_violation(
-                        rule_id, rule_name, severity, detail, fpath, lineno, line))
+                    for m in pattern.finditer(line):
+                        value = _doc_matched_secret_value(line, m)
+                        if not _doc_value_looks_real_secret(value):
+                            continue
+                        # 讨论语境里的弱候选不算真实泄露；强高熵密钥（真实可复制）仍上报
+                        if discussion and not _doc_value_is_strong_secret(value):
+                            continue
+                        key = (lineno, rule_id, rule_name)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        violations.append(_doc_violation(
+                            rule_id, rule_name, severity, detail, fpath, lineno, line))
+                        break
                 # 2) 引导密钥写入凭据文件（.env 等）：只有文档真的给出可复制的高熵
                 #    密钥字面量时才报。通用说明（"在 shell 或 .env 设置凭据"）、
                 #    环境变量存在性检查（[ -n "$X" ]）、占位符与历史误报讨论均不报。

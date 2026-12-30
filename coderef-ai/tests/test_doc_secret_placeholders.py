@@ -123,5 +123,54 @@ class DocSecretPlaceholdersTest(unittest.TestCase):
             self.assertEqual(found[0].severity, "critical")
 
 
+class DocSecretBypassBlockedTest(unittest.TestCase):
+    """CodeRabbit major（#18 文档密钥扫描过宽豁免）3 类漏报面回归：真实密钥仍应上报。"""
+
+    def test_second_assignment_on_same_line_still_reported(self):
+        """同一行先占位符后真实密钥：不能因第一个匹配是占位符就跳过整行。"""
+        with tempfile.TemporaryDirectory() as project:
+            _write(project, "setup.md", (
+                "export OPENAI_API_KEY=sk-lf-... "
+                "export LANGFUSE_SECRET_KEY=QwXKBkHZRJ4StIYr06hvUOLVu9AemFa2\n"
+            ))
+            found = _sec(_scan_doc_secrets(project))
+            self.assertGreaterEqual(len(found), 1, "同行的第二个真实密钥不得被漏报")
+            self.assertTrue(any(v.severity == "critical" for v in found))
+            self.assertTrue(any("QwXKBkHZRJ4StIYr06hvUOLVu9AemFa2" in v.line_content
+                                for v in found))
+
+    def test_same_line_placeholder_and_second_quoted_key_reported(self):
+        """变量赋值型（带引号）同样逐个匹配：占位符在前不掩盖后面的真实密钥。"""
+        with tempfile.TemporaryDirectory() as project:
+            _write(project, "config.md", (
+                "openai_key = \"your-api-key-here\"; backup_key = "
+                "\"QwXKBkHZRJ4StIYr06hvUOLVu9AemFa2\"\n"
+            ))
+            found = _sec(_scan_doc_secrets(project))
+            self.assertGreaterEqual(len(found), 1)
+            self.assertTrue(any(v.severity == "critical" for v in found))
+
+    def test_neighbor_discussion_line_does_not_suppress_real_credential(self):
+        """上一行写「Do not commit credentials」不能压掉下一行的真实可复制凭据。"""
+        with tempfile.TemporaryDirectory() as project:
+            _write(project, "README.md", (
+                "# Deploy\n\n"
+                "Do not commit credentials to the repository. 不要提交凭据。\n"
+                "export OPENAI_API_KEY=AaBbCcDd12345678\n"
+            ))
+            found = _sec(_scan_doc_secrets(project))
+            self.assertGreaterEqual(len(found), 1, "邻行讨论语境不得抑制真实密钥")
+            self.assertTrue(any("AaBbCcDd12345678" in v.line_content for v in found))
+
+    def test_uppercase_random_credential_with_digits_reported(self):
+        """纯大写含数字的随机凭据不是环境变量名，应按高熵密钥上报。"""
+        with tempfile.TemporaryDirectory() as project:
+            _write(project, "setup.md",
+                   "export OPENAI_API_KEY=KJ8H2G4F9D0S3A7Q5W6E\n")
+            found = _sec(_scan_doc_secrets(project))
+            self.assertGreaterEqual(len(found), 1)
+            self.assertEqual(found[0].severity, "critical")
+
+
 if __name__ == "__main__":
     unittest.main()

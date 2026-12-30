@@ -144,7 +144,8 @@ await check('stateDetail.innovation 含 at / scope / 缺口数 / 具体缺口明
   assert.match(detail.innovation.items[0].name, /缺少 输入校验链/)
   assert.equal(detail.innovation.items[1].module, 'fetch')
   assert.equal(detail.innovation.items[2].module, 'routing')
-  assert.equal(detail.innovation.tool, 'coderef_innovation')
+  // 数据源是内核 inn 检测器（coderef_scan tool="inn"），下钻工具名必须与真实入口一致。
+  assert.equal(detail.innovation.tool, 'coderef_scan')
 })
 
 console.log('\n# 0 缺口：正常 0 处，不得出现建议统计')
@@ -196,8 +197,12 @@ await check('与审计 findings 解耦：19 条带建议的 findings + inn=0 不
   await probe.refresh('test')
   const state = probe.status()
   const detail = JSON.parse(buildStateDetail({ report, innovation: state }))
+  // 确定性断言（不拿时间戳分钟数赌 /19/）：缺口数、条目、scope 都不掺 findings 的建议统计。
   assert.equal(detail.innovation.gaps, 0)
-  assert.doesNotMatch(JSON.stringify(detail.innovation), /19|小毛病|整体挺整齐|统一写法/)
+  assert.equal('items' in detail.innovation, false)
+  assert.doesNotMatch(detail.innovation.scope, /19|小毛病|整体挺整齐|统一写法/)
+  assert.doesNotMatch(JSON.stringify(detail.innovation.items ?? []), /小毛病|整体挺整齐|统一写法/)
+  assert.doesNotMatch(state.summary, /19|小毛病|整体挺整齐|统一写法/)
 
   const lines = renderFourStates({
     audit: { status: 'attention', summary: '看了 17 个文件，19 个地方能改进' },
@@ -354,6 +359,130 @@ await check('classifyInnScan 直接判读：at 透传、0 缺口是 ok', () => {
   assert.equal(ok.totalFiles, 4)
   assert.equal(ok.totalLines, 40)
   assert.match(ok.scope, /扫描 4 文件 \/ 40 行 · 传播缺口 0 处/)
+})
+
+await check('结论与限频绑定 projectRoot：getter 从 A 切到 B 后不返回 A 的结论，换根重新解析', async () => {
+  let current = '/proj-a'
+  const calls = []
+  const backend = {
+    async call(name, args) {
+      calls.push({ name, args })
+      return args.project_path === '/proj-b'
+        ? innResult([gap('beta', '重试/回退逻辑')], { files: 5, lines: 50 })
+        : innResult([gap('alpha', '输入校验链')], { files: 3, lines: 30 })
+    },
+  }
+  const probe = createInnovationProbe({ backend, projectRoot: () => current, intervalMs: 600_000 })
+  await probe.refresh('test')
+  assert.equal(calls.length, 1)
+  assert.equal(probe.status().items[0].module, 'alpha')
+
+  // 切到 B（还在 A 的节流窗口内）：绝不能把 A 的结论当 B 的返回
+  current = '/proj-b'
+  const switched = probe.status()
+  assert.equal(switched.kind, 'idle', 'B 还没扫过：要如实说未运行，不能复用 A 的结论')
+  assert.equal(switched.status, 'unknown')
+  assert.equal(switched.gaps, null)
+  assert.doesNotMatch(switched.summary, /alpha/)
+  assert.equal(switched.stale, false)
+
+  await probe.refresh('pre-step')
+  assert.equal(calls.length, 2, '换根后必须重新解析，不受 A 的限频窗口阻挡')
+  assert.equal(calls[1].args.project_path, '/proj-b')
+  assert.equal(probe.status().kind, 'attention')
+  assert.equal(probe.status().items[0].module, 'beta')
+
+  // 回到 A：A 自己的旧结论仍在 A 的键下；A 的限频窗口仍有效，不重复扫
+  current = '/proj-a'
+  const back = probe.status()
+  assert.equal(back.items[0].module, 'alpha', '回到 A 只看到 A 自己的结论')
+  await probe.refresh('pre-step')
+  assert.equal(calls.length, 2, '回到 A 时仍在 A 的限频窗口内，不重复扫')
+})
+
+await check('stale 按最近一次真实结论的时间与 intervalMs 计算，不再恒为 false', async () => {
+  const backend = fakeBackend(innResult([], { files: 2, lines: 20 }))
+  const probe = createInnovationProbe({ backend, projectRoot: '/proj', intervalMs: 15 })
+  await probe.refresh('test')
+  assert.equal(probe.status().stale, false, '刚扫完不算过期')
+  await new Promise(resolve => setTimeout(resolve, 40))
+  const before = probe.status()
+  assert.equal(before.kind, 'ok', '过期只标注，不改结论')
+  assert.equal(before.stale, true, '超过限频窗口后应标 stale=true')
+  // 未运行状态永远不算过期
+  assert.equal(unavailableInnovationStatus().stale, false)
+})
+
+await check('后台任务返回形状兼容：result / content 对象 / 嵌套 JSON 字符串都能解包出 findings', async () => {
+  const result = innResult([gap('gamma', 'LLM 调用能力')], { files: 2, lines: 20 })
+  const shapes = [
+    ['content 是 JSON 字符串（内核真实形状）', { status: 'completed', task_id: 't-shape', content: JSON.stringify(result) }],
+    ['content 已是对象', { status: 'completed', task_id: 't-shape', content: result }],
+    ['result 是 JSON 字符串', { status: 'completed', task_id: 't-shape', result: JSON.stringify(result) }],
+    ['result 已是对象', { status: 'completed', task_id: 't-shape', result }],
+    ['信封里再包一层 JSON 字符串', { status: 'completed', task_id: 't-shape', content: JSON.stringify(JSON.stringify(result)) }],
+  ]
+  for (const [label, taskStatus] of shapes) {
+    const calls = []
+    const backend = {
+      async call(name, args) {
+        calls.push({ name, args })
+        if (name === 'coderef_scan') return { status: 'running', task_id: 't-shape' }
+        return taskStatus
+      },
+    }
+    const probe = createInnovationProbe({ backend, projectRoot: '/proj', taskPollMs: 1, taskDeadlineMs: 2_000 })
+    await probe.refresh('test')
+    const state = probe.status()
+    assert.equal(state.kind, 'attention', label)
+    assert.equal(state.gaps, 1, label)
+    assert.equal(state.items[0].module, 'gamma', label)
+  }
+  // 真正没有载荷的 completed 信封仍按失败处理，不冒充 0 缺口
+  const bare = createInnovationProbe({
+    backend: {
+      async call(name) {
+        return name === 'coderef_scan' ? { status: 'running', task_id: 't-bare' } : { status: 'completed', task_id: 't-bare' }
+      },
+    },
+    projectRoot: '/proj',
+    taskPollMs: 1,
+    taskDeadlineMs: 2_000,
+  })
+  await bare.refresh('test')
+  assert.equal(bare.status().kind, 'failed')
+  assert.equal(bare.status().gaps, null)
+})
+
+await check('跨工作区并发闸门：同一时刻只跑一个 inn 扫描，后来的跳过不排队，结束后下一轮可再扫', async () => {
+  let release
+  const hold = new Promise(resolve => { release = resolve })
+  const calls = []
+  const backend = {
+    async call(name, args) {
+      calls.push({ name, args })
+      if (args.project_path === '/proj-a') await hold
+      return innResult([gap(args.project_path === '/proj-a' ? 'alpha' : 'beta', '输入校验链')], { files: 2, lines: 20 })
+    },
+  }
+  const probeA = createInnovationProbe({ backend, projectRoot: '/proj-a' })
+  const probeB = createInnovationProbe({ backend, projectRoot: '/proj-b' })
+  const pendingA = probeA.refresh('pre-step')
+  try {
+    while (calls.length === 0) await new Promise(resolve => setTimeout(resolve, 1))
+    const summaryB = await probeB.refresh('pre-step')
+    assert.equal(calls.length, 1, 'A 在扫时 B 不得并发再起一个 inn 扫描')
+    assert.match(summaryB, /未运行/, 'B 本轮直接跳过，沿用自身状态（未运行）')
+    assert.equal(probeB.status().pending, false, '被跳过不算 pending')
+    assert.equal(probeB.info().polls, 0, '跳过不占 B 的限频窗口，也不计一次扫描')
+  } finally {
+    release()
+  }
+  await pendingA
+  assert.equal(probeA.status().kind, 'attention')
+  await probeB.refresh('pre-step')
+  assert.equal(calls.length, 2, 'A 结束后 B 可正常开扫')
+  assert.equal(probeB.status().items[0].module, 'beta')
 })
 
 console.log(`\n  ${passed} checks passed`)

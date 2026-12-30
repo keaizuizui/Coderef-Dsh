@@ -994,9 +994,11 @@ def _is_test_scope_path(filepath: str) -> bool:
 def _js_regex_literal_safe(literal: str) -> bool:
     """JS 正则字面量是否只匹配「安全路径段字符」（可作路径段白名单）。
 
-    要求锚定 ^...$，且字面量字符只含字母/数字/`-`/`_` 与正则结构符号；
+    要求整段锚定 ^...$，且字面量字符只含字母/数字/`-`/`_` 与正则结构符号；
     出现 `.`（通配，可匹配 `/` 与 `.`）、未转义斜杠、取反类 `[^`、其它转义
-    一律判否（保守）。
+    一律判否（保守）。锚定还要求「整体全匹配」语义：`/^safe|safe$/` 这类
+    顶层裸 `|` 只让锚分别作用于各分支，仍可匹配 `safe/../../private`，不算
+    白名单；分支必须写在分组里（`^(?:a|b)$`）或每分支各自整段锚定不可表达。
     """
     m = re.match(r'^/(.*)/([a-z]*)$', (literal or "").strip())
     if not m:
@@ -1021,6 +1023,22 @@ def _js_regex_literal_safe(literal: str) -> bool:
     bare = re.sub(r'\\[dw-]', "", body)
     if bare.count("(") != bare.count(")") or bare.count("[") != bare.count("]"):
         return False
+    # 顶层裸 `|`（不在字符类 / 分组内）破坏整段锚定语义 → 不算白名单
+    depth = 0
+    in_class = False
+    for ch in bare[1:-1]:
+        if in_class:
+            if ch == "]":
+                in_class = False
+            continue
+        if ch == "[":
+            in_class = True
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif ch == "|" and depth == 0:
+            return False
     return True
 
 
@@ -1052,6 +1070,145 @@ def _js_func_ranges(lines: List[str]) -> List[Tuple[str, str, int, int]]:
             if started and depth <= 0:
                 break
         out.append((name, params, i, end))
+    return out
+
+
+def _js_match_pair(text: str, open_pos: int, open_ch: str, close_ch: str) -> int:
+    """返回 text[open_pos] 的配对闭合位置（跳过引号/转义）；未配对返回 -1。"""
+    if open_pos < 0 or open_pos >= len(text) or text[open_pos] != open_ch:
+        return -1
+    depth = 0
+    quote = ""
+    i = open_pos
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in "\"'`":
+            quote = ch
+        elif ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return -1
+
+
+def _js_if_statements(body: str):
+    """枚举 body 里的 if 语句 → (条件文本, 紧跟其后的语句文本, 语句结束位置)。"""
+    for m in re.finditer(r'\bif\s*\(', body):
+        open_p = m.end() - 1
+        close_p = _js_match_pair(body, open_p, "(", ")")
+        if close_p < 0:
+            continue
+        cond = body[open_p + 1:close_p]
+        j = close_p + 1
+        while j < len(body) and body[j] in " \t\r\n":
+            j += 1
+        if j < len(body) and body[j] == "{":
+            close_b = _js_match_pair(body, j, "{", "}")
+            stmt_end = close_b + 1 if close_b >= 0 else len(body)
+        else:
+            k = j
+            while k < len(body) and body[k] not in ";\n":
+                k += 1
+            stmt_end = k
+        yield cond, body[j:stmt_end], stmt_end
+
+
+def _js_stmt_rejects(stmt: str) -> bool:
+    """if 分支语句是否为拒绝出口（return 空/null/undefined/false 或 throw）。"""
+    s = (stmt or "").strip()
+    if s.startswith("{") and s.endswith("}"):
+        s = s[1:-1].strip()
+    return bool(re.match(
+        r"(?:throw\b|return(?:\s+(?:null|undefined|false|0|''|\"\"))?\s*;?\s*$)", s))
+
+
+def _js_stmt_accepts(stmt: str) -> bool:
+    """if 分支语句是否直接返回对象字面量（接受分支）。"""
+    s = (stmt or "").strip()
+    if s.startswith("{") and s.endswith("}"):
+        s = s[1:-1].strip()
+    return bool(re.search(r"\breturn\s*\{", s))
+
+
+def _js_rest_rejects(rest: str) -> bool:
+    """肯定守卫之后的代码是否不会无条件接受（有拒绝出口或直接落空返回 undefined）。"""
+    r = (rest or "").strip()
+    if not r:
+        return True
+    if re.search(r"\bthrow\b", r):
+        return True
+    # 后续还有无条件 `return { ... }` 接受分支 → 肯定守卫不构成净化保证
+    return not re.search(r"\breturn\s*\{", r)
+
+
+def _js_ident_reassigned_at(lines: List[str], name: str, decl_idx: int) -> bool:
+    """声明行 decl_idx 之后是否出现对 name 的重新赋值（不含声明自身）。"""
+    pat = re.compile(
+        r'(?<![\w$.])' + re.escape(name)
+        + r'\s*(?:\+|-|\*|/|%|\*\*|\|\||&&|\?\?|\||&|\^)?=(?![=>])')
+    decl = re.compile(r'\b(?:const|let|var)\s+$')
+    for j in range(decl_idx + 1, len(lines)):
+        line = lines[j]
+        for mm in pat.finditer(line):
+            if decl.search(line[:mm.start()]):
+                continue
+            return True
+    return False
+
+
+def _js_obj_field_reassigned(lines: List[str], obj: str, field: str,
+                             decl_idx: int) -> bool:
+    """对象字段在声明后被改写（`obj.field = ...` / `obj[...] = ...` / `obj = ...`）。"""
+    obj_re = re.escape(obj)
+    member_assign = re.compile(
+        r'(?<![\w$.])' + obj_re
+        + r'\s*(?:\.\s*[\w$]+|\[[^\]]*\])\s*(?:\+|-|\*|/|%|\|\||&&|\?\?)?=(?![=>])')
+    whole_assign = re.compile(
+        r'(?<![\w$.])' + obj_re
+        + r'\s*(?:\+|-|\*|/|%|\*\*|\|\||&&|\?\?|\||&|\^)?=(?![=>])')
+    decl = re.compile(r'\b(?:const|let|var)\s+$')
+    for j in range(decl_idx + 1, len(lines)):
+        line = lines[j]
+        if member_assign.search(line):
+            return True
+        for mm in whole_assign.finditer(line):
+            if decl.search(line[:mm.start()]):
+                continue
+            return True
+    return False
+
+
+_JS_SANITIZER_CALL_RE = re.compile(
+    r'\b(?:os\.path|posixpath|ntpath)\.basename\s*\([^()]*\)'
+    r'|(?<![\w$.])basename\s*\([^()]*\)'
+    r'|\bsecure_filename\s*\([^()]*\)'
+    r'|\bsafe_join\s*\([^()]*\)'
+    r'|\bsanitize_?ilename\s*\([^()]*\)'
+    r'|\b[A-Za-z_$][\w$]*\.basename\s*\([^()]*\)'
+    r'|\bPath\s*\([^()]*\)\s*\.\s*name\b',
+    re.IGNORECASE)
+
+
+def _strip_js_sanitized_exprs(text: str) -> str:
+    """把表达式里已净化的 basename(...) 等调用替换为占位，保留其余分段的污点。"""
+    out = text or ""
+    for _ in range(4):
+        new = _JS_SANITIZER_CALL_RE.sub(" __sanitized__ ", out)
+        if new == out:
+            break
+        out = new
     return out
 
 
@@ -1098,6 +1255,14 @@ class _JsTaint:
             am = self._ASSIGN_RE.search(line)
             if am:
                 assigns.append((am.group(1), am.group(2)))
+            else:
+                # 字段/变量再赋值同样传播污点：`parsed.name = req.query.other`
+                # （对象整体按不可信处理，保守）与裸赋值 `name = req.query.f`。
+                mm2 = re.match(
+                    r'\s*([A-Za-z_$][\w$]*)\s*(?:\.\s*[A-Za-z_$][\w$]*|\[[^\]]*\])?'
+                    r'\s*=(?![=>])\s*(.+)$', line)
+                if mm2:
+                    assigns.append((mm2.group(1), mm2.group(2)))
             for cm in re.finditer(r"([A-Za-z_$][\w$]*)\s*\(([^()]*)\)", line):
                 cname = cm.group(1)
                 if cname in {"if", "for", "while", "switch", "catch", "return", "typeof"}:
@@ -1144,7 +1309,11 @@ class _JsTaint:
         如 `const NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/` 配合
         `if (!NAME_RE.test(name)) return null` 与 `return { name, ... }`：
         调用点 `parsed = parseSkillDocument(text)` 的 `parsed.name` 即已净化。
-        仅在正则只匹配安全路径段字符（锚定、不含 ./斜杠/通配/取反）时认账。
+        仅认：① 正则只匹配安全路径段字符（整段锚定、无顶层裸分支、不含
+        ./斜杠/通配/取反）；② `.test(name)` 的返回值真正用于守卫——否定形态
+        `if (!RE.test(name)) return/throw`（失败分支提前拒绝），或肯定形态
+        `if (RE.test(name)) { return {...} }` 且后续不会无条件接受；只出现
+        `RE.test(name)` 而返回值被丢弃/忽略不算净化（CodeRabbit major）。
         """
         lines = self.lines
         safe_regex_names: Set[str] = set()
@@ -1158,16 +1327,26 @@ class _JsTaint:
         for fname, _params, start, end in _js_func_ranges(lines):
             body = "\n".join(_strip_js_comment(x) for x in lines[start - 1:end])
             validated: Set[str] = set()
-            for m in re.finditer(
-                    r'(?:\b([A-Za-z_$][\w$]*)|(/(?:[^/\n\\]|\\.)+/[a-z]*))\s*\.\s*test\s*\(\s*([A-Za-z_$][\w$]*)\s*\)',
-                    body):
-                rname, rlit, ident = m.group(1), m.group(2), m.group(3)
-                if rname:
-                    if rname not in safe_regex_names:
+            for cond, stmt, stmt_end in _js_if_statements(body):
+                for m in re.finditer(
+                        r'(!?)\s*(?:\b([A-Za-z_$][\w$]*)|'
+                        r'(/(?:[^/\n\\]|\\.)+/[a-z]*))\s*\.\s*test\s*\(\s*'
+                        r'([A-Za-z_$][\w$]*)\s*\)', cond):
+                    neg, rname, rlit, ident = (m.group(1), m.group(2),
+                                               m.group(3), m.group(4))
+                    if rname:
+                        if rname not in safe_regex_names:
+                            continue
+                    elif not _js_regex_literal_safe(rlit):
                         continue
-                elif not _js_regex_literal_safe(rlit):
-                    continue
-                validated.add(ident)
+                    if neg:
+                        # 失败分支必须明确 return/throw 拒绝，才构成白名单守卫
+                        if _js_stmt_rejects(stmt):
+                            validated.add(ident)
+                    else:
+                        # 肯定守卫：接受分支返回校验后的对象，且其后不会无条件接受
+                        if _js_stmt_accepts(stmt) and _js_rest_rejects(body[stmt_end:]):
+                            validated.add(ident)
             if not validated:
                 continue
             fields: Set[str] = set()
@@ -1183,16 +1362,25 @@ class _JsTaint:
         return helpers
 
     def _apply_sanitizing_helpers(self, helpers: Dict[str, Set[str]]):
-        """调用白名单 helper 的返回对象/解构变量记为已净化；建立字段剥离正则。"""
+        """调用白名单 helper 的返回对象/解构变量记为已净化；建立字段剥离正则。
+
+        净化标记随赋值生命周期失效：对象字段/解构别名在声明之后被重新赋值
+        （`parsed.name = req.query.other`、`name = ...`）后不再视为已净化
+        （CodeRabbit major）。
+        """
         if not helpers:
             return
-        for raw in self.lines:
-            line = _strip_js_comment(raw)
+        clean_lines = [_strip_js_comment(x) for x in self.lines]
+        for idx, line in enumerate(clean_lines):
             for fname, fields in helpers.items():
                 m = re.search(r'\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*'
                               + re.escape(fname) + r'\s*\(', line)
                 if m:
-                    self.sanitized_objs.setdefault(m.group(1), set()).update(fields)
+                    obj = m.group(1)
+                    live = {f for f in fields
+                            if not _js_obj_field_reassigned(clean_lines, obj, f, idx)}
+                    if live:
+                        self.sanitized_objs.setdefault(obj, set()).update(live)
                 m2 = re.search(r'\b(?:const|let|var)\s*\{([^{}]*)\}\s*=\s*'
                                + re.escape(fname) + r'\s*\(', line)
                 if m2:
@@ -1200,7 +1388,8 @@ class _JsTaint:
                         key = prop.split(":")[0].split("=")[0].strip()
                         alias = (prop.split(":")[-1].split("=")[0].strip()
                                  if ":" in prop else key)
-                        if key in fields:
+                        if key in fields and not _js_ident_reassigned_at(
+                                clean_lines, alias, idx):
                             self.sanitized_vars.add(alias)
         for obj, fields in self.sanitized_objs.items():
             for fld in fields:
@@ -1223,6 +1412,12 @@ class _JsTaint:
         # 已净化字段（helper 白名单校验过的 obj.name / obj['name']）不参与污点归类
         for pat in self.sanitized_field_res:
             stripped = pat.sub(" ", stripped)
+        # 已净化的解构别名/校验变量只去除「它自己」这个名字，不能顺带洗掉
+        # 同一表达式里其它未净化分段（`path.join(root, safeName, req.query.file)`
+        # 里的 req.query.file 仍须计入；CodeRabbit major）。
+        for name in self.sanitized_vars:
+            stripped = re.sub(r'(?<![\w$.])' + re.escape(name) + r'(?![\w$])',
+                              " ", stripped)
         for name in re.findall(r"[A-Za-z_$][\w$]*", stripped):
             lab = self.tainted.get(name)
             if lab:
@@ -1299,15 +1494,20 @@ class _JsTaint:
             env_only = False
             checked = False
             for arg in path_args:
-                labels = self._prov_labels(arg)
-                if _EXPR_SANITIZER_RE.search(arg) or self._has_check(arg):
-                    checked = True
-                    continue
+                # 只剥掉 basename(...)/sanitizeFilename(...) 等**已净化的分段**，
+                # 同一 join 里其它未净化分段（req.query.file 等）照常判污点；
+                # 一个净化别名/表达式不能保护整条路径（CodeRabbit major）。
+                cleaned = _strip_js_sanitized_exprs(arg)
+                labels = self._prov_labels(cleaned)
                 strong = {lab for lab in labels if lab != _JS_ENV_LABEL}
                 if strong:
                     strong_labels |= strong
-                elif labels:
+                    continue
+                if labels:
                     env_only = True
+                    continue
+                if cleaned != arg or self._has_check(arg):
+                    checked = True
             if strong_labels:
                 labels = "、".join(sorted(strong_labels))
                 self._record(i, HIGH,

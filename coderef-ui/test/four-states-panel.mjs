@@ -368,6 +368,9 @@ check('innovation 明细为对象数组：取 name/title + module 拼成可读�
         items: [
           { name: '未登记设计资产', module: 'coderef-ui' },
           { title: '缺少接口边界', module: 'coderef-dsh' },
+          // 空串 / 纯空白的 name 不能把有效 title 顶掉（?? 只挡 null/undefined）
+          { name: '', title: '空串 name 不丢 title', module: 'coderef-ui' },
+          { name: '   ', title: '纯空白 name 不丢 title' },
           { name: '只有标题的缺口' },
           { module: '只有模块的缺口' },
           { name: '', module: '' },
@@ -381,6 +384,8 @@ check('innovation 明细为对象数组：取 name/title + module 拼成可读�
   assert.deepEqual(innovation.entries, [
     '未登记设计资产（coderef-ui）',
     '缺少接口边界（coderef-dsh）',
+    '空串 name 不丢 title（coderef-ui）',
+    '纯空白 name 不丢 title',
     '只有标题的缺口',
     '只有模块的缺口',
     '纯字符串条目',
@@ -392,7 +397,10 @@ check('innovation 明细为对象数组：取 name/title + module 拼成可读�
   const layer2 = rows.find(row => row.props['data-key'] === 'innovation').props.children[1]
   const layer3 = byClass(layer2, 'coderef-states__layer3')
   assert.ok(layer3, 'innovation 应有就地条目层')
-  assert.deepEqual(layer3.props.children.map(node => node.props.children), innovation.entries)
+  // 就地层最多列 FOUR_STATE_ENTRY_LIMIT(5) 条，超出部分另说「还有几条」。
+  const limit = 5
+  assert.deepEqual(layer3.props.children.map(node => node.props.children), innovation.entries.slice(0, limit))
+  assert.ok(innovation.entries.includes('空串 name 不丢 title（coderef-ui）'), '空串 name 的条目不能丢')
   assert.ok(!JSON.stringify(layer3).includes('[object Object]'))
 })
 

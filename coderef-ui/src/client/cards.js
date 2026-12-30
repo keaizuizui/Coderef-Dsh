@@ -543,7 +543,8 @@ function asEntries(value) {
       continue
     }
     if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
-    const name = asField(item.name ?? item.title)
+    // 空串 / 纯空白的 name 不能把有效的 title 顶掉：归一化后取第一个非空字段。
+    const name = asField(item.name) || asField(item.title)
     const moduleName = asField(item.module)
     if (name.length > 0 && moduleName.length > 0) out.push(`${name}（${moduleName}）`)
     else if (name.length > 0) out.push(name)
@@ -567,8 +568,8 @@ function asSignable(value) {
     if (typeof item === 'string') {
       id = asField(item)
     } else if (item !== null && typeof item === 'object') {
-      id = asField(item.id ?? item.issue_id)
-      title = asField(item.title ?? item.name)
+      id = asField(item.id) || asField(item.issue_id)
+      title = asField(item.title) || asField(item.name)
     }
     if (id.length === 0) continue
     if (out.some(entry => entry.id === id)) continue // 新老注入并存时同一条不说两遍

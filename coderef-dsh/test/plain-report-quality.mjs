@@ -302,4 +302,25 @@ check('相同输入渲染稳定（纯函数）', () => {
   assert.equal(renderFlowReport(EMPTY_CHAINS), FLOW)
 })
 
+check('MAT-CFG-03 硬编码密钥不进工程化补强清单：独立成问题块，也不被当成“只做一件事”', () => {
+  const findings = [
+    matu('MAT-CFG-03', '敏感信息泄露', '检测到代码中可能包含硬编码的 API Key 或密码',
+      '把密钥移到环境变量或配置中心，并轮换已泄露的密钥'),
+    matu('MAT-CFG-04', '.gitignore', '未检测到 .gitignore 文件',
+      '创建 .gitignore 文件，添加 .env、node_modules/ 等，防止意外提交敏感文件'),
+    { tool: 'x', category: 'quality', severity: 'medium', kind: 'defect', title: '[X-PERF-01] 循环里重复查库' },
+  ]
+  const out = renderTechReport(findings, {}, false)
+  const actions = sectionOf(out, '可以商量着办的')
+  assert.ok(actions.includes('### 问题 1：代码里疑似硬编码了 API Key 或密码'), actions)
+  assert.ok(actions.includes('规则 MAT-CFG-03'))
+  assert.ok(actions.includes('### 工程化补强清单'))
+  const checklist = actions.slice(actions.indexOf('### 工程化补强清单'))
+  assert.equal(checklist.includes('MAT-CFG-03'), false, '硬编码密钥不得进可排期的补强清单')
+  assert.ok(checklist.includes('MAT-CFG-04'), '普通 matu 项仍在补强清单')
+  const one = out.split('## 如果只做一件事')[1]
+  assert.ok(one.includes('循环里重复查库'), `有普通问题时 one-thing 应优先普通问题：${one}`)
+  assert.equal(one.includes('硬编码'), false, '不得把硬编码密钥当只做一件事')
+})
+
 console.log(`\n  ${passed} checks passed`)

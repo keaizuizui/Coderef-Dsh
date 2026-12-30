@@ -143,10 +143,19 @@ _DANGLING_CLASSIFIER_TAILS = re.compile(
     r"\d+\s*(?:个|只|条|项|次|种类|类|份|件|台|套|张|位|名|行|字|步)"
     r"(?:\s*[\u4e00-\u9fff])?\s*$"
 )
-# 列表项里出现逗号/分号等句内停顿却没有句末闭合，说明是一个被切断的复句
-# （`- 通过清理函数收尾，避免测试`）。冒号常用于「**标签**：短说明」，
-# 不能单独作为截断证据，避免误伤正常键值式列表项。
-_LIST_INNER_CLAUSE = re.compile(r"[，,；;]")
+# 列表项里出现中文复句停顿（全角逗号/分号，或与中文相邻的半角 , ;）却没有
+# 句末闭合，说明是一个被切断的复句（`- 通过清理函数收尾，避免测试`）。
+# 纯英文并列名词短语（`- Python, JavaScript and TypeScript`）的半角逗号是
+# 枚举分隔符，不是被切断的复句（CodeRabbit major），不能作为截断证据；
+# 冒号常用于「**标签**：短说明」，也不能单独作为截断证据。
+_LIST_INNER_CLAUSE = re.compile(
+    r"[，；]|[\u4e00-\u9fff]\s*[,;]|[,;]\s*[\u4e00-\u9fff]")
+
+# 没有任何句末闭合的列表项，只有长到明显超出「完整短条目/名词短语」的篇幅
+# 才视为疑似被切断的半句。阈值从 10 提到 16：`- 支持自动生成项目使用文档`
+# （12 个汉字）是完整短条目，曾被误判截断（CodeRabbit major）；而 >16 字仍
+# 无任何标点收束的长句仍按截断处理（保留既有「长中文列表项」回归样本）。
+_LONG_LIST_ITEM_CJK = 16
 
 
 def _ends_half_sentence(text: str) -> bool:
@@ -171,11 +180,13 @@ def _ends_half_sentence(text: str) -> bool:
 def _list_item_truncated(text: str, trailing_space: bool = False) -> bool:
     """列表项正文是否被切断（issue #27：`是 1 个主` / `其余 7 ` / `避免测试`）。
 
-    列表项允许短句无句号（`- 支持自定义`），但以下情况视为半句：
+    列表项允许短句无句号（`- 支持自定义`、`- 支持自动生成项目使用文档`），
+    英文并列名词短语（`- Python, JavaScript and TypeScript`）同样放行；
+    以下情况才视为半句：
       1. 尾随空格且无句末闭合（模型输出在 token 处被截断的常见残留）；
       2. 停在悬空数量（`其余 7`）或「数字+量词+单字残词」（`1 个主`）；
-      3. 含逗号/分号的复句却没有句末闭合（`…收尾，避免测试`）；
-      4. 较长中文列表项（>=10 个汉字）没有任何句末闭合。
+      3. 含中文复句停顿（`…收尾，避免测试`）却没有句末闭合；
+      4. 超长中文列表项（>=16 个汉字）没有任何句末闭合。
     含句末闭合符号（。！？、闭合引号/括号/加粗）的列表项直接放行。
     """
     t = (text or "").strip()
@@ -195,7 +206,7 @@ def _list_item_truncated(text: str, trailing_space: bool = False) -> bool:
     if _LIST_INNER_CLAUSE.search(bare):
         return True
     cjk_count = len(re.findall(r"[\u4e00-\u9fff]", bare))
-    if cjk_count >= 10:
+    if cjk_count >= _LONG_LIST_ITEM_CJK:
         return True
     return False
 

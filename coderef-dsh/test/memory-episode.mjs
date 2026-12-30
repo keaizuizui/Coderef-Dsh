@@ -8,7 +8,7 @@
  *   4. 项目根不存在 / 文件坏行都不抛错，退化而不是失灵。
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -204,6 +204,39 @@ check('内核失败时保留上一次的注入段（不返回空）', async () =
   fail = true
   const after = await digest()
   assert.equal(after, good, '失败不能让已学到的记忆消失')
+})
+
+check('episode 落盘根跟随 projectRoot 函数：父工作区下探到子项目 B 后写 B 的账本，不再写父根 A', async () => {
+  const parentA = mkdtempSync(join(tmpdir(), 'coderef-memory-a-'))
+  const childB = mkdtempSync(join(tmpdir(), 'coderef-memory-b-'))
+  let current = parentA
+  const backend = {
+    available: true,
+    async start() { return true },
+    async call() {
+      return { memory_digest: { items: [{ kind: '工具', text: 'python: /usr/bin/python3' }] } }
+    },
+  }
+  const digest = createMemoryDigest({ backend, projectRoot: () => current, ttlMs: 0 })
+  const fileA = join(parentA, '.coderef', 'dsh', 'memory-episodes.jsonl')
+  const fileB = join(childB, '.coderef', 'dsh', 'memory-episodes.jsonl')
+  try {
+    await digest()
+    assert.equal(existsSync(fileA), true, 'A 根存在时先写 A 的账本')
+    assert.equal(existsSync(fileB), false)
+    const ledgerA = readFileSync(fileA, 'utf8')
+    // 父工作区下探到子项目 B：projectRoot 函数改指 B，之后 episode 必须落到 B
+    current = childB
+    await digest()
+    assert.equal(existsSync(fileB), true, '切到 B 后 episode 必须写到 B，不能仍写父根 A')
+    assert.equal(readFileSync(fileA, 'utf8'), ledgerA, 'A 的账本不再追加 B 的扫描')
+    const ledgerB = readFileSync(fileB, 'utf8')
+    assert.match(ledgerB, /operation_memory/, 'B 的账本记下这次扫描的来源')
+    assert.ok(ledgerB.trim().split('\n').length >= 2, 'B 的账本同时有 episode 与事实记录')
+  } finally {
+    rmSync(parentA, { recursive: true, force: true })
+    rmSync(childB, { recursive: true, force: true })
+  }
 })
 
 console.log(`\n${passed} checks passed`)

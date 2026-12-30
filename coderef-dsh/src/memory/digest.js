@@ -52,7 +52,23 @@ export function createMemoryDigest({ backend, projectRoot, ttlMs = 600_000, epis
     return existsSync(root) ? join(root, '.coderef', 'dsh', 'memory-episodes.jsonl') : ''
   }
 
-  const store = episodeStore ?? createEpisodeStore({ file: episodeFile(), log })
+  /**
+   * episode 存储按落盘文件懒建并缓存：projectRoot 是函数时可能随生效根切换
+   * （父工作区下探到子项目 B），构造时不能把路径固化到旧根；各自落的
+   * `memory-episodes.jsonl` 仍分开读写。调用方直接注入 episodeStore 时以它为准。
+   */
+  const storesByFile = new Map()
+  function store() {
+    if (episodeStore !== undefined && episodeStore !== null) return episodeStore
+    const file = episodeFile()
+    const key = file.length > 0 ? file : '(in-memory)'
+    let instance = storesByFile.get(key)
+    if (instance === undefined) {
+      instance = createEpisodeStore({ file, log })
+      storesByFile.set(key, instance)
+    }
+    return instance
+  }
 
   /**
    * Pull the fact items out of whatever shape the kernel answered with.
@@ -93,14 +109,14 @@ export function createMemoryDigest({ backend, projectRoot, ttlMs = 600_000, epis
         if (items.length > 0) {
           // episode 先落，再渲染：渲染读的是「当前仍然有效的事实」，
           // 不是这一轮的原始返回——被推翻的旧事实不该再出现在注入里。
-          store.recordEpisode({
+          store().recordEpisode({
             source: 'operation_memory',
             trigger: 'refresh',
             session: 'global',
             items,
           })
         }
-        const text = store.render({ maxItems: MAX_ITEMS, maxAgeMs })
+        const text = store().render({ maxItems: MAX_ITEMS, maxAgeMs })
         if (text.length > 0) {
           cached = text
           at = Date.now()

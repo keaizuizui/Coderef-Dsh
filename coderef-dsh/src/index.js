@@ -40,7 +40,7 @@ import { buildRetrofitSignTool } from './tools/declarations/retrofit-sign.js'
 import { buildGovConfirmTool } from './tools/declarations/gov-confirm-tool.js'
 import { createCanvasAnnotateTool } from './tools/declarations/canvas-annotate.js'
 import { CANVAS_ROUTE_PATH, registerCanvasRoute } from './canvas/route.js'
-import { createWorkspaceScope, sessionIdOf } from './workspace-root.js'
+import { createWorkspaceScope, sessionIdOf, workspaceKey } from './workspace-root.js'
 import { CONFIG_ROUTE_PATH, registerConfigRoute } from './config-route.js'
 import { readSettings } from './config-store.js'
 import { buildAssetChainTool } from './tools/declarations/asset-chain-tool.js'
@@ -1590,12 +1590,44 @@ export async function apply(ctx, config = {}) {
    */
   const workspaceContexts = new Map()
   /**
+   * 上下文上限：每套上下文各带探针/缓存，会话开得再多也不能无限增长。
+   * 超过上限按最近最少使用淘汰最旧的，并释放它名下的探针（见 disposeWorkspaceContext）。
+   */
+  const MAX_WORKSPACE_CONTEXTS = 12
+
+  /** 释放一个工作区上下文名下的探针（只关本上下文自建的那些，共享单例不在此列）。 */
+  function disposeWorkspaceContext(context) {
+    if (context === null || context === undefined) return
+    const owned = Array.isArray(context.ownedProbes) ? context.ownedProbes : []
+    for (const probe of owned) {
+      try { probe?.close?.() } catch { /* 关闭失败不影响其它资源释放 */ }
+    }
+  }
+
+  // 插件卸载时释放所有工作区上下文名下仍存活的探针（待定轮询不能拖住宿主退出）。
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => () => {
+      for (const context of workspaceContexts.values()) disposeWorkspaceContext(context)
+      workspaceContexts.clear()
+    })
+  }
+  /**
    * @param {{ root: string, source?: 'session'|'config', sessionId?: string }} resolved 已解析的工作区
    */
   function workspaceContextFor(resolved) {
-    const root = typeof resolved?.root === 'string' && resolved.root.length > 0 ? resolved.root : projectRoot
-    const existing = workspaceContexts.get(root)
-    if (existing !== undefined) return existing
+    const resolvedRoot = typeof resolved?.root === 'string' && resolved.root.length > 0 ? resolved.root : projectRoot
+    // 同一工作区只有一套上下文：Windows 下 header.cwd 与配置根仅大小写/分隔符不同也归一。
+    const isConfigRoot = workspaceKey(resolvedRoot) === workspaceKey(projectRoot)
+    // 命中配置根时用配置根原样路径，保持下方 root === projectRoot 的共享单例判断成立。
+    const root = isConfigRoot ? projectRoot : resolvedRoot
+    const key = isConfigRoot ? workspaceKey(projectRoot) : workspaceKey(root)
+    const existing = workspaceContexts.get(key)
+    if (existing !== undefined) {
+      // LRU：命中的上下文挪到队尾（Map 按插入顺序迭代）。
+      workspaceContexts.delete(key)
+      workspaceContexts.set(key, existing)
+      return existing
+    }
     const source = resolved?.source === 'session' ? 'session' : 'config'
     // 四态数据源：report 读落盘产物（纯本地 IO），按根实例化，避免缓存跨工作区串味。
     const probe = createReportProbe({
@@ -1643,8 +1675,12 @@ export async function apply(ctx, config = {}) {
     const scan = root === projectRoot && scanProbe !== null
       ? scanProbe
       : backend === null ? null : createScanProbe({ backend, projectRoot: () => root, log })
+    // 本上下文自建、需要在淘汰/卸载时 close 的探针（共享单例 metrics/governanceDigest/scanProbe 不在此列）。
+    /** @type {any[]} */
+    const ownedProbes = []
     // 创新传播四态的数据源：内核 inn 检测器（coderef_scan tool="inn"）。
     // 按工作区根各建一条探针，自带 10 分钟限频；refresh 在后台非阻塞触发。
+    // 同一时刻进程内至多一个 inn 扫描（探针内有跨工作区闸门），这里只在淘汰/卸载时关掉它。
     const innovationProbe = backend === null
       ? null
       : createInnovationProbe({
@@ -1654,6 +1690,9 @@ export async function apply(ctx, config = {}) {
           intervalMs: Number(options.innovationIntervalMs ?? 600_000),
           timeoutMs: Number(options.innovationTimeoutMs ?? 300_000),
         })
+    if (innovationProbe !== null) ownedProbes.push(innovationProbe)
+    if (scan !== null && scan !== scanProbe) ownedProbes.push(scan)
+    if (metricsProbe !== null && metricsProbe !== metrics) ownedProbes.push(metricsProbe)
     const context = {
       root,
       source,
@@ -1670,10 +1709,13 @@ export async function apply(ctx, config = {}) {
       archCache: /** @type {{ at: number, health: any, pending: boolean, root: string }} */ ({ at: 0, health: null, pending: false, root: '' }),
       /** 报告页刷新是否在进行中（防止每轮重入）。 */
       regenInFlight: false,
+      // 记忆 episode 的落盘根跟报告对象走：父工作区下探子项目 B 时 episode 写 B/.coderef/dsh，
+      // 不再写进父根 A。传函数而不是值：构造后再调用，拿到的是当下生效根而不是建上下文时的旧值。
       memoryDigest: backend === null || options.memory === false
         ? null
-        : createMemoryDigest({ backend, projectRoot: () => root, onEvent: emitEvent }),
+        : createMemoryDigest({ backend, projectRoot: effectiveRoot, onEvent: emitEvent }),
       writer: null,
+      ownedProbes,
     }
     // 报告页的生成器：数据指纹变了才重写；拿不到审计数据就不生成（不产空报告冒充结论）。
     context.writer = createPlainReportWriter({
@@ -1698,7 +1740,15 @@ export async function apply(ctx, config = {}) {
       criteriaDigestNow: () => criteriaDigestNow(),
       log,
     })
-    workspaceContexts.set(root, context)
+    workspaceContexts.set(key, context)
+    // 有界缓存：超过上限按最久未使用淘汰，并关掉被淘汰上下文自建的探针（释放待定轮询）。
+    while (workspaceContexts.size > MAX_WORKSPACE_CONTEXTS) {
+      const oldestKey = workspaceContexts.keys().next().value
+      if (oldestKey === key) break
+      const oldest = workspaceContexts.get(oldestKey)
+      workspaceContexts.delete(oldestKey)
+      disposeWorkspaceContext(oldest)
+    }
     return context
   }
   /**
@@ -2125,6 +2175,8 @@ export async function apply(ctx, config = {}) {
           // 不是审计 findings 的 suggestion 计数（旧 mineInnovation 已停用）。
           // 扫描要遍历项目 Python 文件做 AST：这里只非阻塞触发一次带限频的刷新，
           // 本轮直接用探针最近一次真实结论；没跑过/失败由探针如实标 unknown。
+          // 探针内另有跨工作区闸门（进程内同一时刻至多一个 inn 扫描），已有扫描在跑时
+          // 本轮直接跳过、不排队不堆积，因此每轮触发不会叠出一串后台任务。
           if (context.innovation !== null && typeof context.innovation.refresh === 'function') {
             void context.innovation.refresh('pre-step')
           }
@@ -2277,5 +2329,7 @@ export async function apply(ctx, config = {}) {
     assertClaimed: taskQueue === null ? undefined : taskQueue.assertClaimed,
     // 测试环境附带：coderef_report 读取人话报告页用的生效根解析器（与生成端同源）。
     reportRoot: reportRootForCurrentWorkspace,
+    // 测试环境附带：按工作区根（归一化键）缓存的有界上下文表，供验证 LRU 淘汰与键归一。
+    workspaceContexts,
   }
 }
