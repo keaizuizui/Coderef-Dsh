@@ -2,13 +2,15 @@
  * 常驻侧边助理（M1）：右侧栏一个标签页，跨对话常驻。
  *
  * 信息架构（展示升级）：
- *   顶部四个页签 —— 总览 / 报告 / 观察 / 画布
+ *   顶部五个页签 —— 总览 / 报告 / 成果 / 观察 / 画布
  *   1. 总览  —— 四态状态卡（项目状态）+ 体检单式指标块（这个项目现在怎么样）
  *               + 这些数字从哪来（来源与四态注入，紧凑卡片）
  *   2. 报告  —— 把四态展开成报告卡（结论、口径、条目、真实存在的入口）+ 流程状态
  *               + 最近一次项目体检结果原文（折叠）
- *   3. 观察  —— 我注意到的（对话观察 / 梦与操作记忆，逐条标「还没核实」）
- *   4. 画布  —— 这个项目生成过的画布列表（沿用 canvas-list.js）
+ *   3. 成果  —— 这个项目真实存在的产物清单（沿用 artifacts-tab.js）：状态 / 口径 / 覆盖徽章
+ *               + 边界说明卡；只列接口真实返回的条目，未生成 ≠ 没有问题
+ *   4. 观察  —— 我注意到的（对话观察 / 梦与操作记忆标「还没核实」；环境事实是确定性扫描）
+ *   5. 画布  —— 这个项目生成过的画布列表（沿用 canvas-list.js）
  *
  * 数据来自 ./store.js（卡片渲染时写入），不新建 Remote 桥。
  * 纪律：没有数据就说「还没跑过」，不编、不补默认值、不把观察写成事实。
@@ -21,6 +23,7 @@ import {
 } from './cards.js'
 import { SIDEBAR, useEffect, useRef, useState } from '../harness-api.js'
 import { CanvasList } from './canvas-list.js'
+import { ArtifactsTab } from './artifacts-tab.js'
 
 
 /** 内置文案：dsh 只加载 conversation namespace，自定义 locale 不加载时 t() 会返回 key。 */
@@ -39,6 +42,10 @@ const COPIES = {
   'assistant.noMemory': '梦还没攒到值得说的事。',
   'assistant.noEvidence': '还没有可以追溯的记录。',
   'assistant.observeTag': '还没核实',
+  // 环境事实由确定性扫描得出（[操作记忆] 环境事实），不是模型猜测，不能标「还没核实」。
+  'assistant.envFactTag': '确定性扫描',
+  'assistant.tabArtifacts': '成果',
+  'artifacts.title': '项目成果',
   'assistant.evidenceMetrics': '从最近一次度量结果来的',
   'assistant.evidenceGov': '从最近一次项目体检结果来的',
   'assistant.evidenceMemory': '从项目记忆里取回来的',
@@ -281,7 +288,7 @@ export function AssistantBody(props) {
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [notice, setNotice] = useState('')
-  /** 当前页签：overview / report / observations / canvas。 */
+  /** 当前页签：overview / report / artifacts / observations / canvas。 */
   const [activeTab, setActiveTab] = useState('overview')
   /** 四态里哪几行展开了第二层（来源）。 */
   const [openStates, setOpenStates] = useState([])
@@ -493,11 +500,16 @@ export function AssistantBody(props) {
       for (const item of sections) {
         // 环境事实是确定性扫描的短清单（如 git/python/node 各一条），完整展示；
         // 梦笔记仍按原密度最多列 4 条（issue #29 要求 recover 的 6 条事实都能看到）。
-        const shown = item.label === '环境事实' ? item.items : item.items.slice(0, 4)
+        const isEnvFact = item.label === '环境事实'
+        const shown = isEnvFact ? item.items : item.items.slice(0, 4)
         observations.push(h('div', { className: 'coderef-assistant__group' },
           h('div', { className: 'coderef-assistant__group-title' },
             item.label,
-            h('span', { className: 'coderef-assistant__tag' }, t('assistant.observeTag'))),
+            // 环境事实是确定性扫描，标「确定性扫描」；梦/他人观察才标「还没核实」。
+            h('span', {
+              className: 'coderef-assistant__tag',
+              'data-tag': isEnvFact ? 'deterministic' : 'unverified',
+            }, isEnvFact ? t('assistant.envFactTag') : t('assistant.observeTag'))),
           ...shown.map(text => h('div', { className: 'coderef-assistant__item' }, text))))
       }
     }
@@ -574,6 +586,23 @@ export function AssistantBody(props) {
     // 快照变了就重读一次：工具调用结束会写 store，列表因此不需要手动刷新也能更新。
     refreshToken: snapshot?.at ?? 0,
     onAsk: canAsk ? (prompt) => { void send(prompt) } : undefined,
+  }))
+
+  // ── 成果页签 ─────────────────────────────────────────────────────────────
+  // 真实产物清单（人话报告 / 审计 findings / Wiki / 画布 / 知识图谱 / 操作记忆 / 意图规则 /
+  // 治理台账）：只列 Host 只读接口真实返回的条目，不编造；页底带「边界说明」卡。
+  // openFile / askAssistant / onSwitchTab 都在 AssistantBody 这一层接通：
+  // 切页签回调只认已知页签（合同里主要是切到画布）。
+  const artifactsSection = section(t('artifacts.title'), ArtifactsTab({
+    sessionId: props.sessionId,
+    openFile: props.openFile,
+    askAssistant: canAsk ? askAssistant : undefined,
+    onSwitchTab: (target) => {
+      if (['overview', 'report', 'artifacts', 'observations', 'canvas'].includes(target)) {
+        setActiveTab(target)
+      }
+    },
+    refreshToken: snapshot?.at ?? 0,
   }))
 
   // 「这个项目现在怎么样」区块与流程行（必须放在画布接线之后，页签只是外层容器）。
@@ -684,6 +713,7 @@ export function AssistantBody(props) {
   const tabDefs = [
     { key: 'overview', label: t('assistant.tabOverview') },
     { key: 'report', label: t('assistant.tabReport') },
+    { key: 'artifacts', label: t('assistant.tabArtifacts') },
     { key: 'observations', label: t('assistant.tabObservations') },
     { key: 'canvas', label: t('canvasList.title') },
   ]
@@ -727,6 +757,7 @@ export function AssistantBody(props) {
     h('div', { className: 'coderef-assistant__panels' },
       overviewPanel(overviewSection, provenanceSection),
       panel('report', reportSection),
+      panel('artifacts', artifactsSection),
       panel('observations', observationsSection),
       panel('canvas', canvasSection)),
     composer)

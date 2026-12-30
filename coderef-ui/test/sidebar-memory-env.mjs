@@ -95,6 +95,12 @@ test('#29 recover 的环境事实：侧栏显示「环境事实」分组与 6 �
   const group = section.querySelector('.coderef-assistant__group')
   assert.ok(group, '应渲染出环境事实分组')
   assert.ok(group.querySelector('.coderef-assistant__group-title').textContent.includes('环境事实'))
+  // 环境事实是确定性扫描：标签必须是「确定性扫描」，不能统一写成「还没核实」。
+  const tag = group.querySelector('.coderef-assistant__tag')
+  assert.ok(tag, '环境事实分组应有口径标签')
+  assert.equal(tag.textContent, '确定性扫描')
+  assert.equal(tag.getAttribute('data-tag'), 'deterministic')
+  assert.ok(!group.textContent.includes('还没核实'))
   const items = [...group.querySelectorAll('.coderef-assistant__item')].map(node => node.textContent)
   assert.equal(items.length, 6, `应展示 6 条环境事实，实际 ${items.length}：${JSON.stringify(items)}`)
   assert.ok(items.some(text => text.startsWith('git：')))
@@ -115,6 +121,9 @@ test('#29 原有 5 种梦笔记标签继续按分组解析与展示', async () =
   }
   assert.ok(section.textContent.includes('项目用 Node 24 + Python 3.10'))
   assert.ok(section.textContent.includes('不直接推送 main'))
+  // 梦笔记 / 人工观察分组继续标「还没核实」，不因环境事实的标签调整被改掉。
+  const tags = groups.map(g => g.querySelector('.coderef-assistant__tag')?.textContent)
+  assert.deepEqual(tags, ['还没核实', '还没核实', '还没核实', '还没核实', '还没核实'])
   await unmount()
 })
 
@@ -129,5 +138,12 @@ test('#29 环境事实与 5 种标签并存时全部保留', async () => {
   const envGroup = [...section.querySelectorAll('.coderef-assistant__group')]
     .find(g => g.querySelector('.coderef-assistant__group-title').textContent.includes('环境事实'))
   assert.equal(envGroup.querySelectorAll('.coderef-assistant__item').length, 6)
+  // 并存时按分组区分口径：环境事实=确定性扫描，其余 5 个梦笔记分组=还没核实。
+  assert.equal(envGroup.querySelector('.coderef-assistant__tag').textContent, '确定性扫描')
+  const otherTags = [...section.querySelectorAll('.coderef-assistant__group')]
+    .filter(g => g !== envGroup)
+    .map(g => g.querySelector('.coderef-assistant__tag').textContent)
+  assert.equal(otherTags.length, 5)
+  assert.ok(otherTags.every(text => text === '还没核实'), `梦笔记分组应保持「还没核实」：${JSON.stringify(otherTags)}`)
   await unmount()
 })

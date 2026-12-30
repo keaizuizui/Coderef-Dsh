@@ -1,6 +1,6 @@
 /**
  * 侧栏「项目审计官」展示升级（P1）回归：
- *   - 顶部页签（总览 / 报告 / 观察 / 画布）可切换，且原有区块一个不少；
+ *   - 顶部页签（总览 / 报告 / 成果 / 观察 / 画布）可切换，且原有区块一个不少；
  *   - 空态带可点的行动按钮：点击真的调用 askAssistant 并发出对应中文提示语；
  *     没有 askAssistant 回调时安全降级为纯文案（不画点不动的按钮）；
  *   - 指标渲染成体检单式 tile（数值 / 进度条 / 分子分母 / 不可算态），不再是纯文本行；
@@ -23,12 +23,20 @@ globalThis.Node = dom.window.Node
 globalThis.localStorage = dom.window.localStorage
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-// CanvasList 挂载即发请求读画布清单：给一个可控的 fetch，避免真实网络与 EventSource 噪声。
+// CanvasList / ArtifactsTab 挂载即发请求：给一个可控的 fetch（按 URL 分流），避免真实网络与 EventSource 噪声。
 let canvasPayload = { ok: true, project: 'p', files: [] }
+let artifactsPayload = {
+  ok: true, project: 'p', rootSource: 'session', generatedAt: 0,
+  counts: { ready: 0, partial: 0, draft: 0, missing: 0, total: 0 }, artifacts: [],
+}
 let canvasRequests = 0
 const originalFetch = globalThis.fetch
 const originalEventSource = globalThis.EventSource
-globalThis.fetch = async () => {
+globalThis.fetch = async (url) => {
+  const target = String(url)
+  if (target.includes('/plugin/coderef/artifacts')) {
+    return { ok: true, status: 200, json: async () => artifactsPayload }
+  }
   canvasRequests += 1
   return { ok: true, status: 200, json: async () => canvasPayload }
 }
@@ -138,17 +146,18 @@ async function click(node) {
 
 // ── 1. 页签导航 ──────────────────────────────────────────────────────────────
 
-test('页签：总览 / 报告 / 观察 / 画布 四个页签，默认总览，点击切换可见面板', async () => {
+test('页签：总览 / 报告 / 成果 / 观察 / 画布 五个页签，默认总览，点击切换可见面板', async () => {
   const { container, unmount } = await mountPanel()
   try {
     const tabs = [...container.querySelectorAll('.coderef-assistant__tab')]
-    assert.deepEqual(tabs.map(node => node.textContent), ['总览', '报告', '观察', '画布'])
+    assert.deepEqual(tabs.map(node => node.textContent), ['总览', '报告', '成果', '观察', '画布'])
     assert.equal(tabs[0].getAttribute('aria-selected'), 'true')
     assert.equal(tabs[0].className.includes('is-active'), true)
 
-    // 默认：总览可见，其它三个隐藏
+    // 默认：总览可见，其它四个隐藏
     assert.equal(panelOf(container, 'overview').hidden, false)
     assert.equal(panelOf(container, 'report').hidden, true)
+    assert.equal(panelOf(container, 'artifacts').hidden, true)
     assert.equal(panelOf(container, 'observations').hidden, true)
     assert.equal(panelOf(container, 'canvas').hidden, true)
 
@@ -159,9 +168,19 @@ test('页签：总览 / 报告 / 观察 / 画布 四个页签，默认总览，�
     assert.equal(tabOf(container, 'report').getAttribute('aria-selected'), 'true')
     assert.equal(tabOf(container, 'overview').getAttribute('aria-selected'), 'false')
 
+    // 点「成果」→ 成果页签可见，成果区块与边界说明在其中
+    await click(tabOf(container, 'artifacts'))
+    assert.equal(panelOf(container, 'artifacts').hidden, false)
+    assert.equal(panelOf(container, 'report').hidden, true)
+    const artifactsSection = sectionByTitle(panelOf(container, 'artifacts'), '项目成果')
+    assert.ok(artifactsSection && artifactsSection.querySelector('.coderef-artifacts'), '成果页签里应有成果清单')
+    assert.ok(artifactsSection.querySelector('.coderef-artifacts__boundary'), '成果页签底部应有边界说明卡')
+    assert.ok(artifactsSection.querySelector('.coderef-artifacts__legend'), '成果页签应有徽章图例')
+
     // 点「画布」→ 画布页签可见，画布区块在其中
     await click(tabOf(container, 'canvas'))
     assert.equal(panelOf(container, 'canvas').hidden, false)
+    assert.equal(panelOf(container, 'artifacts').hidden, true)
     assert.equal(panelOf(container, 'report').hidden, true)
     const canvasSection = sectionByTitle(panelOf(container, 'canvas'), '画布')
     assert.ok(canvasSection && canvasSection.querySelector('.coderef-canvas-list'), '画布页签里应有画布列表')
@@ -184,6 +203,7 @@ test('原有区块在各自页签里都在：项目状态 / 这个项目现在�
     assert.ok(sectionByTitle(panelOf(container, 'overview'), '这些数字从哪来'))
     assert.ok(sectionByTitle(panelOf(container, 'observations'), '梦注意到了什么'))
     assert.ok(sectionByTitle(panelOf(container, 'report'), '报告与入口'))
+    assert.ok(sectionByTitle(panelOf(container, 'artifacts'), '项目成果'))
     assert.ok(sectionByTitle(panelOf(container, 'canvas'), '画布'))
   } finally {
     await unmount()
@@ -522,5 +542,15 @@ test('浅色响应式样式：页签分段、tile 网格、面板隐藏、空态
   assert.ok(ruleOf('.coderef-canvas-list__action').includes('cursor:pointer'))
   assert.ok(ASSISTANT_CSS.includes('.coderef-states__word.is-attention{'), '状态词应有注意色')
   assert.ok(ASSISTANT_CSS.includes('.coderef-states__word.is-ok{'), '状态词应有正常色')
+  // 成果页签：浅色语义徽章（ok/warn/info/muted）、边界说明卡、按钮可换行、未生成卡片不隐藏
+  assert.ok(ruleOf('.coderef-artifacts__badge').includes('white-space:nowrap'))
+  assert.ok(ASSISTANT_CSS.includes('.coderef-artifacts__badge[data-tone="ok"]{'), '成果徽章应有 ok 色')
+  assert.ok(ASSISTANT_CSS.includes('.coderef-artifacts__badge[data-tone="warn"]{'), '成果徽章应有 warn 色')
+  assert.ok(ASSISTANT_CSS.includes('.coderef-artifacts__badge[data-tone="info"]{'), '成果徽章应有 info 色')
+  assert.ok(ASSISTANT_CSS.includes('.coderef-artifacts__badge[data-tone="muted"]{'), '成果徽章应有 muted 色')
+  assert.ok(ruleOf('.coderef-artifacts__actions').includes('flex-wrap:wrap'), '成果卡片按钮应可换行')
+  assert.ok(ruleOf('.coderef-artifacts__boundary').includes('background:var(--cr-soft)'), '边界说明卡应是浅色卡片')
+  assert.ok(ruleOf('.coderef-artifacts__card[data-status="missing"]').includes('var(--cr-soft)'), '未生成卡片保留展示、用柔底区分')
+  assert.ok(!ruleOf('.coderef-artifacts__card[data-status="missing"]').includes('display:none'), '未生成卡片不能隐藏')
   assert.ok(!ASSISTANT_CSS.includes('prefers-color-scheme'), '本次不做深色主题')
 })

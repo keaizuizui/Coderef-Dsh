@@ -40,6 +40,7 @@ import { buildRetrofitSignTool } from './tools/declarations/retrofit-sign.js'
 import { buildGovConfirmTool } from './tools/declarations/gov-confirm-tool.js'
 import { createCanvasAnnotateTool } from './tools/declarations/canvas-annotate.js'
 import { CANVAS_ROUTE_PATH, registerCanvasRoute } from './canvas/route.js'
+import { ARTIFACTS_ROUTE_PATH, registerArtifactsRoute } from './artifacts/route.js'
 import { createWorkspaceScope, sessionIdOf, workspaceKey } from './workspace-root.js'
 import { CONFIG_ROUTE_PATH, registerConfigRoute } from './config-route.js'
 import { readSettings } from './config-store.js'
@@ -1188,6 +1189,32 @@ export async function apply(ctx, config = {}) {
     }
   } catch (error) {
     log.warn?.(`coderef-dsh: 画布清单路由接线失败：${String(error?.message ?? error)}`)
+  }
+
+  // 成果清单路由（前端「成果」页签的唯一数据源）：只读项目根下已知位置的真实产物
+  // （人话报告/审计发现/Wiki/画布/架构与知识图谱/操作记忆/意图规则/治理台账）。
+  // 与画布清单共用同一个工作区解析器（按 sessionId → header.cwd），只读不写盘。
+  // 宿主没有 webServer（CLI/TUI）时如实不注册，前端会显示「读不到成果清单」。
+  try {
+    const artifactsRoute = registerArtifactsRoute({
+      ctx,
+      projectRoot: () => projectRoot,
+      log,
+      // 只有宿主显式配置了 intentDir 才覆盖；否则由收集器按解析到的项目根用 <root>/intent
+      // （会话工作区与配置根不同时，不能把配置根的意图目录套到会话项目上）。
+      intentDir: options.intentDir ? resolve(options.intentDir) : '',
+      sessionRoot: workspaces.resolve,
+    })
+    if (artifactsRoute.registered === true) {
+      log.info?.(`coderef-dsh: artifacts route registered (${ARTIFACTS_ROUTE_PATH})`)
+      if (typeof artifactsRoute.dispose === 'function' && typeof ctx.effect === 'function') {
+        ctx.effect(() => () => artifactsRoute.dispose())
+      }
+    } else {
+      log.debug?.(`coderef-dsh: artifacts route not registered: ${String(artifactsRoute.reason ?? '未知原因')}`)
+    }
+  } catch (error) {
+    log.warn?.(`coderef-dsh: 成果清单路由接线失败：${String(error?.message ?? error)}`)
   }
 
   // 左侧「CodeRef 配置」页的读写接缝：保存后原地更新 runtime，立即生效。
