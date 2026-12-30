@@ -12,8 +12,10 @@
  *   - 退役：观察满 30 天零触发 → 建议撤掉；零命中不算「准确率 100%」，记「未观测」。
  *
  * 三条职责边界（每一条都是纪律）：
- *   1. 账本只读 + 追加；**写入误报只能由人**（`scripts/rule-verdict.mjs`），
- *      不暴露模型可写的工具——「让 AI 自己改标尺，它就能自己给自己开路」。
+ *   1. 账本只读 + 追加；**误报登记必须有人拍板**：人跑 `scripts/rule-verdict.mjs` /
+ *      `scripts/fp-entry.mjs`，或 AI 在用户明确授权后经 `coderef_whitelist(action=add)`
+ *      登记具体位置（source=agent-authorized，随条目落盘授权原文/会话）；无授权的
+ *      AI 推断不能自行豁免——「让 AI 自己改标尺，它就能自己给自己开路」。
  *   2. 引擎只出结论，不改判据；升级/退役要人签字。
  *   3. 时间只用于聚合（120 秒去重、30 天观察期），不写进任何发布物。
  *
@@ -24,7 +26,8 @@
  * 与 `report/known-false-positives.js` / `report/fp-store.js` 的关系：
  *   - `known-false-positives.js` 只是随发布物走的**种子**；
  *   - 运行时误报归属以项目内 `.coderef/dsh/false-positives.json`（fp-store）为准，
- *     由人跑 `scripts/fp-entry.mjs` 登记；
+ *     由人跑 `scripts/fp-entry.mjs` 登记，或由 AI 在用户明确授权后经
+ *     `coderef_whitelist(action=add)` 登记具体位置（source=agent-authorized）；
  *   - 本账本记录的是「单条判据被触发/被判错」的历史，用来出「该降/该撤/该留」，
  *     不参与过滤。三者互相引用，各管一段：账本管生命周期，fp-store 管放过什么。
  */

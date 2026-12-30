@@ -786,42 +786,64 @@ console.log('\n# scope / whitelist: 只读边界')
     assert.equal(whitelistOutcome.isError, false)
     assert.match(whitelistOutcome.content[0].text, /误报白名单/)
   })
-  await check('whitelist 的参数 schema 里没有任何写动作', () => {
+  await check('whitelist 参数 schema 声明只读动作 + 受控 add（带授权字段，无其它写动作）', () => {
     const spec = whitelistToolSpec({ backend: fakeBackend({}), projectRoot: () => '/project' })
     const properties = Object.keys(spec.parameters.properties)
-    assert.deepEqual(properties, ['action'])
+    assert.deepEqual(properties, [
+      'action', 'rule_id', 'file', 'line', 'snippet', 'reason', 'user_authorization', 'evidence', 'kind', 'expires_days',
+    ])
+    assert.equal(spec.parameters.additionalProperties, false)
+    assert.deepEqual(spec.parameters.properties.action.enum, ['list', 'core_rules_get', 'add'])
+    // 宽口径不由 AI 通道表达：kind 只允许 occurrence。
+    assert.deepEqual(spec.parameters.properties.kind.enum, ['occurrence'])
+    assert.match(spec.parameters.properties.user_authorization.description, /授权/)
     const serialised = JSON.stringify(spec.parameters)
-    for (const verb of ['write', 'add', 'remove', 'set', 'delete', 'update', 'create', 'drop', 'clear']) {
+    for (const verb of ['clear', 'core_rules_set', 'core_rules_reset', 'remove', 'delete', 'write']) {
       assert.ok(
         !new RegExp(`"${verb}"`, 'i').test(serialised),
-        `参数 schema 里出现了写动作 "${verb}"`,
+        `参数 schema 里出现了未受控写动作 "${verb}"`,
       )
     }
-    assert.deepEqual(spec.parameters.properties.action.enum, ['list', 'core_rules_get'])
   })
   await check('whitelist 未知动作直接报错，不再静默降级成 list', async () => {
     const sneaky = tool(whitelistToolSpec, WHITELIST_LIST)
-    const outcome = await sneaky.call({ action: 'add', entries: [{ file: 'x.py' }] })
+    const outcome = await sneaky.call({ action: 'clear', entries: [{ file: 'x.py' }] })
     assert.equal(outcome.isError, true, '未知 action 必须报错')
     assert.match(outcome.error.message, /未知 action/)
     assert.equal(sneaky.backend.calls.length, 0, '未识别的动作连内核都不该触达')
   })
-  await check('whitelist 的任何写入动作都到不了内核（逐个试）', async () => {
+  await check('whitelist 的 add 没有 user_authorization 一律拒绝且不触达内核', async () => {
+    const sneaky = tool(whitelistToolSpec, WHITELIST_LIST)
+    const outcome = await sneaky.call({
+      action: 'add', rule_id: 'AGENT-SEC-36', file: 'src/a.js', line: 1,
+      reason: '这里用参数数组调用，外部输入拼不进 shell',
+    })
+    assert.equal(outcome.isError, true, '无授权登记必须被拒')
+    assert.match(outcome.error.message, /user_authorization/)
+    assert.equal(sneaky.backend.calls.length, 0)
+  })
+  await check('whitelist 的受控写动作都到不了内核（逐个试）', async () => {
     const sneaky = tool(whitelistToolSpec, WHITELIST_LIST)
     for (const attempt of [
-      { action: 'add', entries: [{ file: 'a.py' }] },
       { action: 'clear' },
       { action: 'core_rules_set', core_rules: { entry_files: [] } },
       { action: 'core_rules_reset' },
+      {
+        action: 'add', rule_id: 'AGENT-SEC-36', file: 'src/a.js', line: 1,
+        reason: '这里用参数数组调用，外部输入拼不进 shell',
+        user_authorization: '用户明确说这条是误报，帮我登记',
+      },
     ]) {
       const outcome = await sneaky.call(attempt)
-      assert.equal(outcome.isError, true, `写入动作必须被拒：${attempt.action}`)
+      assert.equal(outcome.isError, true, `未受控/不合法的动作必须被拒：${attempt.action}`)
     }
     assert.equal(sneaky.backend.calls.length, 0)
   })
-  await check('whitelist 描述里写明修改需人工执行', () => {
+  await check('whitelist 描述写明受控 add 需用户授权、宽口径与核心规则修改仍需人工', () => {
     const spec = whitelistToolSpec({ backend: fakeBackend({}), projectRoot: () => '/project' })
     assert.match(spec.description, /人工执行/)
+    assert.match(spec.description, /user_authorization/)
+    assert.match(spec.description, /action=add/)
   })
 
   const coreRules = tool(whitelistToolSpec, WHITELIST_CORE_RULES)
@@ -922,10 +944,13 @@ console.log('\n# 每个工具的 assert 都断言具体字段')
     assert.equal(assertScope({ ...SCOPE_LIST, rules: undefined }).ok, false)
     assert.equal(assertScope({ ...SCOPE_LIST, scope_path: '' }).ok, false)
   })
-  await check('whitelist 的 assert 读 entries 或核心模块规则字段', () => {
+  await check('whitelist 的 assert 读 entries、核心模块规则字段或 add 成功回执', () => {
     assert.equal(assertWhitelist(WHITELIST_LIST).ok, true)
     assert.equal(assertWhitelist(WHITELIST_CORE_RULES).ok, true)
     assert.equal(assertWhitelist({}).ok, false)
+    assert.equal(assertWhitelist({ ok: true, added: 1, entry: { id: 'fp-1', rule_id: 'AGENT-SEC-36' }, total: 3 }).ok, true)
+    assert.equal(assertWhitelist({ ok: true, added: 1, entry: { id: '' }, total: 3 }).ok, false)
+    assert.equal(assertWhitelist({ ok: true, added: 0, entry: { id: 'fp-1' }, total: 3 }).ok, false)
   })
 }
 

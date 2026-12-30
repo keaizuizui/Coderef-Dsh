@@ -1,19 +1,21 @@
 /**
- * 误报**提议**队列：模型只能提议，不能登记。
+ * 误报**提议**队列：模型在未获登记授权（或想登记宽口径）时的提议箱。
  *
- * 为什么单独一层：误报是人的判定（「这处判据在本项目不成立」），不是模型的推断。
- * 如果给模型一个写入口，它就能自己给自己开路——报错的东西自己标成误报，
- * 报告立刻变干净，而没人知道少报了什么。所以这里只做 append-only 的提议箱：
+ * 为什么保留单独一层：误报最终是用户的判定（「这处判据在本项目不成立」），
+ * 不是模型的推断。AI 只有在用户明确授权（user_authorization）后才能通过
+ * `coderef_whitelist(action=add)` 登记**具体位置**（occurrence）的误报——写的是
+ * fp-store，source='agent-authorized'，授权原文/操作者/会话一并落盘可审计；
+ * 没有授权的推断只能进这里，**无过滤效力**，转正必须人跑 promote。
  *
  *   `.coderef/dsh/fp-proposals.jsonl`（运行时产物，不进版本控制）
  *   { kind:'proposal', id, ts, rule_id, fingerprint?, reason, evidence, confidence, proposed_by }
  *   { kind:'promotion', id, ts, proposal_id, entry_id, by }   ← 人转正后追加的回执
  *
- * **无过滤效力**：`fp-store` 只读 `false-positives.json`，从不读这个文件。
+ * `fp-store` 只读 `false-positives.json`，从不读这个文件。
  * 人用 `node scripts/fp-entry.mjs promote <提议id>` 转正后，条目才进 fp-store。
  *
- * 本模块刻意不注册成工具，也不被任何工具声明 import——「不新增任何模型可写入口」
- * 是这一层的存在前提。要提议的调用方（常驻层/脚本）只能走这个库。
+ * 本模块刻意不注册成工具：提议箱本身不构成过滤效力，也不构成写入口。
+ * 要提议的调用方（常驻层/脚本）只能走这个库。
  */
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs'
 import * as nodeFs from 'node:fs'

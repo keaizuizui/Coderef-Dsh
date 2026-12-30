@@ -1,0 +1,503 @@
+/**
+ * 误报登记的共享写入层：人工脚本 `scripts/fp-entry.mjs` 与宿主受控通道
+ * `coderef_whitelist(action=add)` 共用同一套校验、指纹、防复活与预算闸门，
+ * 避免「工具登记」和「脚本登记」两套口径慢慢漂移。
+ *
+ * 两条入口：
+ *   - `registerFpEntry(...)`          通用登记（人 / CLI；可登记 occurrence/rule/file）
+ *   - `registerAgentAuthorizedFp(...)` AI 受控通道：**必须带 `user_authorization`**，
+ *     只接受 occurrence（具体位置），`source='agent-authorized'`，并把
+ *     操作者（operator/created_by='agent'）、授权来源（authorization_source）、
+ *     授权原文（authorization_note）与会话（session_id）一并写进条目审计。
+ *     缺授权 / 授权过短 / 缺 reason / 定位不合法 / 宽口径 / 超预算 / 复活已停用条目
+ *     一律结构化拒绝且不写盘（不会留下半截条目）。
+ *
+ * 所有函数都不抛：返回 `{ ok:true, ... }` 或 `{ ok:false, reason }`，由调用方决定
+ * 用什么文案呈现（CLI 走非零退出，工具走结构化错误）。
+ */
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { isAbsolute, join, relative, resolve } from 'node:path'
+
+import {
+  DAY_MS,
+  FP_DEFAULT_TTL_DAYS,
+  FP_KINDS,
+  FP_SOURCES,
+  activeEntries,
+  disabledRevivedBy,
+  filteredRatio,
+  fingerprintOf,
+  isReasonSubstantial,
+  loadFpStore,
+  locateSnippet,
+  normalizeSnippet,
+  writeFpStore,
+} from './fp-store.js'
+
+/** 活跃条目上限：超过就不是「登记误报」，是「让工具闭嘴」（与 fp-entry 同口径）。 */
+export const FP_MAX_ACTIVE = 200
+/** 过滤占比预算：首轮按 30% 拒绝新增（与 fp-entry 同口径）。 */
+export const FP_MAX_FILTER_RATIO = 0.3
+/** 规则 ID 形态：大写字母开头，3..49 位大写字母/数字/连字符（与 fp-entry 同口径）。 */
+export const FP_RULE_ID_RE = /^[A-Z][A-Z0-9-]{2,48}$/
+/** AI 受控通道的 source 标识。 */
+export const FP_AGENT_SOURCE = 'agent-authorized'
+/** AI 受控通道的授权来源标识。 */
+export const FP_AGENT_AUTHORIZATION_SOURCE = 'user-notice'
+/** user_authorization 最短字数（太短的一句话挡不住空泛授权）。 */
+export const FP_MIN_AUTHORIZATION_CHARS = 6
+/** 有效期上限（天）：AI 通道默认与最大都是 180 天。 */
+export const FP_MAX_EXPIRES_DAYS = 180
+
+/** @param {number} ms @returns {string} */
+function nowIso(ms) {
+  return new Date(ms).toISOString()
+}
+
+/** @param {unknown} value @returns {string} */
+function asText(value) {
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+/**
+ * 相对路径归一：反斜杠转 /，去开头的 ./。
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function normalizeRelFile(raw) {
+  return String(raw ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '')
+}
+
+/**
+ * 生成不重复的条目 id：`fp-YYYYMMDD-<8hex>`。
+ * @param {any[]} entries
+ * @param {number} [now]
+ * @returns {string | null}
+ */
+export function newEntryId(entries, now = Date.now()) {
+  const taken = new Set((Array.isArray(entries) ? entries : []).map(entry => String(entry?.id ?? '')))
+  const stamp = new Date(now).toISOString().slice(0, 10).replace(/-/g, '')
+  for (let i = 0; i < 20; i += 1) {
+    const suffix = Math.random().toString(16).slice(2, 10).padEnd(8, '0')
+    const id = `fp-${stamp}-${suffix}`
+    if (!taken.has(id)) return id
+  }
+  return null
+}
+
+/**
+ * 读最近一份审计明细（用于过滤占比）；没有就返回 null（不拿 0 冒充）。
+ * @param {string} root
+ * @returns {any[] | null}
+ */
+export function latestAuditFindings(root) {
+  const dir = join(String(root ?? ''), '.coderef')
+  let names
+  try {
+    names = readdirSync(dir).filter(name => /^audit_findings_.*\.json$/.test(name))
+  } catch {
+    return null
+  }
+  const files = names
+    .map(name => join(dir, name))
+    .map(path => ({ path, mtime: statSync(path).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime)
+  if (files.length === 0) return null
+  try {
+    const parsed = JSON.parse(readFileSync(files[0].path, 'utf8'))
+    return Array.isArray(parsed?.findings) ? parsed.findings : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 新增前的预算闸门。没有审计明细时占比无法计算，明说跳过，不拿 0 冒充。
+ * @param {object} options
+ * @param {string} options.root
+ * @param {any[]} options.entries 现有条目
+ * @param {any} options.candidate 拟新增条目
+ * @param {any[] | null} [options.findings] 审计 findings（不传则读最近一份）
+ * @param {number} [options.maxActive]
+ * @param {number} [options.maxFilterRatio]
+ * @param {number} [options.now]
+ * @returns {{ ok: true, note: string } | { ok: false, reason: string }}
+ */
+export function budgetGuard({
+  root, entries, candidate, findings,
+  maxActive = FP_MAX_ACTIVE, maxFilterRatio = FP_MAX_FILTER_RATIO, now = Date.now(),
+} = {}) {
+  const list = Array.isArray(entries) ? entries : []
+  const nextActive = activeEntries([...list, candidate], now).length
+  if (nextActive > maxActive) {
+    return { ok: false, reason: `活跃条目将达 ${nextActive} 条，超过上限 ${maxActive}：先复核并停用一批旧条目` }
+  }
+  const auditFindings = findings === undefined ? latestAuditFindings(root) : findings
+  if (auditFindings === null || auditFindings === undefined) {
+    return { ok: true, note: '没有可读的 .coderef/audit_findings_*.json，过滤占比无法计算（本次跳过该闸门）' }
+  }
+  const ratio = filteredRatio(auditFindings, [...list, candidate], { root, now })
+  if (ratio !== null && ratio.ratio > maxFilterRatio) {
+    return {
+      ok: false,
+      reason: `过滤占比 ${Math.round(ratio.ratio * 100)}%（${ratio.matched}/${ratio.total}）超过 ${maxFilterRatio * 100}%：`
+        + '再加就要把真问题一起吞掉了，先复核已有登记',
+    }
+  }
+  return {
+    ok: true,
+    note: ratio === null ? '审计明细为空，过滤占比未计算' : `过滤占比 ${Math.round(ratio.ratio * 100)}%（${ratio.matched}/${ratio.total}）`,
+  }
+}
+
+/**
+ * 解析 occurrence 条目的定位：校验 file（相对路径、不越界、真实存在）→ 取
+ * snippet（优先）或 line 对应行 → 在文件里定位 → 生成指纹。
+ *
+ * @param {{ root: string, ruleId: string, file: unknown, line?: unknown, snippet?: unknown }} options
+ * @returns {{ ok: true, file: string, lineHint: number, snippet: string, fingerprint: string } | { ok: false, reason: string }}
+ */
+export function resolveOccurrenceTarget({ root, ruleId, file, line, snippet } = {}) {
+  const base = asText(root)
+  const rel = normalizeRelFile(file)
+  if (rel.length === 0) {
+    return { ok: false, reason: 'occurrence 条目需要 file（相对项目根的路径：先按文件定位，再在文件里搜片段）' }
+  }
+  if (isAbsolute(rel) || /^[A-Za-z]:/.test(rel) || rel.startsWith('/')) {
+    return { ok: false, reason: `file 必须是相对项目根的路径，不接受绝对路径：${rel}` }
+  }
+  if (rel.split('/').includes('..')) {
+    return { ok: false, reason: `file 不允许包含 ..（必须留在项目根内）：${rel}` }
+  }
+  const baseAbs = resolve(base)
+  const abs = resolve(baseAbs, rel)
+  const back = relative(baseAbs, abs)
+  if (back.length === 0 || back.startsWith('..') || isAbsolute(back)) {
+    return { ok: false, reason: `file 越出项目根：${rel}` }
+  }
+  let stat
+  try {
+    stat = statSync(abs)
+  } catch {
+    return { ok: false, reason: `file 不存在：${rel}` }
+  }
+  if (!stat.isFile()) {
+    return { ok: false, reason: `file 不是普通文件：${rel}` }
+  }
+  let content
+  try {
+    content = readFileSync(abs, 'utf8')
+  } catch (error) {
+    return { ok: false, reason: `file 读取失败（${rel}）：${String(error?.message ?? error)}` }
+  }
+
+  const rawLine = line === undefined || line === null || line === '' ? 0 : Number(line)
+  if (line !== undefined && line !== null && line !== '') {
+    if (!Number.isFinite(rawLine) || !Number.isInteger(rawLine) || rawLine < 0) {
+      return { ok: false, reason: `line 必须是非负整数（第几行），收到 ${JSON.stringify(line)}` }
+    }
+  }
+  if (snippet !== undefined && snippet !== null && typeof snippet !== 'string') {
+    return { ok: false, reason: 'snippet 必须是字符串（该行代码片段）' }
+  }
+  let raw = typeof snippet === 'string' ? snippet : ''
+  if (raw.trim().length === 0) {
+    if (rawLine <= 0) {
+      return { ok: false, reason: 'occurrence 条目需要 snippet 或 line：给出要登记的代码片段或行号' }
+    }
+    raw = content.split('\n')[rawLine - 1] ?? ''
+  }
+  const normalized = normalizeSnippet(raw)
+  if (normalized.length === 0) {
+    return { ok: false, reason: '定位到的片段为空（只有注释/空白），无法生成指纹' }
+  }
+  const located = locateSnippet(content, normalized, rawLine)
+  if (located === null) {
+    return { ok: false, reason: `片段在 ${rel} 里找不到，指纹无法定位；宁可不登记，也不要登记一个永远命不中的条目` }
+  }
+  const fingerprint = fingerprintOf({ ruleId, relPath: rel, snippet: normalized })
+  return { ok: true, file: rel, lineHint: located.line, snippet: normalized, fingerprint }
+}
+
+/**
+ * 把一条已经组装好的候选条目提交落盘：防复活（disabled 黏性）→ 预算闸门 → 生成 id →
+ * 原子写入。不合法一律返回 `{ ok:false, reason }`，不写半截。
+ *
+ * @param {object} options
+ * @param {string} options.root
+ * @param {any[]} options.entries 现有全部条目
+ * @param {any} options.candidate 拟新增条目（id 为空时自动生成）
+ * @param {any[] | null} [options.findings]
+ * @param {number} [options.now]
+ * @param {number} [options.maxActive]
+ * @param {number} [options.maxFilterRatio]
+ * @returns {{ ok: true, entry: any, total: number, note?: string } | { ok: false, reason: string }}
+ */
+export function commitFpEntry({
+  root, entries, candidate, findings, now = Date.now(),
+  maxActive = FP_MAX_ACTIVE, maxFilterRatio = FP_MAX_FILTER_RATIO,
+} = {}) {
+  const base = asText(root)
+  if (base.length === 0) return { ok: false, reason: '没有项目根，无法登记误报' }
+  if (candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    return { ok: false, reason: '待登记的条目不是对象' }
+  }
+  const list = Array.isArray(entries) ? entries : []
+  const revived = disabledRevivedBy(list, candidate)
+  if (revived !== null) {
+    return {
+      ok: false,
+      reason: `这处靶子上有一条已停用的条目 ${revived.id}`
+        + `（停用于 ${String(revived.disabled_at ?? '未知时间')}，原因：${String(revived.disabled_reason ?? '未写')}）。`
+        + '一点新登记就会把那个停用决定无声推翻——先复核那条为什么被停用，'
+        + '确认判据已变后再加一条带有新理由的记录，或改用别的规则。',
+    }
+  }
+  const guard = budgetGuard({ root: base, entries: list, candidate, findings, maxActive, maxFilterRatio, now })
+  if (!guard.ok) return { ok: false, reason: guard.reason }
+  const id = asText(candidate.id).length > 0 ? asText(candidate.id) : newEntryId(list, now)
+  if (id === null) return { ok: false, reason: '生成条目 id 失败（连续撞号），请重试' }
+  const entry = { ...candidate, id }
+  try {
+    writeFpStore({ root: base, entries: [...list, entry] })
+  } catch (error) {
+    return { ok: false, reason: String(error?.message ?? error) }
+  }
+  return { ok: true, entry, total: list.length + 1, ...(guard.note ? { note: guard.note } : {}) }
+}
+
+/**
+ * 通用登记（CLI / 内部复用）。校验口径与 `scripts/fp-entry.mjs add` 一致：
+ *   - rule_id 形态、reason ≥12 字、source/kind 枚举；
+ *   - kind=rule/file 必须有 `confirmBroad`（宽口径会压掉整个规则/文件）；
+ *   - occurrence 必须能在文件里定位出指纹；
+ *   - 预算闸门 + 防复活已停用条目；`expires` 默认 +180 天。
+ *
+ * @param {object} options
+ * @param {string} options.root
+ * @param {string} options.ruleId
+ * @param {'occurrence'|'rule'|'file'} [options.kind]
+ * @param {string} [options.file]
+ * @param {number|string} [options.line]
+ * @param {string} [options.snippet]
+ * @param {string} options.reason
+ * @param {string} [options.source]
+ * @param {string} [options.evidence]
+ * @param {number} [options.expiresAtMs] 绝对到期时间（毫秒），优先于 expiresDays
+ * @param {number} [options.expiresDays]
+ * @param {boolean} [options.confirmBroad]
+ * @param {string} [options.createdBy]
+ * @param {Record<string, any>} [options.extra] 额外审计字段（如 authorization_note）
+ * @param {number} [options.now]
+ * @param {any[] | null} [options.findings]
+ * @returns {{ ok: true, entry: any, total: number, note?: string } | { ok: false, reason: string }}
+ */
+export function registerFpEntry({
+  root, ruleId, kind = 'occurrence', file = '', line = 0, snippet = '', reason,
+  source = 'human', evidence = '', expiresAtMs, expiresDays, confirmBroad = false,
+  createdBy = 'human', extra = null, now = Date.now(), findings,
+} = {}) {
+  const base = asText(root)
+  if (base.length === 0) return { ok: false, reason: '没有项目根，无法登记误报' }
+  if (!existsSync(base)) return { ok: false, reason: `项目根不存在：${base}` }
+
+  const id = typeof ruleId === 'string' ? ruleId.trim().toUpperCase() : ''
+  if (!FP_RULE_ID_RE.test(id)) {
+    return { ok: false, reason: `rule_id 不合法：${JSON.stringify(ruleId ?? '')}（应形如 AGENT-SEC-36：大写字母开头，3..49 位大写字母/数字/连字符）` }
+  }
+  const why = asText(reason)
+  if (!isReasonSubstantial(why)) {
+    return { ok: false, reason: 'reason 必填且至少 12 个字（写清为什么这处判据不成立）' }
+  }
+  if (!FP_SOURCES.includes(source)) {
+    return { ok: false, reason: `source 只能是 ${FP_SOURCES.join(' / ')}，收到 ${JSON.stringify(source)}` }
+  }
+  if (!FP_KINDS.includes(kind)) {
+    return { ok: false, reason: `kind 只能是 ${FP_KINDS.join(' / ')}，收到 ${JSON.stringify(kind)}` }
+  }
+  if ((kind === 'rule' || kind === 'file') && !confirmBroad) {
+    return {
+      ok: false,
+      reason: `kind=${kind} 是宽口径登记，会压掉整个${kind === 'rule' ? '规则' : '文件'}；确认影响范围后加 --confirm-broad`,
+    }
+  }
+
+  let expiresMs
+  if (expiresAtMs !== undefined && expiresAtMs !== null) {
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= now) {
+      return { ok: false, reason: `expires 必须晚于现在（收到 ${String(expiresAtMs)}）` }
+    }
+    expiresMs = expiresAtMs
+  } else if (expiresDays !== undefined && expiresDays !== null) {
+    if (!Number.isInteger(expiresDays) || expiresDays < 1 || expiresDays > FP_MAX_EXPIRES_DAYS) {
+      return { ok: false, reason: `expires_days 必须是 1..${FP_MAX_EXPIRES_DAYS} 之间的整数` }
+    }
+    expiresMs = now + expiresDays * DAY_MS
+  } else {
+    expiresMs = now + FP_DEFAULT_TTL_DAYS * DAY_MS
+  }
+
+  let entries
+  try {
+    entries = loadFpStore({ root: base }).entries
+  } catch (error) {
+    return { ok: false, reason: String(error?.message ?? error) }
+  }
+
+  let fileFields
+  if (kind === 'occurrence') {
+    const target = resolveOccurrenceTarget({ root: base, ruleId: id, file, line, snippet })
+    if (!target.ok) return { ok: false, reason: target.reason }
+    fileFields = {
+      fingerprint: target.fingerprint,
+      file: target.file,
+      line_hint: target.lineHint,
+      snippet: target.snippet,
+    }
+  } else {
+    const rel = normalizeRelFile(file)
+    if (kind === 'file' && rel.length === 0) {
+      return { ok: false, reason: 'kind=file 需要 file（相对项目根的路径）' }
+    }
+    if (rel.length > 0 && (isAbsolute(rel) || /^[A-Za-z]:/.test(rel) || rel.startsWith('/') || rel.split('/').includes('..'))) {
+      return { ok: false, reason: `file 必须是项目根内的相对路径：${rel}` }
+    }
+    const lineHint = Number.isFinite(Number(line)) && Number(line) > 0 ? Math.trunc(Number(line)) : 0
+    fileFields = { fingerprint: '', file: rel, line_hint: lineHint, snippet: '' }
+  }
+
+  const audit = extra !== null && typeof extra === 'object' && !Array.isArray(extra) ? extra : {}
+  const entry = {
+    ...audit,
+    id: '',
+    kind,
+    rule_id: id,
+    fingerprint: fileFields.fingerprint,
+    file: fileFields.file,
+    line_hint: fileFields.line_hint,
+    snippet: fileFields.snippet,
+    reason: why,
+    source,
+    evidence: asText(evidence),
+    created_by: asText(createdBy) || 'human',
+    created_at: nowIso(now),
+    expires_at: nowIso(expiresMs),
+    status: 'active',
+  }
+  return commitFpEntry({ root: base, entries, candidate: entry, findings, now })
+}
+
+/**
+ * AI 受控登记通道（coderef_whitelist(action=add) 的本地实现）。
+ *
+ * 与人工通道的差异只有三处，其余校验/预算/防复活完全同口径：
+ *   1. 必须带 `user_authorization`（用户在本轮明确授权登记的原文或准确转述，≥6 字）；
+ *   2. 只登记 occurrence（具体位置）；kind=rule/file 宽口径一律拒绝并提示人工路径；
+ *   3. source='agent-authorized'，并在条目上记录 operator/authorization_source/
+ *      authorization_note/session_id，created_by='agent'。
+ *
+ * 任何拒绝都不写盘；成功返回 `{ ok:true, result:{ ok:true, added:1, entry, total, note? } }`。
+ *
+ * @param {{ root?: string, input?: any, sessionId?: string, now?: number, findings?: any[] | null }} options
+ * @returns {{ ok: true, result: any } | { ok: false, reason: string }}
+ */
+export function registerAgentAuthorizedFp({ root, input, sessionId = '', now = Date.now(), findings } = {}) {
+  const args = input !== null && typeof input === 'object' && !Array.isArray(input) ? input : {}
+
+  const kindRaw = args.kind
+  if (kindRaw !== undefined && kindRaw !== null && kindRaw !== '' && kindRaw !== 'occurrence') {
+    return {
+      ok: false,
+      reason: `kind=${JSON.stringify(kindRaw)} 是宽口径登记，AI 通道只接受 occurrence（登记具体位置）；`
+        + '整条规则/整个文件请由人工运行 scripts/fp-entry.mjs add --kind rule|file --confirm-broad，'
+        + '或先提议再人工 promote。',
+    }
+  }
+
+  const authorization = asText(args.user_authorization)
+  const authChars = [...authorization].length
+  if (authChars === 0) {
+    return {
+      ok: false,
+      reason: '缺少 user_authorization：登记误报必须带用户在本轮明确要求/同意登记的原文或准确转述；'
+        + '没有用户授权不能登记，AI 不能自行豁免。',
+    }
+  }
+  if (authChars < FP_MIN_AUTHORIZATION_CHARS) {
+    return {
+      ok: false,
+      reason: `user_authorization 太短（${authChars} 字，至少 ${FP_MIN_AUTHORIZATION_CHARS} 字）：`
+        + '请填写用户明确授权登记这条误报的原文或准确转述。',
+    }
+  }
+
+  const ruleId = typeof args.rule_id === 'string' ? args.rule_id.trim().toUpperCase() : ''
+  if (!FP_RULE_ID_RE.test(ruleId)) {
+    return {
+      ok: false,
+      reason: `rule_id 不合法：${JSON.stringify(args.rule_id ?? '')}（应形如 AGENT-SEC-36：大写字母开头，3..49 位大写字母/数字/连字符）`,
+    }
+  }
+  const reason = asText(args.reason)
+  if (!isReasonSubstantial(reason)) {
+    return { ok: false, reason: 'reason 必填且至少 12 个字：写清为什么这处判据是误报（不要只复述告警）' }
+  }
+  if (typeof args.file !== 'string' || args.file.trim().length === 0) {
+    return { ok: false, reason: '缺少 file：必须给出误报所在文件（相对项目根的路径，必须真实存在）' }
+  }
+  if (args.snippet !== undefined && args.snippet !== null && typeof args.snippet !== 'string') {
+    return { ok: false, reason: 'snippet 必须是字符串（该行代码片段）' }
+  }
+  const hasLine = args.line !== undefined && args.line !== null && args.line !== ''
+  const hasSnippet = typeof args.snippet === 'string' && args.snippet.trim().length > 0
+  if (!hasLine && !hasSnippet) {
+    return { ok: false, reason: '缺少定位信息：line（第几行）与 snippet（代码片段）至少给一个' }
+  }
+  let line = 0
+  if (hasLine) {
+    line = Number(args.line)
+    if (!Number.isInteger(line) || line <= 0) {
+      return { ok: false, reason: `line 必须是正整数（第几行），收到 ${JSON.stringify(args.line)}` }
+    }
+  }
+  let expiresDays = FP_MAX_EXPIRES_DAYS
+  if (args.expires_days !== undefined && args.expires_days !== null) {
+    expiresDays = Number(args.expires_days)
+    if (!Number.isInteger(expiresDays) || expiresDays < 1 || expiresDays > FP_MAX_EXPIRES_DAYS) {
+      return { ok: false, reason: `expires_days 必须是 1..${FP_MAX_EXPIRES_DAYS} 之间的整数，收到 ${JSON.stringify(args.expires_days)}` }
+    }
+  }
+  const evidence = typeof args.evidence === 'string' ? args.evidence.trim() : ''
+  const registered = registerFpEntry({
+    root,
+    ruleId,
+    kind: 'occurrence',
+    file: args.file,
+    line,
+    snippet: typeof args.snippet === 'string' ? args.snippet : '',
+    reason,
+    source: FP_AGENT_SOURCE,
+    evidence,
+    expiresDays,
+    createdBy: 'agent',
+    extra: {
+      operator: 'agent',
+      authorization_source: FP_AGENT_AUTHORIZATION_SOURCE,
+      authorization_note: authorization,
+      session_id: typeof sessionId === 'string' ? sessionId : '',
+    },
+    now,
+    findings,
+  })
+  if (!registered.ok) return { ok: false, reason: registered.reason }
+  return {
+    ok: true,
+    result: {
+      ok: true,
+      added: 1,
+      entry: registered.entry,
+      total: registered.total,
+      ...(registered.note ? { note: registered.note } : {}),
+    },
+  }
+}

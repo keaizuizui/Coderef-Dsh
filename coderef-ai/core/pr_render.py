@@ -408,7 +408,12 @@ def _fmt(r: PipeResult, title: str, t0: float = 0.0) -> str:
                 for c in cands[:10]:
                     parts = " / ".join(f"{k}={v}" for k, v in c.items() if v)
                     lines.append(f"    - `{parts}`")
-                lines.append("    - 确认无误后调用 `coderef_whitelist(action=add)` 反馈，下次自动过滤。")
+                lines.append("    - 核实为误报、且用户在本轮明确确认/授权登记后，调用 "
+                             "`coderef_whitelist(action=add, rule_id=..., file=..., line=..., reason=..., user_authorization=...)` "
+                             "登记这处误报：user_authorization 填用户授权登记的原文或准确转述"
+                             "（缺失/过短会被拒绝，AI 不能自行豁免），下次自动过滤。")
+                lines.append("    - 宽口径登记（整条规则 rule / 整个文件 file）不由 AI 执行：需人工运行 "
+                             "`scripts/fp-entry.mjs add --kind rule|file --confirm-broad`，或先提议再人工 promote。")
         lines.append("")
     lines.append(f"---\n{r.report_path or ''}")
     return "\n".join(lines)

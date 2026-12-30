@@ -2,7 +2,9 @@
  * 已知误报规则的种子表（**只是种子**，运行时以 fp-store 为准）。
  *
  * 运行时真源是项目自己的 `.coderef/dsh/false-positives.json`（`report/fp-store.js`），
- * 由人跑 `scripts/fp-entry.mjs` 写入；这里登记的两条是随发布物走的实测结论，
+ * 由人跑 `scripts/fp-entry.mjs` 写入，或由 AI 在用户明确授权后经
+ * `coderef_whitelist(action=add)` 登记具体位置（source=agent-authorized）；
+ * 这里登记的两条是随发布物走的实测结论，
  * 作为「还没登记时」的兜底种子，与 `observation/rule-ledger.js` 的人判记录互相引用。
  *
  * 三处都要用同一份判定：

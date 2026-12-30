@@ -597,8 +597,9 @@ function renderFindingBlock(finding, index, matcher = null) {
   lines.push(`- **建议动作**：${info.action}`)
   const expiredEntry = matchedExpiredEntry(finding, matcher)
   if (expiredEntry !== null) {
+    const sourceNote = asText(expiredEntry.source) === 'agent-authorized' ? '（来源：AI 获用户授权登记）' : ''
     lines.push(
-      `- **为什么还列出来？** 这处曾被登记为误报（\`${expiredEntry.id ?? '?'}\`），`
+      `- **为什么还列出来？** 这处曾被登记为误报（\`${expiredEntry.id ?? '?'}\`）${sourceNote}，`
       + '但登记已过期，等你复核；本次仍按问题列出，没有按误报过滤。',
     )
   }
@@ -670,7 +671,9 @@ function renderIgnoreSection(ignore, matcher = null) {
       const label = FP_LABELS[ruleId] || labelOf(finding.title) || entry?.rule_id || ruleId
       const reason = asText(entry?.reason) || KNOWN_FALSE_POSITIVES[ruleId] || '已登记为误报。'
       const key = entry !== null ? String(entry.id ?? label) : `seed:${ruleId}`
-      if (!fpGroups.has(key)) fpGroups.set(key, { count: 0, reason, label })
+      // 来源标注：AI 获用户授权登记的条目要与人工登记区分开（其余来源保持原样不加后缀）。
+      const source = asText(entry?.source) === 'agent-authorized' ? 'AI 获用户授权登记' : ''
+      if (!fpGroups.has(key)) fpGroups.set(key, { count: 0, reason, label, source })
       fpGroups.get(key).count += 1
     } else {
       noticeTotal += 1
@@ -687,7 +690,8 @@ function renderIgnoreSection(ignore, matcher = null) {
   }
 
   for (const group of fpGroups.values()) {
-    lines.push(`- 误报「${group.label}」${group.count} 条：${group.reason}`)
+    const sourceNote = group.source.length > 0 ? `（来源：${group.source}）` : ''
+    lines.push(`- 误报「${group.label}」${group.count} 条：${group.reason}${sourceNote}`)
   }
 
   if (noticeTotal > 0) {

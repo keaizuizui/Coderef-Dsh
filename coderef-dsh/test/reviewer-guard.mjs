@@ -89,6 +89,14 @@ check('shell 的写全部落在报告目录内 → 放行', () => {
   assert.equal(out, undefined, out ?? '')
 })
 
+check('coderef_whitelist 只读动作放行，但 action=add 写入被拒绝（评审只判、不改标尺）', () => {
+  assert.equal(guard(asReviewer('coderef_whitelist', { action: 'list' })), undefined)
+  assert.equal(guard(asReviewer('coderef_whitelist', { action: 'core_rules_get' })), undefined)
+  const out = guard(asReviewer('coderef_whitelist', { action: 'add', rule_id: 'MAT-DOC-01', file: 'src/a.js', line: 1, reason: '用户确认误报，测试用', user_authorization: '用户说登记这条误报' }))
+  assert.ok(typeof out === 'string', '评审角色不得调用白名单登记')
+  assert.match(out, /评审角色只读/)
+})
+
 console.log('\n# 非评审角色：不被命中（不冻死日常调用）')
 
 check('非评审角色工具 → 放行（包括写源码、execute 等）', () => {

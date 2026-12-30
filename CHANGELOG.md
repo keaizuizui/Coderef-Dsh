@@ -1,6 +1,6 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.6.29** ｜ 判定层：**CodeRef 6.6.29** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.6.30** ｜ 判定层：**CodeRef 6.6.30** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
@@ -11,6 +11,13 @@
 - **新增实测支持 `dsh 0.4.0-rc.2`**：逐条对照 rc.2 新增官方中文升级指南（POSIX 上 `write` / `apply_patch` 新建文本文件权限由 `0600` 改为 `0644`，可通过 `umask 077` 收紧）与 0.4 系列破坏性变更，确认内核不违反 `L0-0005`；在官方 npm 发行版 `@deepseek-ai/dsh@0.4.0-rc.2` 真启动 web 宿主实测安装激活、两个 fiber 无报错、66 条 `coderef_*` 工具注册、侧栏 `client.js` 下发 200、画布路由 401/200。
 - **兼容区间精确放行单个候选版**：第五段新增 `>=0.4.0-rc.2 <0.4.0-rc.3`（根 `package.json`、两个插件包、lock、两份 README 同步），只放行已实测的 `0.4.0-rc.2`，未测的 `0.4.0-alpha.2` / `alpha.3` / `0.4.0` 与 `0.4.1-alpha.1` 仍拒绝；`host-range` / `host-version` 边界断言同步。
 - **升 0.4 前请备份**：0.4 线会把工作区存储升级为版本 3，升级后旧版 0.3 会拒绝读取。
+
+## 6.6.30 更新（#36 受控 AI 误报登记通道）
+
+- **恢复受控的 AI 误报登记**：`coderef_whitelist` 恢复 `action=add`（保留 list / core_rules_get 只读动作）；add 必须带 `user_authorization`（用户明确授权原文/转述，缺失/空/过短直接拒绝且不写盘）、`rule_id`、`file`、`line` 或 `snippet`、`reason`（≥12 字）；仅支持 `occurrence` 具体位置（宽口径 rule/file 仍走人工 `fp-entry.mjs --confirm-broad` 或提议→promote）。
+- **写入宿主 fp-store 并留审计**：新模块 `src/report/fp-register.js` 统一指纹/定位/预算（活跃 ≤200、过滤占比 ≤30%）/防复活校验；登记条目 `source=agent-authorized`、`created_by=operator=agent`、`authorization_source=user-notice`、`authorization_note`、`session_id`、`created_at/expires_at`（默认 180 天）；`fp-entry.mjs` 复用同口径。
+- **提示与权限一致**：`pr_render.py` 候选误报提示改为 `coderef_whitelist(action=add, rule_id, file, line, reason, user_authorization)` 并说明无授权会被拒、宽口径需人工；评审角色守卫拒绝 `coderef_whitelist(action=add)`（评审只判、不改标尺）；技术报告/规则账本区分「AI 获用户授权登记」。文档同步（README）。
+- 回归：`whitelist-agent-add`（19 项：授权成功+fpMatcher 命中+审计字段、无授权/22 种非法入参拒绝不写盘、预算/占比/防复活、只读回归、展示区分）；内核 `test_whitelist_agent_add_hint`；内核全量 1092 passed / 32 skipped；宿主 185 测试文件同基线；UI 22 文件；doctor 本地/远程通过。
 
 ## 6.6.29 更新（成果可见性 + spidermap 借鉴）
 

@@ -49,6 +49,11 @@ const FAILURE_PREFIX = 'coderef 工具 '
  *   called on every call with the host `exec`. Defaults to resolving the session's
  *   intent binding before handing it to `buildArgs`. Never defaults to L0.
  * @property {(result: any) => KernelToolVerdict} assert content assertion; decides whether the answer is meaningful
+ * @property {(args: any, exec: any, ctx: KernelToolContext) => Promise<{ result: any } | { error: string } | null | undefined> | { result: any } | { error: string } | null | undefined} [handle] optional local handler:
+ *   called before the kernel path. Returning `null`/`undefined` means "not handled, fall through
+ *   to the kernel as usual"; returning `{ result }` skips the kernel and hands `result` to the
+ *   same `assert` / `render` steps; returning `{ error }` fails the call with that reason.
+ *   Declarations that omit `handle` behave exactly as before (zero impact on other tools).
  * @property {(result: any, args?: any) => Array<{ type: string, text?: string }>} [render] kernel answer -> model content
  * @property {number} [timeoutMs] kernel-call timeout in milliseconds
  * @property {boolean} [requiresAnswer] the call needs an answer from the user
@@ -96,6 +101,7 @@ export function createKernelTool(spec) {
   const resolveArgs = typeof spec.resolveArgs === 'function' ? spec.resolveArgs : defaultResolveArgs
   const assertResult = typeof spec.assert === 'function' ? spec.assert : undefined
   const renderResult = typeof spec.render === 'function' ? spec.render : undefined
+  const handleLocal = typeof spec.handle === 'function' ? spec.handle : undefined
 
   /**
    * Resolve the runtime context. The project root may be given as a provider
@@ -156,6 +162,17 @@ export function createKernelTool(spec) {
   }
 
   /**
+   * 本地处理器（spec.handle）明确拒绝时用：和内容断言失败一样是结构化错误，
+   * 但措辞是「拒绝执行」而不是「未通过内容断言」（拒绝发生在动手之前）。
+   * @param {string} reason
+   * @returns {KernelToolOutcome}
+   */
+  function refused(reason) {
+    const text = `coderef 工具 ${name} 拒绝执行：${reason}`
+    return { isError: true, content: [{ type: 'text', text }], error: { message: text } }
+  }
+
+  /**
    * Run one call: map arguments, call the kernel, check the answer, render it.
    * @param {any} [args] model arguments
    * @param {any} [exec] host execution context carrying `agent.session.id`;
@@ -165,29 +182,61 @@ export function createKernelTool(spec) {
   async function call(args, exec) {
     const context = resolveContext()
 
-    // 1. Model arguments -> kernel arguments. With a session-aware binding this
-    //    is where lineage is resolved — at call time, not definition time.
-    let mapped
-    try {
-      mapped = await resolveArgs(args ?? {}, exec, context)
-    } catch (error) {
-      return failure(`参数映射失败（${describeError(error)}）`)
-    }
-    if (mapped === null || typeof mapped !== 'object') {
-      return failure('参数映射失败（buildArgs 必须返回对象）')
+    // 0. Optional local handler: actions that do not go through the kernel
+    //    (e.g. a host-side registration that needs the user authorization and
+    //    writes local state). `null`/`undefined` = not handled, fall through.
+    //    A handled result still has to pass `assert` and goes through `render`.
+    let localResult
+    let localHandled = false
+    if (handleLocal !== undefined) {
+      let handled
+      try {
+        handled = await handleLocal(args ?? {}, exec, context)
+      } catch (error) {
+        return failure(`本地处理异常（${describeError(error)}）`)
+      }
+      if (handled !== undefined && handled !== null) {
+        if (typeof handled !== 'object' || Array.isArray(handled)) {
+          return failure('本地处理失败（handle 必须返回 null 或 { result } / { error }）')
+        }
+        if (typeof handled.error === 'string' && handled.error.length > 0) {
+          return refused(handled.error)
+        }
+        if (!('result' in handled)) {
+          return failure('本地处理失败（handle 必须返回 { result } 或 { error }）')
+        }
+        localResult = handled.result
+        localHandled = true
+      }
     }
 
-    // 2. The kernel itself. A dead kernel is a fact the model must read, not a
-    //    stack trace it has to guess at.
-    const backend = context.backend
-    if (backend === null || typeof backend !== 'object' || typeof backend.call !== 'function') {
-      return failure('内核不可用（没有可用的 backend）')
-    }
     let result
-    try {
-      result = await backend.call(kernelTool, mapped, { timeoutMs })
-    } catch (error) {
-      return failure(`内核调用失败（${describeError(error)}）`)
+    if (localHandled) {
+      result = localResult
+    } else {
+      // 1. Model arguments -> kernel arguments. With a session-aware binding this
+      //    is where lineage is resolved — at call time, not definition time.
+      let mapped
+      try {
+        mapped = await resolveArgs(args ?? {}, exec, context)
+      } catch (error) {
+        return failure(`参数映射失败（${describeError(error)}）`)
+      }
+      if (mapped === null || typeof mapped !== 'object') {
+        return failure('参数映射失败（buildArgs 必须返回对象）')
+      }
+
+      // 2. The kernel itself. A dead kernel is a fact the model must read, not a
+      //    stack trace it has to guess at.
+      const backend = context.backend
+      if (backend === null || typeof backend !== 'object' || typeof backend.call !== 'function') {
+        return failure('内核不可用（没有可用的 backend）')
+      }
+      try {
+        result = await backend.call(kernelTool, mapped, { timeoutMs })
+      } catch (error) {
+        return failure(`内核调用失败（${describeError(error)}）`)
+      }
     }
 
     // 3. 内容断言先跑：声明最懂自己的返回体。"知识图谱不存在，请先运行…"

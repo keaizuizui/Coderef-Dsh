@@ -11,32 +11,34 @@
  *   node scripts/fp-entry.mjs verify
  *   node scripts/fp-entry.mjs promote fpp-20261217120000-abcdef
  *
- * 为什么是脚本而不是工具：误报是**人的判定**。模型只能往 `fp-proposals.jsonl`
- * 里提议（无过滤效力），转正必须人跑这里的 `promote`。把写入口做成工具，
- * 等于让 AI 自己改标尺——「它就能自己给自己开路」。
+ * 为什么默认由人跑脚本：误报是**人的判定**，宽口径（整条规则 / 整个文件）、
+ * 停用与提议转正都必须人显式执行。AI 侧有一条**受控**通道：用户在本轮明确
+ * 授权（user_authorization）后，模型可调用宿主工具 `coderef_whitelist(action=add)`
+ * 登记具体位置（occurrence）误报；它写的是同一份 fp-store，审计字段
+ * （source=agent-authorized、authorization_note、session_id 等）随条目落盘。
+ * 两边的校验/指纹/预算/防复活口径共用 `src/report/fp-register.js`，不各写一套。
+ * 没有用户授权的模型推断只能往 `fp-proposals.jsonl` 里提议（无过滤效力），
+ * 转正必须人跑这里的 `promote`。
  *
  * 纪律（与 `scripts/rule-verdict.mjs` 同一套）：
  *   - 人跑；append-only（只新增，不删旧条目；停用是改状态不是删除）；
  *   - 坏参数一律非零退出，不猜、不兜默认值；
- *   - `reason` 必填且 ≥12 字；`source` 三选一；`expires_at` 默认 +180 天、不得为空；
+ *   - `reason` 必填且 ≥12 字；`source` 见 FP_SOURCES；`expires_at` 默认 +180 天、不得为空；
  *   - 活跃条目 >200 或过滤占比 >30% 时拒绝新增；
  *   - `kind=rule/file` 必须显式 `--confirm-broad`，并在输出里写明「该条影响整个规则/文件」。
  *
  * 退出码：0 成功 / 1 verify 发现问题 / 64 参数或环境不对 / 65 目标条目不存在。
  */
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
 
 import {
   FP_KINDS,
   FP_SOURCES,
-  activeEntries,
   defaultExpiresAt,
-  disabledRevivedBy,
   entryState,
   filteredRatio,
-  fingerprintOf,
   isReasonSubstantial,
   loadFpStore,
   locateSnippet,
@@ -44,6 +46,13 @@ import {
   summarizeEntries,
   writeFpStore,
 } from '../src/report/fp-store.js'
+import {
+  FP_MAX_ACTIVE,
+  FP_MAX_FILTER_RATIO,
+  commitFpEntry,
+  latestAuditFindings,
+  registerFpEntry,
+} from '../src/report/fp-register.js'
 import { appendPromotion, readFpProposals } from '../src/report/fp-proposal.js'
 
 const USAGE = `用法：
@@ -57,10 +66,10 @@ const USAGE = `用法：
   node scripts/fp-entry.mjs promote <提议id> [--file <相对路径>] [--line <n>]
       [--reason "覆盖提议里的理由（≥12 字）"] [--expires YYYY-MM-DD] [--root <项目根>] [--by <署名>]`
 
-/** 活跃条目上限：超过就不是「登记误报」，是「让工具闭嘴」。 */
-const MAX_ACTIVE = 200
+/** 活跃条目上限（与宿主受控通道共用 fp-register 的常量）。 */
+const MAX_ACTIVE = FP_MAX_ACTIVE
 /** 过滤占比预算：首轮按 30% 拒绝新增（回归门另按维度 ≤35% 只告警）。 */
-const MAX_FILTER_RATIO = 0.3
+const MAX_FILTER_RATIO = FP_MAX_FILTER_RATIO
 
 /** @param {string} message @param {number} [code] */
 function fail(message, code = 64) {
@@ -114,69 +123,7 @@ function parseExpires(raw) {
   return ms
 }
 
-/** 生成不重复的条目 id。 */
-function newId(entries) {
-  const taken = new Set(entries.map(entry => String(entry?.id ?? '')))
-  for (let i = 0; i < 20; i += 1) {
-    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '')
-    const suffix = Math.random().toString(16).slice(2, 10).padEnd(8, '0')
-    const id = `fp-${stamp}-${suffix}`
-    if (!taken.has(id)) return id
-  }
-  return fail('生成条目 id 失败（连续撞号），请重试')
-}
-
-/** 读最近一份审计明细（用于过滤占比）；没有就返回 null。 */
-function latestFindings() {
-  const dir = join(root, '.coderef')
-  let names
-  try {
-    names = readdirSync(dir).filter(name => /^audit_findings_.*\.json$/.test(name))
-  } catch {
-    return null
-  }
-  const files = names
-    .map(name => join(dir, name))
-    .map(path => ({ path, mtime: statSync(path).mtimeMs }))
-    .sort((a, b) => b.mtime - a.mtime)
-  if (files.length === 0) return null
-  try {
-    const parsed = JSON.parse(readFileSync(files[0].path, 'utf8'))
-    return Array.isArray(parsed?.findings) ? parsed.findings : null
-  } catch {
-    return null
-  }
-}
-
-/**
- * 新增前的预算闸门。没有审计明细时占比无法计算，明说跳过，不拿 0 冒充。
- * @param {any[]} entries 现有条目
- * @param {any} candidate 拟新增条目
- */
-function budgetGuard(entries, candidate) {
-  const nextActive = activeEntries([...entries, candidate]).length
-  if (nextActive > MAX_ACTIVE) {
-    return { ok: false, reason: `活跃条目将达 ${nextActive} 条，超过上限 ${MAX_ACTIVE}：先复核并停用一批旧条目` }
-  }
-  const findings = latestFindings()
-  if (findings === null) {
-    return { ok: true, note: '没有可读的 .coderef/audit_findings_*.json，过滤占比无法计算（本次跳过该闸门）' }
-  }
-  const ratio = filteredRatio(findings, [...entries, candidate], { root })
-  if (ratio !== null && ratio.ratio > MAX_FILTER_RATIO) {
-    return {
-      ok: false,
-      reason: `过滤占比 ${Math.round(ratio.ratio * 100)}%（${ratio.matched}/${ratio.total}）超过 ${MAX_FILTER_RATIO * 100}%：`
-        + '再加就要把真问题一起吞掉了，先复核已有登记',
-    }
-  }
-  return {
-    ok: true,
-    note: ratio === null ? '审计明细为空，过滤占比未计算' : `过滤占比 ${Math.round(ratio.ratio * 100)}%（${ratio.matched}/${ratio.total}）`,
-  }
-}
-
-/** 构造条目（add / promote 共用）。 */
+/** 构造条目的审计字段（promote 用；add 走 fp-register 的 registerFpEntry）。 */
 function buildEntry({ kind, ruleId, file, lineHint, fingerprint, snippet, reason, source, evidence, expiresMs }) {
   return {
     id: '',
@@ -196,28 +143,18 @@ function buildEntry({ kind, ruleId, file, lineHint, fingerprint, snippet, reason
   }
 }
 
-/** 追加一条并写盘；预算不过就退出。 */
+/** 追加一条并写盘（防复活 + 预算闸门 + 原子写入共用 fp-register 的 commitFpEntry）。 */
 function commit(entries, entry, extraNote) {
   // 不许默默复活被停用的条目：同一处靶子上有一条人停用过的记录，就拒绝新增，
   // 让人显式处理（复核为什么停用不再成立，或换新的判据）。
-  const revived = disabledRevivedBy(entries, entry)
-  if (revived !== null) {
-    fail(
-      `拒绝新增：这处靶子上有一条已停用的条目 ${revived.id}`
-      + `（停用于 ${String(revived.disabled_at ?? '未知时间')}，原因：${String(revived.disabled_reason ?? '未写')}）。`
-      + '一点新登记就会把那个停用决定无声推翻——先复核那条为什么被停用，'
-      + '确认判据已变后再加一条带有新理由的记录，或改用别的规则。',
-    )
-  }
-  const guard = budgetGuard(entries, entry)
-  if (!guard.ok) fail(`拒绝新增：${guard.reason}`)
-  entry.id = entry.id.length > 0 ? entry.id : newId(entries)
-  writeFpStore({ root, entries: [...entries, entry] })
-  console.log(`已登记：${entry.id}（${entry.kind}${entry.rule_id ? `｜${entry.rule_id}` : ''}）`)
-  if (guard.note) console.log(`预算：${guard.note}`)
+  const result = commitFpEntry({ root, entries, candidate: entry, now: Date.now() })
+  if (!result.ok) fail(`拒绝新增：${result.reason}`)
+  const written = result.entry
+  console.log(`已登记：${written.id}（${written.kind}${written.rule_id ? `｜${written.rule_id}` : ''}）`)
+  if (result.note) console.log(`预算：${result.note}`)
   if (extraNote) console.log(extraNote)
   console.log('查看：node scripts/fp-entry.mjs list　　校验：node scripts/fp-entry.mjs verify')
-  return entry
+  return written
 }
 
 function commandAdd() {
@@ -238,7 +175,6 @@ function commandAdd() {
 
   const rel = flag('file').replace(/\\/g, '/').replace(/^\.\//, '')
   const lineHint = Number(flag('line', '0'))
-  let fingerprint = ''
   let snippet = ''
 
   if (kind === 'occurrence') {
@@ -255,27 +191,35 @@ function commandAdd() {
     if (snippet.length === 0) fail('定位到的片段为空（只有注释/空白），无法生成指纹')
     const located = locateSnippet(content, snippet, lineHint)
     if (located === null) fail(`片段在 ${rel} 里找不到，指纹无法定位；宁可不登记，也不要登记一个永远命不中的条目`)
-    fingerprint = fingerprintOf({ ruleId, relPath: rel, snippet })
-    const entry = buildEntry({
-      kind, ruleId, file: rel, lineHint: located.line, fingerprint, snippet,
-      reason, source, evidence, expiresMs,
-    })
-    console.log(`指纹：${fingerprint}（文件 ${rel}:${located.line}）`)
-    return commit(storeEntries(), entry)
   }
 
   if (kind === 'file' && !rel) fail('kind=file 需要 --file')
-  const entry = buildEntry({
-    kind, ruleId, file: rel, lineHint: Number.isFinite(lineHint) ? Math.trunc(lineHint) : 0,
-    fingerprint: '', snippet: '', reason, source, evidence, expiresMs,
+  const registered = registerFpEntry({
+    root,
+    ruleId,
+    kind,
+    file: rel,
+    line: kind === 'occurrence' ? lineHint : (Number.isFinite(lineHint) ? Math.trunc(lineHint) : 0),
+    snippet,
+    reason,
+    source,
+    evidence,
+    expiresAtMs: expiresMs,
+    confirmBroad: true,
+    createdBy: by,
   })
-  return commit(
-    storeEntries(),
-    entry,
-    kind === 'rule'
-      ? `注意：该条影响整个规则 ${ruleId}（所有文件里的该规则命中都不再过滤）`
-      : `注意：该条影响整个文件 ${rel}${ruleId ? ` 上的规则 ${ruleId}` : '（所有规则）'}`,
-  )
+  if (!registered.ok) fail(`拒绝新增：${registered.reason}`)
+  const written = registered.entry
+  if (kind === 'occurrence') console.log(`指纹：${written.fingerprint}（文件 ${written.file}:${written.line_hint}）`)
+  console.log(`已登记：${written.id}（${written.kind}${written.rule_id ? `｜${written.rule_id}` : ''}）`)
+  if (registered.note) console.log(`预算：${registered.note}`)
+  if (kind === 'rule') {
+    console.log(`注意：该条影响整个规则 ${ruleId}（所有文件里的该规则命中都不再过滤）`)
+  } else if (kind === 'file') {
+    console.log(`注意：该条影响整个文件 ${rel}${ruleId ? ` 上的规则 ${ruleId}` : '（所有规则）'}`)
+  }
+  console.log('查看：node scripts/fp-entry.mjs list　　校验：node scripts/fp-entry.mjs verify')
+  return written
 }
 
 function storeEntries() {
@@ -354,7 +298,7 @@ function commandVerify() {
   if (summary.byState.active > MAX_ACTIVE) {
     problems.push(`生效条目 ${summary.byState.active} 条，超过上限 ${MAX_ACTIVE}`)
   }
-  const findings = latestFindings()
+  const findings = latestAuditFindings(root)
   const ratio = findings === null ? null : filteredRatio(findings, store.entries, { root })
   if (ratio !== null && ratio.ratio > MAX_FILTER_RATIO) {
     problems.push(`过滤占比 ${Math.round(ratio.ratio * 100)}%（${ratio.matched}/${ratio.total}）超过 ${MAX_FILTER_RATIO * 100}%`)

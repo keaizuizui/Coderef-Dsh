@@ -334,8 +334,10 @@ export function renderReport(raw, action) {
  *
  * 数据源三处：`dsh-guard.jsonl`（拦下的命中）、`.coderef/dsh/rule-events.jsonl`
  * （提醒 / 判不了）、`.coderef/dsh/false-positives.json`（误报登记的规模与过期）。
- * 误报判定只来自人跑的 `scripts/fp-entry.mjs` / `scripts/rule-verdict.mjs`——
- * 模型没有任何写入口，账本只出「该降 / 该撤 / 该留 / 再观察」。
+ * 误报判定来自人跑的 `scripts/fp-entry.mjs` / `scripts/rule-verdict.mjs`，以及 AI 在
+ * 用户明确授权后经 `coderef_whitelist(action=add)` 登记的具体位置条目
+ * （source=agent-authorized，随条目落盘授权原文/操作者/会话供审计）；账本只出
+ * 「该降 / 该撤 / 该留 / 再观察」，不自己改判据。
  *
  * @param {{ root: string | (() => string) }} options
  * @returns {string}
@@ -365,18 +367,25 @@ function renderFpStoreSection(root) {
   }
   if (!store.exists) {
     return '【误报登记】还没有 false-positives.json：一条都没登记过（不是「没有误报」）。\n'
-      + '登记由人执行：node scripts/fp-entry.mjs add --rule <ID> --file <相对路径> --reason "为什么是误报"'
+      + '登记由人执行：node scripts/fp-entry.mjs add --rule <ID> --file <相对路径> --reason "为什么是误报"；'
+      + 'AI 在用户明确授权后也可用 coderef_whitelist(action=add) 登记具体位置误报（写同一份 fp-store）。'
   }
   const summary = summarizeEntries(store.entries)
   const lines = [
     `【误报登记】共 ${summary.total} 条：生效 ${summary.byState.active} / 过期 ${summary.byState.expired} / 停用 ${summary.byState.disabled}`
       + `（位置 ${summary.byKind.occurrence} / 规则 ${summary.byKind.rule} / 文件 ${summary.byKind.file}）`,
   ]
+  const agentAuthorized = store.entries.filter(entry => entry?.source === 'agent-authorized')
+  if (agentAuthorized.length > 0) {
+    lines.push(`其中 AI 获用户授权登记（source=agent-authorized）${agentAuthorized.length} 条：`
+      + '授权原文（authorization_note）、操作者与会话随条目落盘，可与人工登记区分。')
+  }
   const expired = expiredEntries(store.entries)
   if (expired.length > 0) {
     lines.push(`已过期 ${expired.length} 条，等你复核（过期条目只标注、不过滤）：`)
     for (const entry of expired.slice(0, 20)) {
-      lines.push(`- ${entry.id ?? '?'}｜${entry.rule_id ?? '—'}｜到期 ${entry.expires_at ?? '?'}｜${short(entry.reason, 80)}`)
+      const sourceTag = entry?.source === 'agent-authorized' ? '｜AI 获用户授权登记' : ''
+      lines.push(`- ${entry.id ?? '?'}｜${entry.rule_id ?? '—'}｜到期 ${entry.expires_at ?? '?'}${sourceTag}｜${short(entry.reason, 80)}`)
     }
     if (expired.length > 20) lines.push(`…另有 ${expired.length - 20} 条未列出`)
   }
@@ -401,7 +410,8 @@ export function createMetricsToolDefinition({ root, days } = {}) {
       '只读度量报告，不新增埋点：indicators=四个本名指标；approx=四个已改名的近似口径；raw=原始计数与数据源；rules=单条判据的命中/误报/生命周期结论。',
       '只从已落盘的 guard 判定、阶段 attempt、意图绑定、内核审计日志与 git 历史采集。',
       '任何分母为 0 的指标一律输出「不可算」，绝不写 0% 或健康结论；近似口径带 isApproximation，不冒充本名指标。',
-      'rules 只出「该降 / 该撤 / 该留 / 再观察」，不改判据；误报登记是人的动作（scripts/rule-verdict.mjs），模型没有写入口。',
+      'rules 只出「该降 / 该撤 / 该留 / 再观察」，不改判据；误报登记由人跑 scripts/rule-verdict.mjs / fp-entry.mjs，'
+      + '或由 AI 在用户明确授权后经 coderef_whitelist(action=add) 登记具体位置（source=agent-authorized，含授权审计）。',
     ].join(''),
     parameters: {
       type: 'object',

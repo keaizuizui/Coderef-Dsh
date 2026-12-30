@@ -9,8 +9,13 @@
  *   - 指标 / 规则账本（`metrics/indicators.js`）
  *
  * 三条纪律（每一条都对应一次踩过的坑）：
- *   1. **只能人登记**。写入口只有 `scripts/fp-entry.mjs`；模型只能往
- *      `fp-proposals.jsonl` 里提议（无过滤效力，见 `fp-proposal.js`）。
+ *   1. **误报是人的判定，AI 只能在用户明确授权后执行登记**。写入口有两个：
+ *      人工脚本 `scripts/fp-entry.mjs`（可登记 rule/file 宽口径、停用与 promote）；
+ *      宿主工具 `coderef_whitelist(action=add)`——必须带 `user_authorization`
+ *      （用户在本轮的明确授权原文/准确转述），只登记 occurrence 具体位置，
+ *      `source='agent-authorized'`，并把 operator/authorization_source/
+ *      authorization_note/session_id 一并落盘供审计（见 `fp-register.js`）。
+ *      没有授权的模型推断仍只能往 `fp-proposals.jsonl` 里提议（无过滤效力，见 `fp-proposal.js`）。
  *   2. **读不出来就明说**。文件不存在 = 还没人登记（空表）；JSON 坏了、结构不对、
  *      版本不认识 = 抛 `FpStoreError`。绝不静默当空表——那等于把已登记的误报
  *      重新报给用户，而且没人知道为什么。
@@ -42,12 +47,14 @@ export const FP_KINDS = Object.freeze(['occurrence', 'rule', 'file'])
 export const FP_STATUSES = Object.freeze(['active', 'expired', 'disabled'])
 
 /**
- * 判定来源，三选一：
- *   - human          人工复核后直接登记
- *   - agent-proposal 模型提议、人工用 `fp-entry.mjs promote` 转正
- *   - migration      从旧 `wl_*.json` 迁移过来的历史条目
+ * 判定来源，四选一：
+ *   - human            人工复核后直接登记（scripts/fp-entry.mjs）
+ *   - agent-proposal   模型提议、人工用 `fp-entry.mjs promote` 转正
+ *   - migration        从旧 `wl_*.json` 迁移过来的历史条目
+ *   - agent-authorized AI 收到用户明确授权后经 coderef_whitelist(action=add) 登记的具体位置误报
+ *                      （只允许 occurrence；条目带 authorization_note / session_id 审计字段）
  */
-export const FP_SOURCES = Object.freeze(['human', 'agent-proposal', 'migration'])
+export const FP_SOURCES = Object.freeze(['human', 'agent-proposal', 'migration', 'agent-authorized'])
 
 /** 默认有效期：180 天。到期自动降级为只标注。 */
 export const FP_DEFAULT_TTL_DAYS = 180
@@ -406,7 +413,8 @@ export function validateEntries(entries, label = 'entries') {
 }
 
 /**
- * 原子写入（先写临时文件再 rename）。调用方只应是人跑的脚本。
+ * 原子写入（先写临时文件再 rename）。调用方是人工脚本 `scripts/fp-entry.mjs`
+ * 与宿主受控登记通道（`fp-register.js` 的 `registerFpEntry`，仅在带用户授权时执行）。
  *
  * @param {{ root?: string, fs?: any, entries: any[] }} options
  * @returns {string} 写入路径

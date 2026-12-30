@@ -162,6 +162,14 @@ export function createReviewerGuard({
       if (denied.has(name)) {
         return `工具「${name}」属于写/改动类，不归评审角色使用：评审只判、不改。`
       }
+      // 1b) 工具名在只读清单里，但该次调用带写动作（如 coderef_whitelist action=add）
+      //     → 评审角色仍须拒绝：评审只判、不改评估标尺。
+      if (name === 'coderef_whitelist') {
+        const action = String(exec?.arguments?.action ?? '').trim().toLowerCase()
+        if (action === 'add') {
+          return '评审角色只读：coderef_whitelist(action=add) 会登记误报、修改评估标尺，不归评审角色使用：评审只判、不改。'
+        }
+      }
       // 2) 允许的纯读工具 → 放行
       if (allowed.has(name)) return undefined
 
