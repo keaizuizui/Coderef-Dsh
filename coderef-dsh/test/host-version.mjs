@@ -23,7 +23,7 @@ import {
 } from '../src/health/host.js'
 
 const PKG = dirname(dirname(fileURLToPath(import.meta.url)))
-const RANGE = '>=0.2.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2 || >=0.4.0-rc.1 <0.4.0-rc.2'
+const RANGE = '>=0.2.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2 || >=0.4.0-rc.1 <0.4.0-rc.2 || >=0.4.0-rc.2 <0.4.0-rc.3'
 
 let passed = 0
 const failures = []
@@ -96,12 +96,17 @@ console.log('\n# 探针结论三分')
     assert.equal(verdict.line, '')
     assert.equal(satisfiesRange('0.4.0-alpha.2', RANGE), false)
   })
-  check('0.4.0-rc.1 已实测在区间内：不注入噪音，且未测的 rc.2 / 0.4.0 仍被拒', () => {
+  check('0.4.0-rc.1 已实测在区间内：不注入噪音', () => {
     const verdict = probeHost({ env: { DSH_VERSION: '0.4.0-rc.1' }, range: RANGE })
     assert.equal(verdict.supported, true)
     assert.equal(verdict.line, '')
-    assert.equal(satisfiesRange('0.4.0-rc.2', RANGE), false)
+  })
+  check('0.4.0-rc.2 已实测在区间内：不注入噪音，且未测的 0.4.0 / 0.4.1-alpha.1 仍被拒', () => {
+    const verdict = probeHost({ env: { DSH_VERSION: '0.4.0-rc.2' }, range: RANGE })
+    assert.equal(verdict.supported, true)
+    assert.equal(verdict.line, '')
     assert.equal(satisfiesRange('0.4.0', RANGE), false)
+    assert.equal(satisfiesRange('0.4.1-alpha.1', RANGE), false)
   })
   check('区间外：给出明确告警，并承认判定仍照常执行', () => {
     const verdict = probeHost({ env: { DSH_VERSION: '0.4.0' }, range: RANGE })

@@ -275,7 +275,7 @@ This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repos
 
 ### Requirements（运行要求）
 
-- **宿主 DeepSeek Harness（dsh）**：`>=0.2.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2 || >=0.4.0-rc.1 <0.4.0-rc.2`（与 `package.json` 的 `engines.dsh` 一致；逐版实测 `0.3.0-rc.2` / `0.3.0-rc.3` / `0.4.0-alpha.1`）。
+- **宿主 DeepSeek Harness（dsh）**：`>=0.2.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2 || >=0.4.0-rc.1 <0.4.0-rc.2 || >=0.4.0-rc.2 <0.4.0-rc.3`（与 `package.json` 的 `engines.dsh` 一致；逐版实测 `0.3.0-rc.2` / `0.3.0-rc.3` / `0.4.0-alpha.1` / `0.4.0-rc.1` / `0.4.0-rc.2`）。
 - **Node**：`24`（Host 与 Client 插件运行时）。
 - **Python**：`3.10+`（判定层内核运行环境）。
 
@@ -283,8 +283,7 @@ This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repos
 
 本仓不含宿主。另需一份 dsh（`apps/cli/src/bin.ts` 可运行，或 npm 发行版）。
 
-**实测版本：`0.3.0-rc.2` / `0.3.0-rc.3` / `0.4.0-alpha.1`**，`engines.dsh = ">=0.2.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2 || >=0.4.0-rc.1 <0.4.0-rc.2"`（`coderef-dsh`、`coderef-ui`、仓库根 `package.json` 与 lock 一致）。npm 上当前 `latest` 为 `0.3.0-rc.4`、`next` 为 `0.3.0-rc.5`、`alpha` 为 `0.4.0-alpha.1`（截至 2026-12-25，尚无 0.3.0 / 0.4.0 正式版）；`rc.4` / `rc.5` 按区间语义放行、未逐版真宿主复跑；`0.4.0-alpha.1` 已于 2026-12-25 在官方 npm 发行版真启动 web 宿主实测（安装激活、66 条工具注册、侧栏 bundle 下发、画布路由鉴权 200/401 通过；未跑真实模型多轮对话）。第三段 `>=0.4.0-alpha.1 <0.4.0-alpha.2` 只放行这一个已实测的 alpha，未测的 `0.4.0-alpha.2` / `0.4.0` 仍拒绝。**注意 `0.4.0-alpha.1` 会把工作区存储升级为版本 3，升级后旧版 0.3 会拒绝读取该工作区，升 0.4 前请备份数据目录**。第一段上界写成 `<0.3.0-0` 而不是 `<0.3.0`：预发布版在 semver 里小于同名正式版，旧写法会把 `0.3.0-rc.*` 静默放行。**两个插件包必须一起改**——只改 Host 会出现「工具在、侧栏没了」。区间判定由 `coderef-dsh/test/host-range.mjs` 守着（与宿主同口径的 `includePrerelease: true` + `||` 并集）。
-
+**实测版本：`0.3.0-rc.2` / `0.3.0-rc.3` / `0.4.0-alpha.1` / `0.4.0-rc.1` / `0.4.0-rc.2`**，`engines.dsh = ">=0.2.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2 || >=0.4.0-rc.1 <0.4.0-rc.2 || >=0.4.0-rc.2 <0.4.0-rc.3"`（`coderef-dsh`、`coderef-ui`、仓库根 `package.json` 与 lock 一致）。npm 上当前 `latest` 与 `next` 均为 `0.4.0-rc.2`、`alpha` 为 `0.4.1-alpha.1`（截至 2026-12-30，尚无 0.4.0 正式版）；`0.3.0-rc.4` / `rc.5` 按区间语义放行、未逐版真宿主复跑；`0.4.0-rc.2` 于 2026-12-30 在官方 npm 发行版真启动 web 宿主实测（安装激活、两个 fiber 无报错、66 条工具注册、侧栏 bundle 下发 200、画布路由 401/200 通过；未跑真实模型多轮对话）。第五段 `>=0.4.0-rc.2 <0.4.0-rc.3` 只放行这一个已实测的候选版，未测的 `0.4.0-alpha.2` / `alpha.3` / `0.4.0` 正式版与 `0.4.1-alpha.1` 仍拒绝。**注意 0.4 线会把工作区存储升级为版本 3（`workspace.json` 与 `schedule.json`），升级后旧版 0.3 会拒绝读取该工作区，升 0.4 前请先备份 `~/.dsh`（尤其 `storages/` 目录）**。第一段上界写成 `<0.3.0-0` 而不是 `<0.3.0`：预发布版在 semver 里小于同名正式版，旧写法会把 `0.3.0-rc.*` 静默放行。**两个插件包必须一起改**——只改 Host 会出现「工具在、侧栏没了」。区间判定由 `coderef-dsh/test/host-range.mjs` 守着（与宿主同口径的 `includePrerelease: true` + `||` 并集）。
 
 ### 2. 装插件进 profile
 
@@ -856,11 +855,11 @@ fs.watch 监听文件变化
 ---
 
 
-## 6.6.24 更新（流程画布角色×阶段泳道 + 0 连线禁用）：#32
+## 6.6.24 更新（真宿主实测适配 dsh 0.4.0-rc.2）
 
-- **#32 分层布局恢复 actor×stage 泳道**：节点带 `props.actor`/`props.stage` 且画布数据有 `lanes`/`stage_bands` 时，`layoutLayered()` 走 `layoutFlowLanes()`，按角色行（`lane.y + 16`）× 阶段列（`stage_band.x`）恢复坐标（与 `arch_flow` 初始坐标同源），不再把 `tier` 为空的流程格子压成按 label 排序的通用 7×3 网格；提示「已分层布局(角色×阶段泳道)」。
-- **#32 0 条连线时禁用「力导向」**：`layoutForce()` 在 `edges.length === 0` 时直接拒绝执行（不移动节点、不写撤销栈）并提示「当前画布没有连线，无法力导向布局」；工具栏「力导向」按钮由 `syncForceButton()` 随 `render()` 同步 `disabled`/说明 title。
-- 新增回归：`test_canvas_layout_relayout.py` 增 3 项（3 角色×7 阶段 21 节点真实流程网格：力导向后分层完全恢复原坐标且每行只属一个角色、7 列；0 连线力导向不改坐标/不入历史/给出原因；HTML 带按钮同步逻辑）。既有 #30/#31 用例改为带 1 条连线以适配 0 连线拒绝语义。
+- **新增实测支持 `dsh 0.4.0-rc.2`**：逐条对照 rc.2 新增官方中文升级指南（POSIX 上 `write` / `apply_patch` 新建文本文件权限由 `0600` 改为 `0644`，可通过 `umask 077` 收紧）及 0.4 系列既有破坏性变更，确认内核 `coderef-dsh/src/` 不违反 `L0-0005`。在官方 npm 发行版 `@deepseek-ai/dsh@0.4.0-rc.2` 真启动 web 宿主实测：`dsh plugin --profile web add` 安装通过、`coderef-dsh` 与 `coderef-ui` 两个 fiber 激活无报错、66 条 `coderef_*` 工具全部注册、侧栏 `client.js` 下发 HTTP 200、画布路由未认证 401 / 认证 200。未跑真实大模型多轮对话。
+- **兼容区间精确放行单个候选版**：第五段新增 `>=0.4.0-rc.2 <0.4.0-rc.3`（根 `package.json`、两个插件包、lock、两份 README 同步），只放行已实测的 `0.4.0-rc.2`，未测的 `0.4.0-alpha.2` / `alpha.3` / `0.4.0` 正式版与 `0.4.1-alpha.1` 仍拒绝。`host-range` / `host-version` 边界断言同步。
+- **升 0.4 前请备份**：0.4 会把工作区存储升级为版本 3，升级后旧版 0.3 会拒绝读取；请先备份 `~/.dsh`。
 
 ## 6.6.23 更新（多行分层布局修复：#31）
 

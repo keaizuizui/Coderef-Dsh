@@ -30,9 +30,9 @@ const ROOT_README = resolve(PKG, '..', 'README.md')
  * next 是 rc.5，alpha 已出 0.4.0-alpha.1）；区间允许 0.3.0 正式版进入是因为它落在
  * 已实测的 0.3 线上，不是因为单独验过。rc.4 / rc.5 尚未逐版真宿主复跑，只按区间语义放行。
  */
-const VERIFIED = ['0.3.0-rc.2', '0.3.0-rc.3', '0.4.0-alpha.1', '0.4.0-rc.1']
+const VERIFIED = ['0.3.0-rc.2', '0.3.0-rc.3', '0.4.0-alpha.1', '0.4.0-rc.1', '0.4.0-rc.2']
 /** 改这里必须同时改两个插件包 package.json（含 lock）、仓库根 package.json 与 README。 */
-const RANGE = '>=0.2.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2 || >=0.4.0-rc.1 <0.4.0-rc.2'
+const RANGE = '>=0.2.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2 || >=0.4.0-rc.1 <0.4.0-rc.2 || >=0.4.0-rc.2 <0.4.0-rc.3'
 
 let passed = 0
 const failures = []
@@ -121,9 +121,10 @@ console.log('\n# R2 区间判定（includePrerelease: true，与宿主同口径�
     assert.ok(satisfiesRange('0.4.0-alpha.1', RANGE))
     assert.ok(!satisfiesRange('0.4.0-alpha.2', RANGE), '未实测的 0.4.0-alpha.2 不该被第三段连带放行')
   })
-  check('0.4.0-rc.1 已实测放行；未测的 alpha.2 / alpha.3 / rc.2 与 0.4.0 仍被拒', () => {
+  check('0.4.0-rc.1 与 0.4.0-rc.2 已实测放行；未测的 alpha.2 / alpha.3 / 0.4.0 与 0.4.1-alpha.1 仍被拒', () => {
     assert.ok(satisfiesRange('0.4.0-rc.1', RANGE))
-    for (const v of ['0.4.0-alpha.2', '0.4.0-alpha.3', '0.4.0-rc.2', '0.4.0']) {
+    assert.ok(satisfiesRange('0.4.0-rc.2', RANGE))
+    for (const v of ['0.4.0-alpha.2', '0.4.0-alpha.3', '0.4.0', '0.4.1-alpha.1']) {
       assert.ok(!satisfiesRange(v, RANGE), `未实测的 ${v} 不该被放行`)
     }
   })
