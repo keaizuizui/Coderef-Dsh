@@ -1990,6 +1990,7 @@ export async function apply(ctx, config = {}) {
       intentSet: () => current,
       maxBytes: maxDigestBytes,
       oncePerTurn: options.oncePerTurn !== false,
+      injectMode: options.injectMode,
       trace,
       // 梦的引用核验与生命周期账本按当前会话工作区定位（无会话时退回配置根）。
       projectRoot: activeRoot,

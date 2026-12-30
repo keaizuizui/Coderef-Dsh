@@ -28,6 +28,7 @@ import { createNoteLifecycle } from '../dream/lifecycle.js'
 import { digestHash, renderDigest } from '../intent/compile.js'
 import { renderTurnChanges } from '../observation/trace.js'
 import { latestUserText, recordUserNotice } from './user-notice.js'
+import { isProjectRelated, normalizeInjectMode } from './relevance.js'
 
 export { latestUserText }
 
@@ -479,9 +480,11 @@ export function createContextMessage(text) {
  * @param {() => string} [options.projectRoot] 梦的引用核验与被压住的论断都按当前会话工作区定位（无会话时由调用方退回配置根）
  * @returns {(payload: any, next: () => Promise<any>) => Promise<any>}
  */
-export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, readDream, readMemory, readResident, readHealth, readSkill, readExtra, readArchitecture, governanceStatus, projectRoot }) {
+export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, readDream, readMemory, readResident, readHealth, readSkill, readExtra, readArchitecture, governanceStatus, projectRoot, injectMode }) {
   /** @type {Map<string, string>} session -> turn key already injected */
   const injected = new Map()
+  // 注入模式：auto（默认，仅项目/代码相关回合注入）、always（旧行为每轮注入）、off（不注入）。
+  const mode = normalizeInjectMode(injectMode)
   /** 梦溯源小节的缓存（梦正文 + 生命周期账本指纹）；每轮重算会带来全篇文件 IO。 */
   let claimCache = { key: '', value: '' }
 
@@ -549,6 +552,17 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
       try {
         recordUserNotice(session, payload.messages)
       } catch { /* 记录失败不影响上下文注入 */ }
+
+      // 回合相关性门：默认 auto 下，纯讨论/闲聊、与项目无关的回合不注入整段
+      // CodeRef 上下文——避免每轮把规则/状态/能力硬塞进无关对话。守卫在工具
+      // 调用时独立生效，不依赖注入；recordUserNotice 已在门之前执行，授权核对
+      // 不受影响。拿不到用户消息文本（缺少 messages 的宿主/旧测试）保持旧行为。
+      if (mode === 'off') return decision
+      if (mode === 'auto') {
+        const latest = latestUserText(payload.messages)
+        if (latest.length > 0 && !isProjectRelated(latest)) return decision
+      }
+
       const digest = renderDigest(intentSet())
       const turnKey = `${payload.turn}:${digestHash(digest)}`
       if (oncePerTurn && injected.get(session) === turnKey) return decision

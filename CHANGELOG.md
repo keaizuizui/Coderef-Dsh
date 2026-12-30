@@ -1,6 +1,6 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.6.33** ｜ 判定层：**CodeRef 6.6.33** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.6.34** ｜ 判定层：**CodeRef 6.6.34** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
@@ -11,6 +11,12 @@
 - **新增实测支持 `dsh 0.4.0-rc.2`**：逐条对照 rc.2 新增官方中文升级指南（POSIX 上 `write` / `apply_patch` 新建文本文件权限由 `0600` 改为 `0644`，可通过 `umask 077` 收紧）与 0.4 系列破坏性变更，确认内核不违反 `L0-0005`；在官方 npm 发行版 `@deepseek-ai/dsh@0.4.0-rc.2` 真启动 web 宿主实测安装激活、两个 fiber 无报错、66 条 `coderef_*` 工具注册、侧栏 `client.js` 下发 200、画布路由 401/200。
 - **兼容区间精确放行单个候选版**：第五段新增 `>=0.4.0-rc.2 <0.4.0-rc.3`（根 `package.json`、两个插件包、lock、两份 README 同步），只放行已实测的 `0.4.0-rc.2`，未测的 `0.4.0-alpha.2` / `alpha.3` / `0.4.0` 与 `0.4.1-alpha.1` 仍拒绝；`host-range` / `host-version` 边界断言同步。
 - **升 0.4 前请备份**：0.4 线会把工作区存储升级为版本 3，升级后旧版 0.3 会拒绝读取。
+
+## 6.6.34 更新（上下文注入按回合相关性克制，实测反馈）
+
+- **默认 `injectMode: 'auto'`：纯讨论不再强制注入 `coderef-intent`**：pre-step 按本轮真人用户消息判断是否与项目/代码/审计/治理/白名单/报告/文件路径等相关；无关闲聊/讨论（例如「已经回复issue了，麻烦你看看」）直接跳过整段注入——不调用上下文 reader、不消费 turn changes；相关回合仍按原逻辑注入。
+- 缺失 `messages` 的宿主/旧调用保持旧行为（照常注入）；`injectMode: 'always'` 恢复每轮注入，`'off'` 关闭注入；`recordUserNotice` 仍在相关性门之前执行，白名单授权硬门不受影响；守卫在工具调用时独立生效，不依赖注入。
+- 新增 `context/relevance.js` 与 `test/inject-relevance.mjs`（12 项：分类正反例、截图同款讨论不注入、相关回合注入、跳过不消费 changes、always/off/无 messages/仅注入消息回退）；`audit-route-inject` 测试固定 `injectMode: 'always'` 验证格式与预算不回归；README / coderef-dsh README 同步。回归：宿主 190 文件同基线；内核 1092、UI 22；doctor。
 
 ## 6.6.33 更新（团队级接入契约文档：#37）
 

@@ -45,6 +45,8 @@ async function inject(messages, maxBytes = 2000) {
     intentSet: () => SET,
     maxBytes,
     oncePerTurn: true,
+    // 这里验证的是注入格式/预算/指路行本身，不是相关性门；固定 always。
+    injectMode: 'always',
   })
   const decision = await handler(
     { agent: { session: { id: 'route-test' } }, turn: 1, step: 1, signal: { aborted: false }, messages },
