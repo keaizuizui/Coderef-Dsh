@@ -452,13 +452,38 @@ export function writeFpStore({ root, fs, entries } = {}) {
     // 旧表读不出来（第一次写/坏文件）：不阻断写入，交给 loadFpStore 的正常错误路径。
   }
   const payload = `${JSON.stringify({ version: FP_STORE_VERSION, entries: list }, null, 2)}\n`
-  const tmp = `${path}.tmp`
+  // 临时文件名必须唯一：固定 `.tmp` 在同目录并发写时会互相覆盖/抢 rename，
+  // 把 A 的内容当成 B 的结果落盘。唯一后缀让「写-改-写」至少不会互踩临时文件。
+  // 注意：这只保证单次写入原子与临时文件隔离，不提供跨进程互斥（见文件尾说明）。
+  const tmp = `${path}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 10)}.tmp`
   try {
     io.mkdirSync(dirname(path), { recursive: true })
     io.writeFileSync(tmp, payload, 'utf8')
     io.renameSync(tmp, path)
   } catch (error) {
+    try {
+      io.unlinkSync?.(tmp)
+    } catch { /* 清理失败不掩盖原始错误 */ }
     throw new FpStoreError(`误报登记写入失败（${path}）：${String(error?.message ?? error)}`)
+  }
+  // 写后回读校验：落盘结果必须能被原样读回，条目 id 顺序与数量一致。
+  // rename 成功不等于内容就是我们写的那份（例如并发写者抢先/文件系统异常）。
+  let written
+  try {
+    written = loadFpStore({ root: base, fs: io })
+  } catch (error) {
+    if (error instanceof FpStoreError) {
+      throw new FpStoreError(`误报登记写入后回读失败（${path}）：${error.message}`)
+    }
+    throw new FpStoreError(`误报登记写入后回读失败（${path}）：${String(error?.message ?? error)}`)
+  }
+  const expectedIds = list.map(entry => asText(entry.id))
+  const actualIds = written.entries.map(entry => asText(entry.id))
+  if (expectedIds.length !== actualIds.length || expectedIds.some((id, index) => id !== actualIds[index])) {
+    throw new FpStoreError(
+      `误报登记写入后回读不一致（${path}）：期望 ${expectedIds.length} 条，读回 ${actualIds.length} 条`
+        + '（疑似并发写入覆盖了本次结果）',
+    )
   }
   return path
 }
@@ -592,6 +617,17 @@ function validateEntry(entry, index, path) {
       throw new FpStoreError(`误报登记结构不对（${path}）：${at}.fingerprint 必须是 16 位十六进制`)
     }
   }
+  // AI 受控通道写入的条目必须带齐审计字段：source=agent-authorized 只由
+  // coderef_whitelist(action=add) 产生，手造/损坏的条目缺 operator/authorization_note
+  // 或把 created_by 写成非 agent，就不该被当成「AI 获用户授权登记」读进来。
+  if (entry.source === 'agent-authorized') {
+    if (asText(entry.authorization_note).length === 0) {
+      throw new FpStoreError(`误报登记结构不对（${path}）：${at} 是 agent-authorized 条目但没有 authorization_note（授权原文/转述）`)
+    }
+    if (asText(entry.created_by) !== 'agent' || asText(entry.operator) !== 'agent') {
+      throw new FpStoreError(`误报登记结构不对（${path}）：${at} 是 agent-authorized 条目，created_by/operator 必须是 agent`)
+    }
+  }
 }
 
 function sameFile(left, right) {
@@ -637,6 +673,10 @@ export function defaultExpiresAt(now = Date.now()) {
  *
  * 靶子相同 = 判据相同（rule_id 同）+ 位置相同：
  *   - occurrence：fingerprint 相同（同一文件同一片段同一规则）；
+ *     另外，宽口径的停用条目覆盖的范围也必须挡住具体位置的新增：
+ *     - 已停用 kind='rule' 且 rule_id 相同 → 同规则下任何 occurrence 都算复活；
+ *     - 已停用 kind='file' 且 file 相同（该条目 rule_id 相同或为空）→ 算复活。
+ *     否则 AI 新增一条同规则的 occurrence 就能绕过「停用不许无声复活」。
  *   - file：file 相同（可再按 rule 收窄）；
  *   - rule：rule_id 相同。
  *
@@ -654,8 +694,18 @@ export function disabledRevivedBy(entries, candidate) {
     if (entry?.status !== 'disabled') continue
     const eRule = asText(entry.rule_id).toUpperCase()
     if (cRule.length > 0 && eRule.length > 0 && cRule !== eRule) continue
-    if (cKind === 'occurrence' && eRule === cRule && cFp.length > 0 && cFp === asText(entry.fingerprint).toLowerCase()) {
-      return entry
+    if (cKind === 'occurrence') {
+      // 宽口径停用条目：规则级停用挡住该规则下所有具体位置。
+      if (entry.kind === 'rule' && cRule.length > 0 && eRule === cRule) return entry
+      // 文件级停用挡住该文件上的具体位置（条目自带 rule_id 时必须同规则）。
+      if (entry.kind === 'file' && cRule.length > 0 && cFile.length > 0
+        && sameFile(cFile, toPosix(asText(entry.file)))
+        && (eRule.length === 0 || eRule === cRule)) {
+        return entry
+      }
+      // 同指纹（同一文件同一片段同一规则）的 occurrence 停用条目。
+      if (eRule === cRule && cFp.length > 0 && cFp === asText(entry.fingerprint).toLowerCase()) return entry
+      continue
     }
     if (cKind === 'file' && cFile.length > 0 && sameFile(cFile, toPosix(asText(entry.file)))
       && (eRule.length === 0 || cRule === eRule)) {
@@ -666,4 +716,13 @@ export function disabledRevivedBy(entries, candidate) {
   return null
 }
 
+/**
+ * 并发写残余风险（已知边界，不在本文件解决）：
+ * `writeFpStore` 现在是「唯一临时文件 + rename 原子替换 + 写后回读校验」，
+ * 保证单次落盘不会留下半截、也不会因固定 `.tmp` 互踩；但「读表 → 合并新增 →
+ * 写表」整体仍无跨进程锁：两个进程同时登记时，后写者可能覆盖先写者的新增条目
+ * （last-writer-wins），回读校验只能发现「写进去的不是本次内容」，不能找回被覆盖的条目。
+ * 真正消除需要把 commitFpEntry / fp-entry disable 的读-改-写放进同一把锁文件
+ * （或改为只追加 + 失败重试合并）。当前保守做法是如实记录该残余风险。
+ */
 export { DAY_MS, SNIPPET_LIMIT, FP_FINGERPRINT_RE }

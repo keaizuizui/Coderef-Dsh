@@ -111,10 +111,38 @@ function isInside(child, parent) {
   return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel))
 }
 
-/** 当前 exec 想写哪些路径（touchedPaths + shell 重定向/tee 目标）。 */
-function writeTargets(exec) {
-  const paths = touchedPaths(exec?.name, exec?.arguments)
-  const command = shellCommand(exec?.name, exec?.arguments)
+/**
+ * 取一次调用的参数对象。宿主一般传已解析的对象，但有些调用面把 arguments
+ * 传成 JSON 字符串；这里统一容错解析，解析不了就标记 malformed，由调用方
+ * 按 fail-closed 处理（尤其 coderef_whitelist 不能因解析失败就当成只读）。
+ *
+ * @param {any} exec
+ * @returns {{ args: Record<string, any>, malformed: boolean }}
+ */
+function readArgs(exec) {
+  const raw = exec?.arguments ?? exec?.args
+  if (raw === undefined || raw === null) return { args: {}, malformed: false }
+  if (typeof raw === 'string') {
+    const text = raw.trim()
+    if (text.length === 0) return { args: {}, malformed: false }
+    try {
+      const parsed = JSON.parse(text)
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { args: parsed, malformed: false }
+      }
+      return { args: {}, malformed: true }
+    } catch {
+      return { args: {}, malformed: true }
+    }
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) return { args: raw, malformed: false }
+  return { args: {}, malformed: true }
+}
+
+/** 当前调用想写哪些路径（touchedPaths + shell 重定向/tee 目标）。 */
+function writeTargets(name, args) {
+  const paths = touchedPaths(name, args)
+  const command = shellCommand(name, args)
   if (command === undefined || !MUTATION_VERB.test(command)) {
     return { paths, unresolvedShell: false }
   }
@@ -158,14 +186,19 @@ export function createReviewerGuard({
     log: logger,
     decide: exec => {
       const name = String(exec?.name ?? '')
+      const { args, malformed } = readArgs(exec)
       // 1) 明确不归评审做的写/改动类工具 → 直接拒（先说清类别，不让它以为是「没列入」）
       if (denied.has(name)) {
         return `工具「${name}」属于写/改动类，不归评审角色使用：评审只判、不改。`
       }
       // 1b) 工具名在只读清单里，但该次调用带写动作（如 coderef_whitelist action=add）
       //     → 评审角色仍须拒绝：评审只判、不改评估标尺。
+      //     参数解析不了时无法证明它是只读动作，按 fail-closed 拒绝。
       if (name === 'coderef_whitelist') {
-        const action = String(exec?.arguments?.action ?? '').trim().toLowerCase()
+        if (malformed) {
+          return '评审角色只读：无法解析 coderef_whitelist 的调用参数，不能确认它不是写入动作（action=add），按拒绝处理。'
+        }
+        const action = String(args.action ?? '').trim().toLowerCase()
         if (action === 'add') {
           return '评审角色只读：coderef_whitelist(action=add) 会登记误报、修改评估标尺，不归评审角色使用：评审只判、不改。'
         }
@@ -181,7 +214,10 @@ export function createReviewerGuard({
       } catch {
         return `评审报告目录不可解析（${reportName}）：无法确认写操作落在评审者自己的目录内，按拒绝处理。`
       }
-      const { paths, unresolvedShell } = writeTargets(exec)
+      if (malformed) {
+        return `工具「${name}」的调用参数无法解析：不能证明写操作只落在评审报告目录（${reportName}）内，按拒绝处理。`
+      }
+      const { paths, unresolvedShell } = writeTargets(name, args)
       // 不允许任何未解析的 shell 写（shell 文本不透明，没法证明它只写了报告目录）。
       if (unresolvedShell) {
         return `shell 命令里有写操作但无法确定写到哪：评审者只能写自己的评审报告目录（${reportName}），无法证明的写一律拒。`

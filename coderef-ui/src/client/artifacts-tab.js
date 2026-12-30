@@ -18,13 +18,28 @@
  */
 import { h, formatWhen } from './cards.js'
 // 业务源码不出现上游包名字面量：hooks 一律经 harness-api 二次导出。
-import { useEffect, useState } from '../harness-api.js'
+import { useEffect, useRef, useState } from '../harness-api.js'
 
 /** Host 注册的成果清单路由（与 coderef-dsh 的成果路由保持一致）。 */
 export const ARTIFACTS_ROUTE = '/plugin/coderef/artifacts'
 
-/** 兜底轮询：宿主不支持 SSE 或断线时，30 秒仍会重读一次。 */
+/** 兜底轮询：宿主不支持 SSE 或断线时，30 秒仍会重读一次（页面/页签隐藏时不轮询）。 */
 const POLL_MS = 30_000
+
+/** 页面是否不可见（切到后台标签页/最小化）：不可见时不发请求、不更新状态。 */
+function pageHidden() {
+  if (typeof document === 'undefined') return false
+  return document.hidden === true || document.visibilityState === 'hidden'
+}
+
+/** 比较两份状态的关键数据（忽略每次都变的清单时间 generatedAt）；相同则不触发重渲染。 */
+function stateSignature(value) {
+  try {
+    return JSON.stringify(value, (key, val) => (key === 'generatedAt' ? undefined : val))
+  } catch {
+    return ''
+  }
+}
 
 /** 把会话 id 拼进请求：Host 按它解析当前工作区，解析不到再退回配置根。 */
 function withSession(path, sessionId) {
@@ -314,7 +329,7 @@ function badge({ kind, tone, value, text }) {
   }, text)
 }
 
-function renderMeta(t, meta) {
+function renderMeta(meta) {
   return h('div', { className: 'coderef-artifacts__meta' },
     ...meta.map((item, index) => h('span', { key: `meta:${index}`, className: 'coderef-artifacts__meta-item' },
       item.label.length > 0 ? h('b', null, item.label) : null,
@@ -411,7 +426,7 @@ function renderCard(artifact, { t, onOpen, onAsk, onSwitchTab }) {
       title: artifact.path.length > 0 ? artifact.path : artifact.relativePath,
     }, artifact.relativePath))
   }
-  if (artifact.meta.length > 0) children.push(renderMeta(t, artifact.meta))
+  if (artifact.meta.length > 0) children.push(renderMeta(artifact.meta))
   if (artifact.items.length > 0) children.push(renderItems(t, artifact.items, onOpen))
   if (artifact.actions.length > 0) {
     children.push(h('div', { className: 'coderef-artifacts__actions' },
@@ -454,9 +469,10 @@ export function renderBoundary(t) {
  * @param {(prompt: string) => void} [input.onAsk]
  * @param {(target: string) => void} [input.onSwitchTab]
  * @param {string} [input.notice]
+ * @param {any} [input.rootRef] 根节点 ref（组件用来判断所在 panel 是否隐藏）
  */
 export function renderArtifacts({
-  state, t, onRefresh, onRetry, onOpen, onAsk, onSwitchTab, notice = '',
+  state, t, onRefresh, onRetry, onOpen, onAsk, onSwitchTab, notice = '', rootRef = undefined,
 }) {
   const kind = state?.kind ?? 'loading'
   const artifacts = Array.isArray(state?.artifacts) ? state.artifacts : []
@@ -505,7 +521,7 @@ export function renderArtifacts({
         onClick: retry,
       }, t('artifacts.retry'))))
   } else if (kind === 'missing') {
-    children.push(h('div', { className: 'coderef-artifacts__state is-warn' },
+    children.push(h('div', { className: 'coderef-artifacts__state is-warn', 'aria-live': 'polite' },
       h('div', { className: 'coderef-artifacts__state-text' }, t('artifacts.missing')),
       h('button', {
         type: 'button',
@@ -513,7 +529,7 @@ export function renderArtifacts({
         onClick: retry,
       }, t('artifacts.retry'))))
   } else if (kind === 'error') {
-    children.push(h('div', { className: 'coderef-artifacts__state is-error' },
+    children.push(h('div', { className: 'coderef-artifacts__state is-error', role: 'alert', 'aria-live': 'assertive' },
       h('div', { className: 'coderef-artifacts__state-text' },
         t('artifacts.unreadable', { reason: state?.reason ?? '未知原因' })),
       h('button', {
@@ -528,12 +544,12 @@ export function renderArtifacts({
   }
 
   if (notice.length > 0) {
-    children.push(h('div', { className: 'coderef-artifacts__notice' }, notice))
+    children.push(h('div', { className: 'coderef-artifacts__notice', role: 'alert', 'aria-live': 'polite' }, notice))
   }
   // 图例 + 边界说明卡永远在页签底部（任何状态下都在），口径透明不随加载失败消失。
   children.push(h('div', { className: 'coderef-artifacts__legend' }, t('artifacts.legend')))
   children.push(renderBoundary(t))
-  return h('div', { className: 'coderef-artifacts' }, ...children)
+  return h('div', { className: 'coderef-artifacts', ...(rootRef !== undefined ? { ref: rootRef } : {}) }, ...children)
 }
 
 /**
@@ -546,17 +562,33 @@ export function ArtifactsTab(props) {
   const t = makeT(props?.t)
   const sessionId = typeof props?.sessionId === 'string' ? props.sessionId : ''
   const refreshToken = props?.refreshToken
+  const pollMs = typeof props?.pollMs === 'number' && Number.isFinite(props.pollMs) && props.pollMs > 0
+    ? props.pollMs
+    : POLL_MS
+  const hostRef = useRef(null)
   const [nonce, setNonce] = useState(0)
   const [state, setState] = useState({ kind: 'loading', artifacts: [] })
   const [notice, setNotice] = useState('')
 
   useEffect(() => {
     let cancelled = false
+    // 所在侧栏面板被隐藏（切到别的页签）时：不轮询、不重读。
+    const panelHidden = () => {
+      const node = hostRef.current
+      return node !== null && node !== undefined && typeof node.closest === 'function' && node.closest('[hidden]') !== null
+    }
+    const applyState = (next) => {
+      // 数据没变（忽略清单时间 generatedAt）就复用旧对象，React 不会重渲染。
+      setState(prev => (stateSignature(prev) === stateSignature(next) ? prev : next))
+    }
     const load = async () => {
+      if (pageHidden()) return
       const result = await fetchArtifacts(undefined, sessionId)
       if (cancelled) return
+      // 请求期间页面/面板转隐：不要在后头偷偷更新状态。
+      if (pageHidden() || panelHidden()) return
       if (result.ok) {
-        setState({
+        applyState({
           kind: result.artifacts.length > 0 ? 'ok' : 'empty',
           artifacts: result.artifacts,
           counts: result.counts,
@@ -566,27 +598,51 @@ export function ArtifactsTab(props) {
           generatedAt: result.generatedAt,
         })
       } else if (result.missing === true) {
-        setState({ kind: 'missing', artifacts: [], reason: result.reason })
+        applyState({ kind: 'missing', artifacts: [], reason: result.reason })
       } else {
-        setState({ kind: 'error', artifacts: [], reason: result.reason })
+        applyState({ kind: 'error', artifacts: [], reason: result.reason })
       }
     }
-    void load()
-    const timer = setInterval(() => { void load() }, POLL_MS)
+    // 首次挂载先读一次（侧栏其它页签也能拿到数据），但页面本身不可见时不发请求。
+    if (!pageHidden()) void load()
+    const timer = setInterval(() => {
+      if (pageHidden() || panelHidden()) return
+      void load()
+    }, pollMs)
     const onVisible = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'visible') void load()
+      if (pageHidden() || panelHidden()) return
+      void load()
     }
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', onVisible)
     }
+    // 面板从隐藏变为可见（切回成果页签）时补读一次；隐藏变化本身不触发请求。
+    const node = hostRef.current
+    const panel = node !== null && node !== undefined && typeof node.closest === 'function'
+      ? (node.closest('.coderef-assistant__panel') ?? node.closest('[role="tabpanel"]'))
+      : null
+    let observer = null
+    const view = (node !== null && node !== undefined && node.ownerDocument ? node.ownerDocument.defaultView : null)
+      ?? (typeof window !== 'undefined' ? window : null)
+    const MutationObserverImpl = view !== null && typeof view.MutationObserver === 'function'
+      ? view.MutationObserver
+      : (typeof MutationObserver === 'function' ? MutationObserver : null)
+    if (panel !== null && MutationObserverImpl !== null) {
+      observer = new MutationObserverImpl(() => {
+        if (pageHidden() || panelHidden()) return
+        void load()
+      })
+      observer.observe(panel, { attributes: true, attributeFilter: ['hidden'] })
+    }
     return () => {
       cancelled = true
       clearInterval(timer)
+      if (observer !== null) observer.disconnect()
       if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
         document.removeEventListener('visibilitychange', onVisible)
       }
     }
-  }, [sessionId, refreshToken, nonce])
+  }, [sessionId, refreshToken, nonce, pollMs])
 
   const canOpen = typeof props?.openFile === 'function'
   const canAsk = typeof props?.askAssistant === 'function'
@@ -624,6 +680,7 @@ export function ArtifactsTab(props) {
   return renderArtifacts({
     state,
     t,
+    rootRef: hostRef,
     onRefresh: () => setNonce(value => value + 1),
     onRetry: () => {
       setState({ kind: 'loading', artifacts: [] })

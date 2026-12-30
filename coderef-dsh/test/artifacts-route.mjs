@@ -407,7 +407,7 @@ await check('3c. audit 兼容数组形状的 findings（顶层数组），可正
   assert.equal(meta['提示'], '1')
 })
 
-await check('3d. memory 记录全坏 → partial；intent 规则坏 JSON → 仍 ready 但条目标 partial 且写明读不出', async () => {
+await check('3d. memory 记录全坏 → partial；intent 混合好坏 → partial/partial，好条 target ready、坏条目标 partial 且写明读不出', async () => {
   const root = makeTemp('coderef-artifacts-bad-mem-')
   put(root, '.coderef/dsh/memory-episodes.jsonl', 'not-json-line-1\nnot-json-line-2\n')
   const handler = createArtifactsRouteHandler({ projectRoot: root })
@@ -421,9 +421,10 @@ await check('3d. memory 记录全坏 → partial；intent 规则坏 JSON → 仍
 
   put(root, 'intent/L0-ok.json', JSON.stringify({ id: 'L0-ok', title: '合法规则' }))
   put(root, 'intent/L0-bad.json', '{oops')
-  const second = await callRoute(handler, 'GET')
+  const second =   await callRoute(handler, 'GET')
   const intent = byId(second.body, 'intent')
-  assert.equal(intent.status, 'ready')
+  assert.equal(intent.status, 'partial', '有规则 JSON 读不出时整项不能称 ready')
+  assert.equal(intent.coverage, 'partial')
   const okItem = intent.items.find(item => item.label === '合法规则')
   const badItem = intent.items.find(item => item.label === 'L0-bad.json')
   assert.ok(okItem && okItem.status === 'ready')

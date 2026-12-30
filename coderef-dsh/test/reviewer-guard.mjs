@@ -97,6 +97,24 @@ check('coderef_whitelist 只读动作放行，但 action=add 写入被拒绝（�
   assert.match(out, /评审角色只读/)
 })
 
+check('coderef_whitelist 的 arguments 是 JSON 字符串时，仍识别 action=add 并拒绝；坏 JSON 按 fail-closed 拒绝', () => {
+  const addJson = JSON.stringify({
+    action: 'add', rule_id: 'MAT-DOC-01', file: 'src/a.js', line: 1,
+    reason: '用户确认误报，测试用', user_authorization: '用户说登记这条误报',
+  })
+  const addOut = guard({ name: 'coderef_whitelist', arguments: addJson, agent: { role: REVIEWER_ROLE } })
+  assert.ok(typeof addOut === 'string', '字符串 JSON 的 action=add 也必须被拒')
+  assert.match(addOut, /评审角色只读/)
+  assert.equal(
+    guard({ name: 'coderef_whitelist', arguments: JSON.stringify({ action: 'list' }), agent: { role: REVIEWER_ROLE } }),
+    undefined,
+    '字符串 JSON 的只读动作仍应放行',
+  )
+  const badOut = guard({ name: 'coderef_whitelist', arguments: '{"action":"add"', agent: { role: REVIEWER_ROLE } })
+  assert.ok(typeof badOut === 'string', '坏 JSON 参数不能当成只读放行')
+  assert.match(badOut, /无法解析/)
+})
+
 console.log('\n# 非评审角色：不被命中（不冻死日常调用）')
 
 check('非评审角色工具 → 放行（包括写源码、execute 等）', () => {

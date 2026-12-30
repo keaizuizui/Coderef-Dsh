@@ -63,6 +63,53 @@ check('不同规则 → 不命中（不同靶子）', () => {
   assert.equal(revived, null)
 })
 
+console.log('\n# HIGH-1：宽口径停用条目（rule / file）挡住同范围的新 occurrence')
+
+check('occurrence 候选撞上已停用的同规则 rule 条目 → 视为复活', () => {
+  const revived = disabledRevivedBy(
+    [disabledRule],
+    { kind: 'occurrence', rule_id: 'SEC-003', file: 'src/c.js', fingerprint: '0123456789abcdef' },
+  )
+  assert.equal(revived?.id, 'fp-disabled-3')
+  assert.equal(revived?.disabled_reason, disabledRule.disabled_reason)
+})
+
+check('occurrence 候选撞上已停用的不同规则 rule 条目 → 不命中', () => {
+  const revived = disabledRevivedBy(
+    [disabledRule],
+    { kind: 'occurrence', rule_id: 'SEC-004', file: 'src/c.js', fingerprint: '0123456789abcdef' },
+  )
+  assert.equal(revived, null)
+})
+
+check('occurrence 候选撞上已停用的同文件同规则 file 条目 → 视为复活', () => {
+  const revived = disabledRevivedBy(
+    [disabledFile],
+    { kind: 'occurrence', rule_id: 'SEC-002', file: 'src/b.js', fingerprint: '0123456789abcdef' },
+  )
+  assert.equal(revived?.id, 'fp-disabled-2')
+})
+
+check('occurrence 候选撞上已停用的同文件、rule_id 为空的 file 条目 → 视为复活', () => {
+  const rulelessFile = { ...disabledFile, id: 'fp-disabled-4', rule_id: '' }
+  const revived = disabledRevivedBy(
+    [rulelessFile],
+    { kind: 'occurrence', rule_id: 'SEC-777', file: 'src/b.js', fingerprint: '0123456789abcdef' },
+  )
+  assert.equal(revived?.id, 'fp-disabled-4')
+})
+
+check('occurrence 候选与已停用 file 条目规则/文件不同 → 不命中', () => {
+  assert.equal(
+    disabledRevivedBy([disabledFile], { kind: 'occurrence', rule_id: 'SEC-999', file: 'src/b.js', fingerprint: '0123456789abcdef' }),
+    null,
+  )
+  assert.equal(
+    disabledRevivedBy([disabledFile], { kind: 'occurrence', rule_id: 'SEC-002', file: 'src/other.js', fingerprint: '0123456789abcdef' }),
+    null,
+  )
+})
+
 console.log('\n# 只有 disabled 算「被停用」；active / expired 不算')
 
 check('active 条目不会被当作「被停用」', () => {

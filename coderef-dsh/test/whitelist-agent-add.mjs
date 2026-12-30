@@ -17,9 +17,11 @@
  *   A7 展示侧能区分「AI 获用户授权登记」（技术报告 / 规则账本的误报段）。
  */
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { createKernelTool } from '../src/tools/factory.js'
 import { createWhitelistToolDefinition, whitelistToolSpec } from '../src/tools/declarations/whitelist.js'
@@ -30,7 +32,13 @@ import {
   loadFpStore,
   writeFpStore,
 } from '../src/report/fp-store.js'
-import { registerAgentAuthorizedFp } from '../src/report/fp-register.js'
+import {
+  budgetGuard,
+  latestAuditFindings,
+  latestAuditFindingsInfo,
+  registerAgentAuthorizedFp,
+  resolveOccurrenceTarget,
+} from '../src/report/fp-register.js'
 import { renderTechReport } from '../src/report/tech-plain.js'
 import { renderRuleLedgerReport } from '../src/metrics/indicators.js'
 
@@ -436,6 +444,295 @@ console.log('\n# A7 展示侧区分「AI 获用户授权登记」')
     const text = renderRuleLedgerReport({ root })
     assert.ok(text.includes('AI 获用户授权登记'), text.slice(0, 400))
     assert.ok(text.includes('agent-authorized'), text.slice(0, 400))
+  })
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n# A5b HIGH-1：宽口径停用（rule / file）挡住 AI 新增同范围 occurrence')
+{
+  const seedDisabled = overrides => ({
+    id: 'fp-seed', kind: 'rule', rule_id: RULE, fingerprint: '', file: '', line_hint: 0, snippet: '',
+    reason: '这是一条被人工停用的宽口径登记理由（足够长）', source: 'human', evidence: '',
+    created_by: 'human', created_at: '2026-01-01T00:00:00.000Z', expires_at: FP_FUTURE, status: 'disabled',
+    disabled_at: '2026-12-20T00:00:00.000Z', disabled_by: 'human',
+    disabled_reason: '这条规则已确认整体不再适用，别再放过',
+    ...overrides,
+  })
+
+  const rootRule = tracked(project())
+  writeFpStore({ root: rootRule, entries: [seedDisabled({ id: 'fp-disabled-rule' })] })
+  const outRule = await makeTool(rootRule).call(goodArgs())
+  await check('已停用同规则 rule 条目 → AI 新增同规则 occurrence 被拒且不写盘', () => {
+    assert.equal(outRule.isError, true)
+    assert.match(outRule.error.message, /已停用的条目 fp-disabled-rule/)
+    const store = loadFpStore({ root: rootRule })
+    assert.equal(store.entries.length, 1)
+    assert.equal(store.entries[0].status, 'disabled')
+  })
+  const outRuleOther = await makeTool(rootRule).call(goodArgs({ rule_id: 'OTHER-SEC-77' }))
+  await check('已停用 rule 条目是别的规则 → 不同规则仍允许登记', () => {
+    assert.equal(outRuleOther.isError, false, outRuleOther.error?.message)
+    assert.equal(loadFpStore({ root: rootRule }).entries.length, 2)
+  })
+
+  const rootFile = tracked(project())
+  writeFpStore({ root: rootFile, entries: [seedDisabled({ id: 'fp-disabled-file', kind: 'file', file: 'src/app.js' })] })
+  const outFile = await makeTool(rootFile).call(goodArgs())
+  await check('已停用同文件同规则 file 条目 → AI 新增该文件 occurrence 被拒且不写盘', () => {
+    assert.equal(outFile.isError, true)
+    assert.match(outFile.error.message, /已停用的条目 fp-disabled-file/)
+    assert.equal(loadFpStore({ root: rootFile }).entries.length, 1)
+  })
+
+  const rootFileNoRule = tracked(project())
+  writeFpStore({
+    root: rootFileNoRule,
+    entries: [seedDisabled({ id: 'fp-disabled-file-any', kind: 'file', rule_id: '', file: 'src/app.js' })],
+  })
+  const outFileNoRule = await makeTool(rootFileNoRule).call(goodArgs())
+  await check('已停用同文件、rule_id 为空的 file 条目 → AI 新增该文件 occurrence 被拒', () => {
+    assert.equal(outFileNoRule.isError, true)
+    assert.match(outFileNoRule.error.message, /已停用的条目 fp-disabled-file-any/)
+    assert.equal(loadFpStore({ root: rootFileNoRule }).entries.length, 1)
+  })
+
+  const rootFileOther = tracked(project({ 'src/app.js': APP, 'src/other.js': APP }))
+  writeFpStore({
+    root: rootFileOther,
+    entries: [seedDisabled({ id: 'fp-disabled-file-2', kind: 'file', file: 'src/other.js' })],
+  })
+  const outFileOther = await makeTool(rootFileOther).call(goodArgs())
+  await check('已停用 file 条目是别的文件 → 不同文件仍允许登记', () => {
+    assert.equal(outFileOther.isError, false, outFileOther.error?.message)
+    assert.equal(loadFpStore({ root: rootFileOther }).entries.length, 2)
+  })
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n# A8 HIGH-2：符号链接/junction 逃不出项目根（register / 工具 / CLI 同口径）')
+{
+  const FP_ENTRY = fileURLToPath(new URL('../scripts/fp-entry.mjs', import.meta.url))
+  const runFpEntry = args => spawnSync(process.execPath, [FP_ENTRY, ...args], { encoding: 'utf8' })
+  const root = tracked(project())
+  const outside = tracked(mkdtempSync(join(tmpdir(), 'whitelist-outside-')))
+  writeFileSync(join(outside, 'secret.js'), `${SNIPPET}\n`, 'utf8')
+
+  let linked = false
+  try {
+    symlinkSync(outside, join(root, 'linked'), 'junction')
+    linked = true
+  } catch (error) {
+    console.log(`    （当前环境无法创建目录 junction，跳过根外逃逸断言：${error?.code ?? error?.message}）`)
+  }
+  if (linked) {
+    await check('resolveOccurrenceTarget：经 junction 指向根外 → 拒绝', () => {
+      const target = resolveOccurrenceTarget({ root, ruleId: RULE, file: 'linked/secret.js', snippet: SNIPPET })
+      assert.equal(target.ok, false)
+      assert.match(target.reason, /越出项目根/)
+    })
+    await check('工具 add：file 经 junction 指向根外 → 拒绝且不写盘', async () => {
+      const tool = makeTool(root)
+      const outcome = await tool.call(goodArgs({ file: 'linked/secret.js' }))
+      assert.equal(outcome.isError, true)
+      assert.match(outcome.error.message, /越出项目根/)
+      assert.equal(existsSync(fpStorePath(root)), false, '逃逸路径被拒后不得写盘')
+      assert.equal(tool.backend.calls.length, 0)
+    })
+    await check('CLI add：file 经 junction 指向根外 → 非零退出、无栈崩、不写盘', () => {
+      const res = runFpEntry([
+        'add', '--rule', RULE, '--file', 'linked/secret.js', '--line', '1',
+        '--reason', REASON, '--source', 'human', '--root', root,
+      ])
+      assert.equal(res.status, 64, res.stderr)
+      assert.match(res.stderr, /越出项目根/)
+      assert.ok(!/\n\s+at /.test(res.stderr), `CLI 不应栈崩：${res.stderr}`)
+      assert.equal(existsSync(fpStorePath(root)), false)
+    })
+  }
+
+  // 文件级软链（Windows 非管理员可能 EPERM）：成功创建才断言。
+  let fileLinked = false
+  try {
+    symlinkSync(join(outside, 'secret.js'), join(root, 'evil-file.js'), 'file')
+    fileLinked = true
+  } catch (error) {
+    console.log(`    （当前环境无法创建文件符号链接，跳过该断言：${error?.code ?? error?.message}）`)
+  }
+  if (fileLinked) {
+    await check('文件符号链接指向根外 → resolveOccurrenceTarget / 工具都拒绝', async () => {
+      const target = resolveOccurrenceTarget({ root, ruleId: RULE, file: 'evil-file.js', snippet: SNIPPET })
+      assert.equal(target.ok, false)
+      assert.match(target.reason, /越出项目根/)
+      const outcome = await makeTool(root).call(goodArgs({ file: 'evil-file.js' }))
+      assert.equal(outcome.isError, true)
+      assert.match(outcome.error.message, /越出项目根/)
+      assert.equal(existsSync(fpStorePath(root)), false)
+    })
+  }
+
+  await check('CLI add：--file 是目录 → fail 明确原因（非栈崩）而非 readFileSync 异常', () => {
+    const res = runFpEntry([
+      'add', '--rule', RULE, '--file', 'src', '--line', '1',
+      '--reason', REASON, '--source', 'human', '--root', root,
+    ])
+    assert.equal(res.status, 64, res.stderr)
+    assert.match(res.stderr, /不是普通文件/)
+    assert.ok(!/\n\s+at /.test(res.stderr), `CLI 不应栈崩：${res.stderr}`)
+    assert.equal(existsSync(fpStorePath(root)), false)
+  })
+
+  await check('根内普通文件：CLI add 仍正常成功并落盘', () => {
+    const res = runFpEntry([
+      'add', '--rule', RULE, '--file', 'src/app.js', '--line', '2',
+      '--reason', REASON, '--source', 'human', '--root', root,
+    ])
+    assert.equal(res.status, 0, res.stderr)
+    const store = loadFpStore({ root })
+    assert.equal(store.exists, true)
+    assert.equal(store.entries.length, 1)
+    assert.equal(store.entries[0].kind, 'occurrence')
+    assert.equal(store.entries[0].file, 'src/app.js')
+    assert.equal(store.entries[0].line_hint, 2)
+    assert.equal(store.entries[0].source, 'human')
+  })
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n# A9 MEDIUM-5：latestAuditFindings / budgetGuard 健壮性')
+{
+  const fp1 = fingerprintOf({ ruleId: RULE, relPath: 'src/app.js', snippet: SNIPPET })
+  const candidate = {
+    id: 'fp-cand-1', kind: 'occurrence', rule_id: RULE, fingerprint: fp1,
+    file: 'src/app.js', line_hint: 2, snippet: SNIPPET,
+    reason: '这是一条测试候选误报登记理由（足够长）', source: 'human', evidence: '',
+    created_by: 'test', created_at: '2026-01-01T00:00:00.000Z', expires_at: FP_FUTURE, status: 'active',
+  }
+  const findings = [
+    { rule: RULE, file: 'src/app.js', line: 2, snippet: SNIPPET, title: `[${RULE}] a` },
+    { rule: 'IRON-SEC-01', file: 'src/app.js', line: 3, snippet: "console.log('done')", title: '[IRON-SEC-01] b' },
+    { rule: 'RULE-X-1', file: 'src/app.js', line: 1, snippet: "const cp = require('child_process')", title: '[RULE-X-1] c' },
+  ]
+
+  // 1) 只有形状不支持的明细（对象里没有 findings 数组）
+  const shapeRoot = tracked(project())
+  mkdirSync(join(shapeRoot, '.coderef'), { recursive: true })
+  writeFileSync(join(shapeRoot, '.coderef', 'audit_findings_shape.json'), JSON.stringify({ summary: { ok: true } }), 'utf8')
+  await check('形状不支持：latestAuditFindings 返回 null，info 区分 unsupported-shape', () => {
+    assert.equal(latestAuditFindings(shapeRoot), null)
+    assert.equal(latestAuditFindingsInfo(shapeRoot).problem, 'unsupported-shape')
+  })
+  await check('budgetGuard 对「形状不支持」如实说明，不冒充「没有可读文件」', () => {
+    const guard = budgetGuard({ root: shapeRoot, entries: [], candidate })
+    assert.equal(guard.ok, true)
+    assert.match(guard.note, /形状不支持/)
+    assert.doesNotMatch(guard.note, /没有可读的 \.coderef/)
+  })
+
+  // 2) 只有坏 JSON
+  const badRoot = tracked(project())
+  mkdirSync(join(badRoot, '.coderef'), { recursive: true })
+  writeFileSync(join(badRoot, '.coderef', 'audit_findings_bad.json'), '{ broken', 'utf8')
+  await check('只有坏 JSON：返回 null 且 info 标 unreadable，budgetGuard 说明读不出/坏文件', () => {
+    assert.equal(latestAuditFindings(badRoot), null)
+    assert.equal(latestAuditFindingsInfo(badRoot).problem, 'unreadable')
+    const guard = budgetGuard({ root: badRoot, entries: [], candidate })
+    assert.equal(guard.ok, true)
+    assert.match(guard.note, /读不出|坏文件|不是合法 JSON/)
+  })
+
+  // 3) 目录都不存在
+  const emptyRoot = tracked(project())
+  await check('没有 .coderef/audit_findings_*.json：info 标 no-files，budgetGuard 跳过并说明', () => {
+    assert.equal(latestAuditFindings(emptyRoot), null)
+    assert.equal(latestAuditFindingsInfo(emptyRoot).problem, 'no-files')
+    const guard = budgetGuard({ root: emptyRoot, entries: [], candidate })
+    assert.equal(guard.ok, true)
+    assert.match(guard.note, /没有可读的 \.coderef\/audit_findings_\*\.json/)
+  })
+
+  // 4) 最新：悬空链接（stat 抛错）/ 坏 JSON / 形状不支持；更旧：合法的顶层数组
+  const mixedRoot = tracked(project())
+  const coderefDir = join(mixedRoot, '.coderef')
+  mkdirSync(coderefDir, { recursive: true })
+  const topFile = join(coderefDir, 'audit_findings_top.json')
+  const badFile = join(coderefDir, 'audit_findings_bad.json')
+  const shapeFile = join(coderefDir, 'audit_findings_shape.json')
+  writeFileSync(topFile, JSON.stringify(findings), 'utf8') // 顶层数组（不是 {findings:[...]}）
+  writeFileSync(badFile, '{ broken', 'utf8')
+  writeFileSync(shapeFile, JSON.stringify({ summary: { ok: true } }), 'utf8')
+  const ago = seconds => new Date(Date.now() - seconds * 1000)
+  utimesSync(topFile, ago(3600), ago(3600))
+  utimesSync(shapeFile, ago(1800), ago(1800))
+  utimesSync(badFile, ago(60), ago(60))
+  let dangling = false
+  try {
+    // 指向根外不存在路径的 junction，让 statSync 抛 ENOENT（目录 junction 在 Windows 无需管理员）。
+    const missingBase = tracked(mkdtempSync(join(tmpdir(), 'whitelist-missing-')))
+    symlinkSync(join(missingBase, 'does-not-exist'), join(coderefDir, 'audit_findings_dangling.json'), 'junction')
+    dangling = true
+  } catch (error) {
+    console.log(`    （当前环境无法创建悬空 junction，跳过悬空文件断言：${error?.code ?? error?.message}）`)
+  }
+  await check('顶层数组 findings 可读；坏 JSON / 悬空链接被跳过且不抛（悬空文件不导致崩溃）', () => {
+    let found
+    assert.doesNotThrow(() => { found = latestAuditFindings(mixedRoot) })
+    assert.ok(Array.isArray(found))
+    assert.equal(found.length, findings.length)
+    assert.equal(latestAuditFindingsInfo(mixedRoot).problem, null)
+    if (!dangling) console.log('    （无悬空 junction 用例：仅验证坏 JSON 跳过）')
+  })
+  await check('顶层数组 findings 能算过滤占比；新增后 33%（>30%）→ budgetGuard 拒绝', () => {
+    const guard = budgetGuard({ root: mixedRoot, entries: [], candidate })
+    assert.equal(guard.ok, false)
+    assert.match(guard.reason, /过滤占比 33%（1\/3）超过 30%/)
+  })
+}
+
+// ---------------------------------------------------------------------------
+console.log('\n# A10 LOW-10：CLI --source 与 agent-authorized 条目结构校验')
+{
+  const FP_ENTRY = fileURLToPath(new URL('../scripts/fp-entry.mjs', import.meta.url))
+  const runFpEntry = args => spawnSync(process.execPath, [FP_ENTRY, ...args], { encoding: 'utf8' })
+  const root = tracked(project())
+  await check('CLI --source agent-authorized 被拒（只能工具写入），不写盘', () => {
+    const res = runFpEntry([
+      'add', '--rule', RULE, '--file', 'src/app.js', '--line', '2',
+      '--reason', REASON, '--source', 'agent-authorized', '--root', root,
+    ])
+    assert.equal(res.status, 64, res.stderr)
+    assert.match(res.stderr, /agent-authorized/)
+    assert.match(res.stderr, /coderef_whitelist\(action=add\)/)
+    assert.equal(existsSync(fpStorePath(root)), false)
+  })
+
+  const fp1 = fingerprintOf({ ruleId: RULE, relPath: 'src/app.js', snippet: SNIPPET })
+  const base = {
+    id: 'fp-forged-1', kind: 'occurrence', rule_id: RULE, fingerprint: fp1,
+    file: 'src/app.js', line_hint: 2, snippet: SNIPPET, reason: REASON,
+    source: 'agent-authorized', evidence: '',
+    created_by: 'agent', created_at: '2026-01-01T00:00:00.000Z', expires_at: FP_FUTURE, status: 'active',
+  }
+  const seedStore = entries => {
+    const dir = tracked(project())
+    mkdirSync(join(dir, '.coderef', 'dsh'), { recursive: true })
+    writeFileSync(join(dir, '.coderef', 'dsh', 'false-positives.json'), JSON.stringify({ version: 1, entries }), 'utf8')
+    return dir
+  }
+  await check('手造 agent-authorized 缺 authorization_note / operator → loadFpStore 拒绝', () => {
+    const missingNote = seedStore([base])
+    assert.throws(() => loadFpStore({ root: missingNote }), /agent-authorized.*authorization_note/)
+    const missingOperator = seedStore([{ ...base, authorization_note: AUTH }])
+    assert.throws(() => loadFpStore({ root: missingOperator }), /created_by\/operator 必须是 agent/)
+  })
+  await check('手造 agent-authorized 的 created_by 不是 agent → loadFpStore 拒绝', () => {
+    const wrongCreator = seedStore([{ ...base, authorization_note: AUTH, operator: 'agent', created_by: 'human' }])
+    assert.throws(() => loadFpStore({ root: wrongCreator }), /created_by\/operator 必须是 agent/)
+  })
+  await check('带齐审计字段的 agent-authorized 条目可正常读回', () => {
+    const valid = seedStore([{ ...base, operator: 'agent', authorization_note: AUTH }])
+    const store = loadFpStore({ root: valid })
+    assert.equal(store.entries.length, 1)
+    assert.equal(store.entries[0].source, 'agent-authorized')
   })
 }
 

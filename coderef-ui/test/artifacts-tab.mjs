@@ -15,7 +15,9 @@ import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { JSDOM } from 'jsdom'
 
-const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' })
+// pretendToBeVisual：jsdom 默认 visibilityState='prerender'（document.hidden=true），
+// 真实浏览器可见页签是 visible，组件在隐藏时不轮询，所以测试环境要按「页面可见」起。
+const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/', pretendToBeVisual: true })
 globalThis.window = dom.window
 globalThis.document = dom.window.document
 globalThis.HTMLElement = dom.window.HTMLElement
@@ -129,20 +131,26 @@ const FULL = {
 }
 
 /** 挂载 ArtifactsTab（真实组件），等异步 effect 落定。 */
-async function mountTab(props = {}) {
+async function mountTab(props = {}, options = {}) {
+  const wrapper = document.createElement('div')
+  if (options.panel === true) wrapper.className = 'coderef-assistant__panel'
+  if (options.panel === true && options.hidden !== false) wrapper.setAttribute('hidden', '')
+  else if (options.hidden === true) wrapper.setAttribute('hidden', '')
+  document.body.appendChild(wrapper)
   const container = document.createElement('div')
-  document.body.appendChild(container)
+  wrapper.appendChild(container)
   const root = createRoot(container)
   const merged = { sessionId: 's-art-1', t: T, ...props }
   await React.act(async () => {
     root.render(React.createElement(ArtifactsTab, merged))
   })
-  await React.act(async () => { await sleep(25) })
+  if (options.wait !== false) await React.act(async () => { await sleep(25) })
   return {
     container,
+    wrapper,
     unmount: async () => {
       await React.act(async () => { root.unmount() })
-      container.remove()
+      wrapper.remove()
     },
   }
 }
@@ -659,6 +667,9 @@ test('侧栏：没有 askAssistant 回调时成果卡片的 ask action 降级为
   })
   await React.act(async () => { await sleep(25) })
   try {
+    // 隐藏面板不预读/不更新（见轮询节流用例）：切到成果页签后才有清单可渲染。
+    await click(container.querySelector('.coderef-assistant__tab[data-tab="artifacts"]'))
+    await React.act(async () => { await sleep(25) })
     const panel = container.querySelector('.coderef-assistant__panel[data-panel="artifacts"]')
     assert.equal(panel.querySelectorAll('button.coderef-artifacts__action[data-action="ask"]').length, 0,
       '没有 askAssistant 时不应有可点的 ask 按钮')
@@ -668,5 +679,152 @@ test('侧栏：没有 askAssistant 回调时成果卡片的 ask action 降级为
   } finally {
     await React.act(async () => { root.unmount() })
     container.remove()
+  }
+})
+
+// ── 5. 轮询节流 / 隐藏不轮询 / a11y（第二轮 review LOW-11）─────────────────────
+
+test('轮询：清单数据未变（仅清单时间 generatedAt 变）不 setState 重渲染；数据变化后才重渲染', async () => {
+  let seq = 0
+  artifactsResponse = () => {
+    seq += 1
+    return jsonResponse({ ...FULL, generatedAt: NOW + seq * 1000 })
+  }
+  fetchCalls = []
+  let renders = 0
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    await React.act(async () => {
+      root.render(React.createElement(
+        React.Profiler,
+        { id: 'artifacts-poll', onRender: () => { renders += 1 } },
+        React.createElement(ArtifactsTab, { sessionId: 's-poll', t: T, pollMs: 15 }),
+      ))
+    })
+    await React.act(async () => { await sleep(45) })
+    const settledRenders = renders
+    const callsAtSettle = fetchCalls.length
+    assert.ok(callsAtSettle >= 2, `轮询应至少重读一次（实际 ${callsAtSettle} 次）`)
+    assert.equal(cardsOf(container).length, 4, '首轮数据应已渲染')
+    await React.act(async () => { await sleep(75) })
+    assert.ok(fetchCalls.length >= callsAtSettle + 2, '定时器应继续轮询')
+    assert.equal(renders, settledRenders, '数据未变时不得因轮询重渲染')
+
+    // 数据真的变了 → 必须更新
+    artifactsResponse = () => jsonResponse({
+      ...FULL,
+      generatedAt: NOW + 999_999,
+      artifacts: FIXTURES.slice(0, 2),
+      counts: { ready: 1, partial: 1, draft: 0, missing: 0, total: 2 },
+    })
+    await React.act(async () => { await sleep(60) })
+    assert.equal(cardsOf(container).length, 2, '数据变化后应更新为新清单')
+    assert.ok(renders > settledRenders, '数据变化时必须重渲染')
+  } finally {
+    await React.act(async () => { root.unmount() })
+    container.remove()
+  }
+})
+
+test('隐藏页签不轮询：所在 panel hidden 期间不发请求、不更新；切回可见后补读并渲染', async () => {
+  artifactsResponse = jsonResponse(FULL)
+  fetchCalls = []
+  const { container, wrapper, unmount } = await mountTab(
+    { sessionId: 's-hidden-panel', pollMs: 15 },
+    { panel: true, hidden: true, wait: false },
+  )
+  try {
+    await React.act(async () => { await sleep(70) })
+    const callsWhileHidden = fetchCalls.filter(item => item.url.includes('/plugin/coderef/artifacts')).length
+    assert.equal(callsWhileHidden, 1, `隐藏面板期间定时器不得轮询（只有挂载时那一次，实际 ${callsWhileHidden} 次）`)
+    assert.equal(cardsOf(container).length, 0, '隐藏期间不得更新状态/渲染卡片')
+
+    await React.act(async () => {
+      wrapper.removeAttribute('hidden')
+      await sleep(35)
+    })
+    const callsAfterReveal = fetchCalls.filter(item => item.url.includes('/plugin/coderef/artifacts')).length
+    assert.ok(callsAfterReveal >= 2, '切回可见后应补读一次')
+    assert.equal(cardsOf(container).length, 4, '切回可见后应渲染真实清单')
+  } finally {
+    await unmount()
+  }
+})
+
+test('页面不可见（document.hidden）时不发请求；恢复可见后补读', async () => {
+  const doc = dom.window.document
+  let overrideHidden = false
+  let overrideState = false
+  try {
+    try {
+      Object.defineProperty(doc, 'hidden', { configurable: true, get: () => true })
+      overrideHidden = true
+      Object.defineProperty(doc, 'visibilityState', { configurable: true, get: () => 'hidden' })
+      overrideState = true
+    } catch { /* 定义不了就跳过这个用例，不假通过 */ }
+    if (!overrideHidden) {
+      console.log('    (skip: 当前 jsdom 不允许覆盖 document.hidden)')
+      return
+    }
+    artifactsResponse = jsonResponse(FULL)
+    fetchCalls = []
+    const { container, unmount } = await mountTab({ sessionId: 's-hidden-page', pollMs: 15 }, { wait: false })
+    try {
+      await React.act(async () => { await sleep(70) })
+      assert.equal(fetchCalls.filter(item => item.url.includes('/plugin/coderef/artifacts')).length, 0, '页面不可见时不得发请求')
+      assert.equal(cardsOf(container).length, 0)
+      await React.act(async () => {
+        Object.defineProperty(doc, 'hidden', { configurable: true, get: () => false })
+        if (overrideState) Object.defineProperty(doc, 'visibilityState', { configurable: true, get: () => 'visible' })
+        doc.dispatchEvent(new dom.window.Event('visibilitychange'))
+        await sleep(35)
+      })
+      assert.ok(fetchCalls.filter(item => item.url.includes('/plugin/coderef/artifacts')).length >= 1, '恢复可见后应补读')
+      assert.equal(cardsOf(container).length, 4)
+    } finally {
+      await unmount()
+    }
+  } finally {
+    if (overrideHidden) delete doc.hidden
+    if (overrideState) delete doc.visibilityState
+  }
+})
+
+test('a11y：错误态 role=alert、missing 态 aria-live=polite、notice 区 role=alert', async () => {
+  // 错误态
+  artifactsResponse = () => jsonResponse({ ok: false, error: '根目录读不了' })
+  const err = await mountTab({ sessionId: 's-a11y-err' })
+  try {
+    const stateNode = err.container.querySelector('.coderef-artifacts__state.is-error')
+    assert.ok(stateNode)
+    assert.equal(stateNode.getAttribute('role'), 'alert')
+    assert.ok(['polite', 'assertive'].includes(stateNode.getAttribute('aria-live')))
+  } finally {
+    await err.unmount()
+  }
+  // missing 态
+  artifactsResponse = async () => ({ ok: false, status: 404, json: async () => ({}) })
+  const miss = await mountTab({ sessionId: 's-a11y-miss' })
+  try {
+    const stateNode = miss.container.querySelector('.coderef-artifacts__state.is-warn')
+    assert.ok(stateNode)
+    assert.equal(stateNode.getAttribute('aria-live'), 'polite')
+  } finally {
+    await miss.unmount()
+  }
+  // notice 区（打开失败）
+  artifactsResponse = jsonResponse(FULL)
+  const note = await mountTab({ sessionId: 's-a11y-note', openFile: async () => ({ ok: false, error: '打不开' }) })
+  try {
+    const openBtn = cardOf(note.container, 'plain-report').querySelector('.coderef-artifacts__action[data-action="open"]')
+    await click(openBtn)
+    const noticeNode = note.container.querySelector('.coderef-artifacts__notice')
+    assert.ok(noticeNode, '打开失败应出现 notice')
+    assert.equal(noticeNode.getAttribute('role'), 'alert')
+    assert.ok(noticeNode.textContent.includes('打不开'))
+  } finally {
+    await note.unmount()
   }
 })

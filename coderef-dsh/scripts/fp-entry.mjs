@@ -29,9 +29,9 @@
  *
  * 退出码：0 成功 / 1 verify 发现问题 / 64 参数或环境不对 / 65 目标条目不存在。
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { userInfo } from 'node:os'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 
 import {
   FP_KINDS,
@@ -41,8 +41,6 @@ import {
   filteredRatio,
   isReasonSubstantial,
   loadFpStore,
-  locateSnippet,
-  normalizeSnippet,
   summarizeEntries,
   writeFpStore,
 } from '../src/report/fp-store.js'
@@ -52,12 +50,20 @@ import {
   commitFpEntry,
   latestAuditFindings,
   registerFpEntry,
+  resolveOccurrenceTarget,
 } from '../src/report/fp-register.js'
 import { appendPromotion, readFpProposals } from '../src/report/fp-proposal.js'
 
+/**
+ * CLI `--source` 可选的来源：`agent-authorized` 只能由受控工具通道
+ * `coderef_whitelist(action=add)` 写入（条目必须带 operator/authorization_note/
+ * created_by=agent 等审计字段），人工脚本不允许伪造该来源。
+ */
+const CLI_SOURCES = Object.freeze(['human', 'agent-proposal', 'migration'])
+
 const USAGE = `用法：
   node scripts/fp-entry.mjs add --rule <ID> [--file <相对路径>] [--line <n>|--snippet "…"]
-      --reason "为什么是误报（≥12 字）" [--source ${FP_SOURCES.join('|')}]
+      --reason "为什么是误报（≥12 字）" [--source ${CLI_SOURCES.join('|')}]
       [--kind ${FP_KINDS.join('|')}] [--confirm-broad] [--evidence "…"]
       [--expires YYYY-MM-DD] [--root <项目根>] [--by <署名>]
   node scripts/fp-entry.mjs disable <条目id> --reason "为什么停用（≥12 字）" [--root <项目根>] [--by <署名>]
@@ -163,7 +169,13 @@ function commandAdd() {
   const reason = flag('reason').trim()
   if (!isReasonSubstantial(reason)) fail('--reason 必填且至少 12 个字（写清为什么这处判据不成立）')
   const source = flag('source', 'human')
-  if (!FP_SOURCES.includes(source)) fail(`--source 只能是 ${FP_SOURCES.join(' / ')}，收到 ${JSON.stringify(source)}`)
+  if (source === 'agent-authorized') {
+    fail('--source 不能是 agent-authorized：该来源只由宿主工具 coderef_whitelist(action=add) 在用户授权后写入'
+      + '（需带审计字段），人工脚本只能写 ' + CLI_SOURCES.join(' / '))
+  }
+  if (!CLI_SOURCES.includes(source)) {
+    fail(`--source 只能是 ${CLI_SOURCES.join(' / ')}，收到 ${JSON.stringify(source)}`)
+  }
   const kind = flag('kind', 'occurrence')
   if (!FP_KINDS.includes(kind)) fail(`--kind 只能是 ${FP_KINDS.join(' / ')}，收到 ${JSON.stringify(kind)}`)
   const evidence = flag('evidence')
@@ -174,23 +186,30 @@ function commandAdd() {
   }
 
   const rel = flag('file').replace(/\\/g, '/').replace(/^\.\//, '')
-  const lineHint = Number(flag('line', '0'))
+  const lineRaw = flag('line')
+  let lineHint = 0
+  if (lineRaw !== '') {
+    lineHint = Number(lineRaw)
+    if (!Number.isInteger(lineHint) || lineHint < 0) {
+      fail(`--line 必须是非负整数（第几行），收到 ${JSON.stringify(lineRaw)}`)
+    }
+  }
   let snippet = ''
 
   if (kind === 'occurrence') {
     if (!rel) fail('occurrence 条目需要 --file（先按文件定位，再在文件里搜片段）')
-    const abs = join(root, rel)
-    if (!existsSync(abs)) fail(`--file 不存在：${rel}`)
-    const content = readFileSync(abs, 'utf8')
-    let raw = flag('snippet')
-    if (!raw) {
-      if (!Number.isFinite(lineHint) || lineHint <= 0) fail('occurrence 条目需要 --snippet 或 --line')
-      raw = content.split('\n')[Math.trunc(lineHint) - 1] ?? ''
-    }
-    snippet = normalizeSnippet(raw)
-    if (snippet.length === 0) fail('定位到的片段为空（只有注释/空白），无法生成指纹')
-    const located = locateSnippet(content, snippet, lineHint)
-    if (located === null) fail(`片段在 ${rel} 里找不到，指纹无法定位；宁可不登记，也不要登记一个永远命不中的条目`)
+    // 与工具通道共用 fp-register 的同一套定位校验（相对路径 / 不越界 /
+    // realpath 真实路径仍在根内 / 必须是普通文件 / 可读 / 片段能定位），
+    // 不在 CLI 里维护第二套；任何失败走 fail(...) 非零退出而不是栈崩。
+    const target = resolveOccurrenceTarget({
+      root,
+      ruleId,
+      file: rel,
+      line: lineRaw === '' ? undefined : lineHint,
+      snippet: flag('snippet'),
+    })
+    if (!target.ok) fail(`定位失败：${target.reason}`)
+    snippet = target.snippet
   }
 
   if (kind === 'file' && !rel) fail('kind=file 需要 --file')

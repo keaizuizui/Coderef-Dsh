@@ -18,6 +18,9 @@
  *                        `scripts/fp-entry.mjs add` 同口径（共用 `report/fp-register.js`）。
  *                        只接受 occurrence：整条规则（rule）/整个文件（file）的宽口径登记、
  *                        内核旧白名单清除、核心模块规则修改仍必须由人工执行。
+ *                        已知边界：`user_authorization` 只做「非空且 ≥6 字」的格式校验并
+ *                        原样落盘做审计留痕；插件无法独立核验宿主侧用户消息是否真的授权过
+ *                        （不是密码学验证，也不是宿主人工确认），不能把该字段当成可靠凭证。
  *
  * 内核的两个只读回答形状**完全不同**（实测，非推断），所以断言要分别认，
  * 不能拿一个形状去套另一个。`add` 的返回体是第三种形状 `{ok:true, added:1, entry, total, note?}`，
@@ -65,7 +68,9 @@ export function whitelistToolSpec({ backend, projectRoot, timeoutMs = 60_000 }) 
       + '（入口文件名、强制核心模块名、文件数阈值）。',
       'action=add 登记一处具体位置（occurrence）误报：必须给 rule_id、file、line 或 snippet、'
       + 'reason（≥12 字）与 user_authorization（用户在本轮明确要求/同意登记的原文或准确转述，≥6 字）；'
-      + '缺少授权会被拒绝，AI 不能自行豁免。登记写入项目内 .coderef/dsh/false-positives.json'
+      + '缺 user_authorization 或过短会被拒绝，AI 不能自行豁免。注意：插件只校验该字段非空且≥6 字并落盘留痕，'
+      + '无法独立核验用户确实说过——请仅在用户本轮明确授权时填写，没有授权时不得填写。'
+      + '登记写入项目内 .coderef/dsh/false-positives.json'
       + '（source=agent-authorized，随条目记录授权原文与会话，默认 180 天过期，受活跃条目上限与过滤占比预算约束）。',
       '整条规则（rule）/整个文件（file）的宽口径登记、清除内核旧白名单、修改核心模块判定规则'
       + '仍必须由人工执行（如 scripts/fp-entry.mjs add --kind rule|file --confirm-broad，或先提议再人工 promote）。',
@@ -104,7 +109,8 @@ export function whitelistToolSpec({ backend, projectRoot, timeoutMs = 60_000 }) 
         user_authorization: {
           type: 'string',
           description: 'add 必填：用户在本轮明确要求/同意（授权）登记这条误报的通知原文或准确转述（至少 6 个字）；'
-            + '缺失或过短会被拒绝，AI 不能自行豁免。',
+            + '缺失或过短会被拒绝，AI 不能自行豁免。插件只做格式校验并落盘留痕，无法核验用户是否真的授权'
+            + '（不是密码学验证）；没有用户本轮明确授权时不得填写。',
         },
         evidence: {
           type: 'string',

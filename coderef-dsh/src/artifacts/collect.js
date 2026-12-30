@@ -34,6 +34,7 @@ export const MAX_SCAN_FILES = 50
 export const MAX_DIR_ENTRIES = 200
 
 const MAX_WIKI_ITEMS = 15
+const MAX_WIKI_DEPTH = 5
 const MAX_CANVAS_ITEMS = 5
 const MAX_INTENT_ITEMS = 10
 
@@ -173,9 +174,22 @@ function probeFile(ctx, segments) {
 const readable = probe => probe.exists === true && probe.isFile === true && !nonEmpty(probe.error)
 
 /**
+ * 探测结果的「有问题」说明：读失败/越界/存在但不是普通文件。真正不存在返回空串。
+ * 状态派生据此区分「没有这个产物（missing）」与「有但读不了（partial）」。
+ */
+function probeProblem(probe) {
+  if (!probe) return ''
+  if (nonEmpty(probe.error)) return probe.error
+  if (probe.exists === true && probe.isFile !== true) return '存在但不是普通文件'
+  return ''
+}
+
+/**
  * 在 `root/<dirSegments>` 下按文件名正则找最新的普通文件。
  * 只列目录 + stat，不读文件内容；软链解析到项目根外的一律跳过。
- * @returns {{ found: any | null, all: any[], error?: string }}
+ * 先对全部匹配项取 mtime，再按 mtime 降序截取前 limit 份——时间戳命名文件
+ * 超过上限时也不会把最新的一份切掉。
+ * @returns {{ found: any | null, all: any[], error?: string, truncated?: boolean }}
  */
 function newestMatching(ctx, dirSegments, pattern, { limit = MAX_SCAN_FILES } = {}) {
   const { root, realRoot } = ctx
@@ -187,7 +201,8 @@ function newestMatching(ctx, dirSegments, pattern, { limit = MAX_SCAN_FILES } = 
     names = readdirSync(dir)
   } catch (error) {
     const code = error?.code
-    if (code === 'ENOENT' || code === 'ENOTDIR') return { found: null, all: [] }
+    if (code === 'ENOENT') return { found: null, all: [] }
+    if (code === 'ENOTDIR') return { found: null, all: [], error: '路径存在但不是目录（同名文件占位）' }
     return { found: null, all: [], error: String(error?.message ?? error) }
   }
   const matched = []
@@ -196,10 +211,8 @@ function newestMatching(ctx, dirSegments, pattern, { limit = MAX_SCAN_FILES } = 
     matched.push(name)
   }
   matched.sort((a, b) => a.localeCompare(b))
-  const truncated = matched.length > limit
-  const picked = matched.slice(0, limit)
   const all = []
-  for (const name of picked) {
+  for (const name of matched) {
     const path = join(dir, name)
     let real
     try {
@@ -224,7 +237,9 @@ function newestMatching(ctx, dirSegments, pattern, { limit = MAX_SCAN_FILES } = 
     })
   }
   all.sort((a, b) => ((b.mtime ?? -1) - (a.mtime ?? -1)) || a.name.localeCompare(b.name))
-  return { found: all[0] ?? null, all, ...(truncated ? { truncated: true } : {}) }
+  const truncated = all.length > limit
+  const picked = all.slice(0, limit)
+  return { found: picked[0] ?? null, all: picked, ...(truncated ? { truncated: true } : {}) }
 }
 
 /** 统一的产物对象形状：字段顺序与契约一致，省略未定义的可选字段。 */
@@ -311,20 +326,23 @@ function collectReportPlain(ctx) {
     })
   }
   const notes = []
-  if (nonEmpty(html.error)) notes.push(`index.html：${html.error}`)
-  if (nonEmpty(md.error)) notes.push(`index.md：${md.error}`)
-  if (html.exists && html.isFile !== true && !nonEmpty(html.error)) notes.push('index.html 存在但不是普通文件')
+  const htmlProblem = probeProblem(html)
+  const mdProblem = probeProblem(md)
+  if (htmlProblem.length > 0) notes.push(`index.html：${htmlProblem}`)
+  if (mdProblem.length > 0) notes.push(`index.md：${mdProblem}`)
+  const broken = notes.length > 0
+  // 存在但读不了/不是普通文件 → partial，不能说成「还没有生成」。
   return artifact({
     id: 'report-plain',
     title: '人话报告',
-    summary: notes.length > 0
-      ? `人话报告文件读不了（${notes.join('；')}）。`
+    summary: broken
+      ? `人话报告文件存在但读不了（${notes.join('；')}），无法确认内容。`
       : '还没有生成人话报告（.coderef/report/plain/index.html 不存在）；可以让 AI 生成一次。',
-    status: 'missing',
+    status: broken ? 'partial' : 'missing',
     source: 'deterministic',
-    coverage: 'none',
+    coverage: broken ? 'partial' : 'none',
     updatedAt: null,
-    ...(notes.length > 0 ? { meta: notes.map((note, index) => ({ label: `读取异常${index + 1}`, value: note })) } : {}),
+    ...(broken ? { meta: notes.map((note, index) => ({ label: `读取异常${index + 1}`, value: note })) } : {}),
     actions: [askGenerate],
   })
 }
@@ -424,6 +442,23 @@ function collectAudit(ctx) {
   try {
     parsed = JSON.parse(read.text.replace(/^\uFEFF/u, ''))
   } catch (error) {
+    if (read.truncated) {
+      // 不是文件坏了：是超过了单次读取上限，只读了前 256KB，不能谎称「不是合法 JSON」。
+      const note = `文件超过 ${MAX_READ_BYTES} 字节，仅读取前 ${MAX_READ_BYTES} 字节，截断处之后的内容没读到`
+      return artifact({
+        id: 'audit',
+        title: '审计发现',
+        summary: `审计文件 ${file.name} 过大（${note}），无法完整解析与统计发现数量。`,
+        status: 'partial',
+        source: 'deterministic',
+        coverage: 'partial',
+        updatedAt: file.mtime,
+        path: file.path,
+        relativePath: file.rel,
+        meta: [...baseMeta, { label: '读取', value: note }],
+        actions,
+      })
+    }
     const reason = `不是合法 JSON：${String(error?.message ?? error)}`
     return artifact({
       id: 'audit',
@@ -470,8 +505,10 @@ function collectAudit(ctx) {
   return artifact({
     id: 'audit',
     title: '审计发现',
-    summary: `最近一次审计（${formatTime(file.mtime)}）共 ${counts.total} 条发现：高危 ${counts.high}、中危 ${counts.medium}、低危 ${counts.low}、提示 ${counts.info}${counts.unknown > 0 ? `、未标注级别 ${counts.unknown}` : ''}。`,
-    status: 'ready',
+    summary: read.truncated
+      ? `审计文件 ${file.name} 超过 ${MAX_READ_BYTES} 字节，仅读取前 ${MAX_READ_BYTES} 字节；已读到的部分统计为 ${counts.total} 条发现（高危 ${counts.high}、中危 ${counts.medium}、低危 ${counts.low}、提示 ${counts.info}${counts.unknown > 0 ? `、未标注级别 ${counts.unknown}` : ''}），不是完整数字。`
+      : `最近一次审计（${formatTime(file.mtime)}）共 ${counts.total} 条发现：高危 ${counts.high}、中危 ${counts.medium}、低危 ${counts.low}、提示 ${counts.info}${counts.unknown > 0 ? `、未标注级别 ${counts.unknown}` : ''}。`,
+    status: read.truncated ? 'partial' : 'ready',
     source: 'deterministic',
     coverage: read.truncated ? 'partial' : 'full',
     updatedAt: file.mtime,
@@ -485,8 +522,11 @@ function collectAudit(ctx) {
 /* ------------------------------------------------------------------ *
  * 3) wiki Wiki 文档（docs/wiki/）
  * ------------------------------------------------------------------ */
+/** 遍历预算：单次枚举最多处理的目录项数量（含目录与文件），防大树拖垮请求。 */
+const MAX_WALK_ENTRIES = 500
+
 /** 递归枚举 markdown（有上限、跳过隐藏目录/文件、软链跑出根跳过）。 */
-function walkMarkdown(ctx, startSegments, { maxFiles = MAX_SCAN_FILES, maxDepth = 5 } = {}) {
+function walkMarkdown(ctx, startSegments, { maxFiles = MAX_SCAN_FILES, maxDepth = 5, maxEntries = MAX_WALK_ENTRIES } = {}) {
   const { root, realRoot } = ctx
   const base = resolve(root, ...startSegments)
   if (!insideRoot(root, base)) return { files: [], truncated: false, errors: 1, missing: true }
@@ -501,9 +541,15 @@ function walkMarkdown(ctx, startSegments, { maxFiles = MAX_SCAN_FILES, maxDepth 
   if (!insideRoot(realRoot, baseReal)) return { files: [], truncated: false, errors: 1, missing: true }
   const out = []
   let truncated = false
+  let truncatedByDepth = false
+  let truncatedByBudget = false
   let errors = 0
+  // 真实路径去重：内部软链目录不重复展开（避免指数级重复遍历）。
+  const seenDirs = new Set([baseReal])
+  let budget = maxEntries
+  let exhausted = false
   const stack = [{ dir: base, rel: '', depth: 0 }]
-  while (stack.length > 0) {
+  while (stack.length > 0 && !exhausted) {
     const cur = stack.pop()
     let entries
     try {
@@ -514,6 +560,13 @@ function walkMarkdown(ctx, startSegments, { maxFiles = MAX_SCAN_FILES, maxDepth 
     }
     entries.sort((a, b) => String(a.name).localeCompare(String(b.name)))
     for (const entry of entries) {
+      if (budget <= 0) {
+        truncated = true
+        truncatedByBudget = true
+        exhausted = true
+        break
+      }
+      budget -= 1
       if (String(entry.name).startsWith('.')) continue
       const childRel = cur.rel.length > 0 ? `${cur.rel}/${entry.name}` : String(entry.name)
       const full = join(cur.dir, entry.name)
@@ -531,7 +584,22 @@ function walkMarkdown(ctx, startSegments, { maxFiles = MAX_SCAN_FILES, maxDepth 
         }
       }
       if (isDir) {
-        if (cur.depth < maxDepth) stack.push({ dir: full, rel: childRel, depth: cur.depth + 1 })
+        let realDir
+        try {
+          realDir = realpathSync(full)
+        } catch {
+          errors += 1
+          continue
+        }
+        if (!insideRoot(realRoot, realDir) || seenDirs.has(realDir)) continue
+        if (cur.depth >= maxDepth) {
+          // 深度上限挡住了目录：不知道里面有没有文档，如实标截断而不是沉默跳过。
+          truncated = true
+          truncatedByDepth = true
+          continue
+        }
+        seenDirs.add(realDir)
+        stack.push({ dir: full, rel: childRel, depth: cur.depth + 1 })
         continue
       }
       if (!isFile || !/\.md$/i.test(String(entry.name))) continue
@@ -556,7 +624,14 @@ function walkMarkdown(ctx, startSegments, { maxFiles = MAX_SCAN_FILES, maxDepth 
     }
   }
   out.sort((a, b) => a.rel.localeCompare(b.rel))
-  return { files: out, truncated, errors, missing: false }
+  return {
+    files: out,
+    truncated,
+    truncatedByDepth,
+    truncatedByBudget,
+    errors,
+    missing: false,
+  }
 }
 
 function firstPresent(obj, keys) {
@@ -568,7 +643,7 @@ function firstPresent(obj, keys) {
 }
 
 function collectWiki(ctx) {
-  const walk = walkMarkdown(ctx, ['docs', 'wiki'])
+  const walk = walkMarkdown(ctx, ['docs', 'wiki'], { maxDepth: MAX_WIKI_DEPTH })
   const indexMd = walk.files.find(item => item.rel.toLowerCase() === 'wiki_index.md') ?? null
   const updateFile = probeFile(ctx, ['docs', 'wiki', '.last-update.json'])
   const updateOk = readable(updateFile)
@@ -576,7 +651,14 @@ function collectWiki(ctx) {
   let updateMeta = null
   let recordUpdatedAt = null
   let recordDocCount = null
-  if (updateOk) {
+  let updateBad = false
+  if (!updateOk) {
+    const problem = probeProblem(updateFile)
+    if (problem.length > 0) {
+      updateBad = true
+      updateMeta = { label: '.last-update.json', value: `存在但读不出：${problem}` }
+    }
+  } else {
     const parsed = readJson(updateFile.path)
     if (parsed.ok) {
       const data = parsed.value
@@ -596,6 +678,7 @@ function collectWiki(ctx) {
       if (nonEmpty(timeRaw)) bits.push(`记录更新时间 ${timeRaw}`)
       updateMeta = { label: '.last-update.json', value: bits.length > 0 ? bits.join(' · ') : '已读取（没有可识别的 docCount/updatedAt 字段）' }
     } else {
+      updateBad = true
       updateMeta = { label: '.last-update.json', value: `存在但读不出：${parsed.reason}` }
     }
   }
@@ -660,20 +743,26 @@ function collectWiki(ctx) {
   }
   if (updated !== null) meta.push({ label: '最后更新', value: formatTime(updated) })
   meta.push({ label: '索引文件', value: indexMd === null ? '没有 WIKI_INDEX.md' : `WIKI_INDEX.md（${formatTime(indexMd.mtime)}）` })
-  if (walk.truncated) meta.push({ label: '枚举上限', value: `只扫描前 ${MAX_SCAN_FILES} 篇 .md，后续未纳入统计` })
+  if (walk.truncated) {
+    const why = []
+    if (walk.truncatedByDepth) why.push(`目录深度超过 ${MAX_WIKI_DEPTH} 层`)
+    if (walk.truncatedByBudget) why.push(`目录项超过 ${MAX_WALK_ENTRIES} 个`)
+    if (why.length === 0) why.push(`只扫描前 ${MAX_SCAN_FILES} 篇 .md`)
+    meta.push({ label: '枚举上限', value: `${why.join('、')}，后续未纳入统计` })
+  }
   if (walk.files.length > MAX_WIKI_ITEMS) meta.push({ label: '列表截断', value: `共 ${walk.files.length} 篇，仅列出前 ${MAX_WIKI_ITEMS} 篇` })
   if (walk.errors > 0) meta.push({ label: '读取异常', value: `${walk.errors} 个子目录/文件不可读，已跳过` })
   if (updateMeta) meta.push(updateMeta)
 
-  const truncated = walk.truncated || walk.errors > 0
+  const truncated = walk.truncated || walk.errors > 0 || updateBad
   const actions = []
   if (indexMd !== null) actions.push({ label: '打开 Wiki 索引', type: 'open', path: indexMd.abs })
   actions.push(ask)
   return artifact({
     id: 'wiki',
     title: 'Wiki 文档',
-    summary: `docs/wiki/ 下已有 ${walk.files.length} 篇 Wiki 文档${indexMd !== null ? '，带 WIKI_INDEX.md 索引' : '（没有 WIKI_INDEX.md）'}${walk.truncated ? `（仅扫描前 ${MAX_SCAN_FILES} 篇）` : ''}${walk.errors > 0 ? `，有 ${walk.errors} 处不可读` : ''}。`,
-    status: 'ready',
+    summary: `docs/wiki/ 下已有 ${walk.files.length} 篇 Wiki 文档${indexMd !== null ? '，带 WIKI_INDEX.md 索引' : '（没有 WIKI_INDEX.md）'}${walk.truncated ? '（受枚举上限限制，后续文档未纳入统计）' : ''}${walk.errors > 0 ? `，有 ${walk.errors} 处不可读` : ''}${updateBad ? '，.last-update.json 读不出' : ''}。${truncated ? '有读取失败/截断，统计不完整，详见 meta。' : ''}`,
+    status: truncated ? 'partial' : 'ready',
     source: 'model',
     coverage: truncated ? 'partial' : 'full',
     updatedAt: updated,
@@ -850,22 +939,32 @@ function collectKnowledge(ctx) {
   if (archCanvasLatest !== null) found.push('架构画布')
   if (overviewOk) found.push('项目总览')
 
+  // 问题清单：存在但读不了/解析失败/越界/不是普通文件（真正不存在的缺席不算问题）。
+  const issues = []
+  if (!identityOk) {
+    const problem = probeProblem(identity)
+    if (problem.length > 0) issues.push(`identity.json：${problem}`)
+  }
+  if (nonEmpty(kg.error)) issues.push(`.coderef/index：${kg.error}`)
+  if (nonEmpty(archHtml.error)) issues.push(`.coderef/arch_*.html：${archHtml.error}`)
+  if (!overviewOk) {
+    const problem = probeProblem(overview)
+    if (problem.length > 0) issues.push(`project_overview.html：${problem}`)
+  }
+
   if (found.length === 0) {
-    const errors = []
-    if (nonEmpty(identity.error)) errors.push(`identity.json：${identity.error}`)
-    if (nonEmpty(kg.error)) errors.push(`.coderef/index：${kg.error}`)
-    if (nonEmpty(overview.error)) errors.push(`project_overview.html：${overview.error}`)
+    const broken = issues.length > 0
     return artifact({
       id: 'knowledge',
       title: '知识图谱与架构',
-      summary: errors.length > 0
-        ? `知识图谱与架构产物读不了（${errors.join('；')}）。`
+      summary: broken
+        ? `知识图谱与架构产物存在但读不了（${issues.join('；')}）。`
         : '还没有生成知识图谱与架构产物（.coderef/arch/identity.json、.coderef/index/coderef_kg_*.db、.coderef/arch_*.html、project_overview.html 都不存在）。',
-      status: 'missing',
+      status: broken ? 'partial' : 'missing',
       source: 'deterministic',
-      coverage: 'none',
+      coverage: broken ? 'partial' : 'none',
       updatedAt: null,
-      ...(errors.length > 0 ? { meta: errors.map((note, index) => ({ label: `读取异常${index + 1}`, value: note })) } : {}),
+      ...(broken ? { meta: issues.map((note, index) => ({ label: `读取异常${index + 1}`, value: note })) } : {}),
       items: [],
       actions: [ask],
     })
@@ -885,6 +984,7 @@ function collectKnowledge(ctx) {
     } else {
       identityDetail += `；解析失败：${parsed.reason}`
       meta.push({ label: '架构身份解析', value: `文件存在但解析失败：${parsed.reason}` })
+      issues.push(`identity.json：解析失败（${parsed.reason}）`)
     }
     meta.unshift({ label: '架构身份', value: identityDetail })
     items.push({
@@ -894,7 +994,7 @@ function collectKnowledge(ctx) {
       status: identityParsedOk ? 'ready' : 'partial',
     })
   } else {
-    meta.push({ label: '架构身份', value: identity.error ? `读取异常：${identity.error}` : '未生成' })
+    meta.push({ label: '架构身份', value: nonEmpty(identity.error) ? `读取异常：${identity.error}` : (identity.exists ? '存在但不是普通文件' : '未生成') })
   }
   if (kg.found !== null) {
     times.push(kg.found.mtime)
@@ -918,18 +1018,22 @@ function collectKnowledge(ctx) {
     meta.push({ label: '项目总览', value: `project_overview.html（${formatTime(overview.mtime)}）` })
     items.push({ label: '项目总览', value: overview.rel, path: overview.path, status: 'ready' })
   }
+  if (!overviewOk && nonEmpty(probeProblem(overview))) {
+    meta.push({ label: '项目总览', value: `读取异常：${probeProblem(overview)}` })
+  }
   const updatedAt = times.filter(Number.isFinite).reduce((max, value) => (value > max ? value : max), -Infinity)
   const actions = []
   if (newestHtml !== null) actions.push({ label: '打开架构视图', type: 'open', path: newestHtml.path })
   actions.push(ask)
   const primary = newestHtml ?? (identityOk ? { path: identity.path, rel: identity.rel } : (kg.found ?? null))
+  const degraded = issues.length > 0 || items.some(item => item.status === 'partial')
   return artifact({
     id: 'knowledge',
     title: '知识图谱与架构',
-    summary: `已生成：${found.join('、')}。`,
-    status: 'ready',
+    summary: `已生成：${found.join('、')}。${degraded ? `部分产物读不了或解析失败（${issues.join('；') || '见列表'}），详见 meta。` : ''}`,
+    status: degraded ? 'partial' : 'ready',
     source: 'deterministic',
-    coverage: 'full',
+    coverage: degraded ? 'partial' : 'full',
     updatedAt: Number.isFinite(updatedAt) ? updatedAt : null,
     ...(primary !== null ? { path: primary.path, relativePath: primary.rel } : {}),
     meta,
@@ -958,13 +1062,16 @@ function collectMemory(ctx) {
   const meta = []
   const items = []
   const times = []
+  const issues = []
   let episodesReadable = true
+  let episodesPartial = false
   let episodeSummary = ''
   if (episodesOk) {
     times.push(episodes.mtime)
     const read = readCapped(episodes.path)
     if (!read.ok) {
       episodesReadable = false
+      episodesPartial = true
       meta.push({ label: '操作记忆', value: `文件存在但读不出：${read.reason}` })
       episodeSummary = `操作记忆文件存在但读不出（${read.reason}）`
     } else {
@@ -986,13 +1093,19 @@ function collectMemory(ctx) {
         }
         if (valid === 0) {
           episodesReadable = false
+          episodesPartial = true
           meta.push({ label: '操作记忆', value: `文件存在，但 ${lines.length} 行都解析不出 JSON 记录` })
           episodeSummary = `操作记忆文件存在，但 ${lines.length} 行都解析不出 JSON 记录`
         } else {
           const note = read.truncated ? `仅统计前 ${MAX_READ_BYTES} 字节` : ''
           meta.push({ label: '操作记忆条数', value: `${valid}${note ? `（${note}）` : ''}` })
-          if (invalid > 0) meta.push({ label: '读不出的行', value: `${invalid} 行${read.truncated ? '（可能被截断）' : ''}` })
-          episodeSummary = `操作记忆 ${valid} 条${invalid > 0 ? `（另有 ${invalid} 行读不出）` : ''}`
+          // 混入坏行或读到上限被截断：条目数不完整，如实标 partial，不冒充满分。
+          if (invalid > 0) {
+            episodesPartial = true
+            meta.push({ label: '读不出的行', value: `${invalid} 行${read.truncated ? '（可能被截断）' : ''}` })
+          }
+          if (read.truncated) episodesPartial = true
+          episodeSummary = `操作记忆 ${valid} 条${invalid > 0 ? `（另有 ${invalid} 行读不出）` : ''}${read.truncated ? `（仅统计前 ${MAX_READ_BYTES} 字节，可能不完整）` : ''}`
         }
       }
     }
@@ -1000,40 +1113,54 @@ function collectMemory(ctx) {
       label: '操作记忆（memory-episodes.jsonl）',
       value: `${formatSize(episodes.size) || '文件'} · ${formatTime(episodes.mtime)}`.replace(/^ · /u, ''),
       path: episodes.path,
-      status: episodesReadable ? 'ready' : 'partial',
+      status: episodesReadable && !episodesPartial ? 'ready' : 'partial',
     })
-  } else if (nonEmpty(episodes.error)) {
-    episodesReadable = false
-    meta.push({ label: '操作记忆', value: `读取异常：${episodes.error}` })
+  } else {
+    const problem = probeProblem(episodes)
+    if (problem.length > 0) {
+      episodesReadable = false
+      episodesPartial = true
+      issues.push(`memory-episodes.jsonl：${problem}`)
+      meta.push({ label: '操作记忆', value: `读取异常：${problem}` })
+    }
   }
   if (dreamOk) {
     times.push(dream.mtime)
     meta.push({ label: '梦笔记 DREAM.md', value: formatTime(dream.mtime) })
     items.push({ label: '梦笔记 DREAM.md', value: `${formatSize(dream.size) || '文件'} · ${formatTime(dream.mtime)}`.replace(/^ · /u, ''), path: dream.path, status: 'ready' })
+  } else {
+    const problem = probeProblem(dream)
+    if (problem.length > 0) {
+      issues.push(`DREAM.md：${problem}`)
+      meta.push({ label: '梦笔记 DREAM.md', value: `读取异常：${problem}` })
+    }
   }
   if (memoryMdOk) {
     times.push(memoryMd.mtime)
     meta.push({ label: '记忆笔记 MEMORY.md', value: formatTime(memoryMd.mtime) })
     items.push({ label: '记忆笔记 MEMORY.md', value: `${formatSize(memoryMd.size) || '文件'} · ${formatTime(memoryMd.mtime)}`.replace(/^ · /u, ''), path: memoryMd.path, status: 'ready' })
+  } else {
+    const problem = probeProblem(memoryMd)
+    if (problem.length > 0) {
+      issues.push(`MEMORY.md：${problem}`)
+      meta.push({ label: '记忆笔记 MEMORY.md', value: `读取异常：${problem}` })
+    }
   }
 
   const any = episodesOk || dreamOk || memoryMdOk
   if (!any) {
-    const errors = []
-    if (nonEmpty(episodes.error)) errors.push(`memory-episodes.jsonl：${episodes.error}`)
-    if (nonEmpty(dream.error)) errors.push(`DREAM.md：${dream.error}`)
-    if (nonEmpty(memoryMd.error)) errors.push(`MEMORY.md：${memoryMd.error}`)
+    const broken = issues.length > 0
     return artifact({
       id: 'memory',
       title: '操作记忆与梦',
-      summary: errors.length > 0
-        ? `操作记忆与梦产物读不了（${errors.join('；')}）。`
+      summary: broken
+        ? `操作记忆与梦产物存在但读不了（${issues.join('；')}）。`
         : '还没有操作记忆与梦笔记（.coderef/dsh/memory-episodes.jsonl、.coderef/dream/DREAM.md、MEMORY.md 都不存在）。',
-      status: 'missing',
+      status: broken ? 'partial' : 'missing',
       source: 'deterministic',
-      coverage: 'none',
+      coverage: broken ? 'partial' : 'none',
       updatedAt: null,
-      ...(errors.length > 0 ? { meta: errors.map((note, index) => ({ label: `读取异常${index + 1}`, value: note })) } : {}),
+      ...(broken ? { meta: issues.map((note, index) => ({ label: `读取异常${index + 1}`, value: note })) } : {}),
       items: [],
       actions: [ask],
     })
@@ -1042,18 +1169,19 @@ function collectMemory(ctx) {
   const updatedAt = times.filter(Number.isFinite).reduce((max, value) => (value > max ? value : max), -Infinity)
   const parts = []
   if (episodesOk) parts.push(episodeSummary || '操作记忆文件存在')
+  if (episodesOk === false && episodesPartial) parts.push('操作记忆文件存在但读不出')
   if (dreamOk) parts.push('梦笔记 DREAM.md 已生成')
   if (memoryMdOk) parts.push('记忆笔记 MEMORY.md 已生成')
   const actions = []
   if (dreamOk) actions.push({ label: '打开梦笔记 DREAM.md', type: 'open', path: dream.path })
   else if (memoryMdOk) actions.push({ label: '打开记忆笔记 MEMORY.md', type: 'open', path: memoryMd.path })
   actions.push(ask)
-  const broken = !episodesReadable
+  const broken = !episodesReadable || episodesPartial || issues.length > 0
   const primary = dreamOk ? { path: dream.path, rel: dream.rel } : (memoryMdOk ? { path: memoryMd.path, rel: memoryMd.rel } : { path: episodes.path, rel: episodes.rel })
   return artifact({
     id: 'memory',
     title: '操作记忆与梦',
-    summary: `${parts.join('；')}。${broken ? '有记忆记录读不出，详见 meta。' : ''}`,
+    summary: `${parts.join('；')}。${broken ? '有记忆记录读不出或不完整，详见 meta。' : ''}`,
     status: broken ? 'partial' : 'ready',
     source: 'deterministic',
     coverage: broken ? 'partial' : 'full',
@@ -1083,7 +1211,7 @@ function collectIntent(ctx, intentDirOverride) {
     entries = readdirSync(dir, { withFileTypes: true })
   } catch (error) {
     const code = error?.code
-    if (code === 'ENOENT' || code === 'ENOTDIR') {
+    if (code === 'ENOENT') {
       return artifact({
         id: 'intent',
         title: '意图规则',
@@ -1093,6 +1221,21 @@ function collectIntent(ctx, intentDirOverride) {
         coverage: 'none',
         updatedAt: null,
         meta: [{ label: '意图目录', value: dirLabel }],
+        items: [],
+        actions: [ask],
+      })
+    }
+    if (code === 'ENOTDIR') {
+      // 路径存在但不是目录：不能当成「还没有规则」。
+      return artifact({
+        id: 'intent',
+        title: '意图规则',
+        summary: `意图路径（${dirLabel}）存在但不是目录，无法读取意图规则。`,
+        status: 'partial',
+        source: 'human',
+        coverage: 'partial',
+        updatedAt: null,
+        meta: [{ label: '意图目录', value: dirLabel }, { label: '读取失败', value: '存在但不是目录' }],
         items: [],
         actions: [ask],
       })
@@ -1112,24 +1255,87 @@ function collectIntent(ctx, intentDirOverride) {
   }
 
   let dirReal = dir
-  try { dirReal = realpathSync(dir) } catch { /* 保持字面路径 */ }
+  try {
+    dirReal = realpathSync(dir)
+  } catch (error) {
+    return artifact({
+      id: 'intent',
+      title: '意图规则',
+      summary: `意图目录的真实路径解析不了（${String(error?.message ?? error)}）。`,
+      status: 'partial',
+      source: 'human',
+      coverage: 'partial',
+      updatedAt: null,
+      meta: [{ label: '意图目录', value: dirLabel }, { label: '读取失败', value: String(error?.message ?? error) }],
+      items: [],
+      actions: [ask],
+    })
+  }
+  // 默认 intent/ 必须真实落在项目根内：intent -> 外部目录（软链/junction）一律拒绝读取，
+  // 避免外部 JSON 的标题/路径混进成果清单。显式 intentDir 是调用方主动指定，保留放行。
+  if (!explicit && !insideRoot(ctx.realRoot, dirReal)) {
+    return artifact({
+      id: 'intent',
+      title: '意图规则',
+      summary: '意图目录 intent 的真实路径跑出了项目根（疑似软链/junction），已拒绝读取。',
+      status: 'partial',
+      source: 'human',
+      coverage: 'partial',
+      updatedAt: null,
+      meta: [
+        { label: '意图目录', value: dirLabel },
+        { label: '读取失败', value: '真实路径跑出了项目根（疑似软链），已拒绝读取' },
+      ],
+      items: [],
+      actions: [ask],
+    })
+  }
   const names = []
+  let outsideSkipped = 0
   for (const entry of entries) {
     const name = String(entry.name)
     if (name.startsWith('.') || !/\.json$/i.test(name)) continue
-    if (entry.isFile() === true) {
-      names.push(name)
+    if (entry.isFile() !== true && entry.isSymbolicLink() !== true && entry.isDirectory() !== true) continue
+    const abs = join(dir, name)
+    let real
+    try {
+      real = realpathSync(abs)
+    } catch {
+      continue // 坏软链/刚被删：跳过
+    }
+    // 文件（含 junction）的真实路径必须仍在意图目录内，且默认目录必须仍在项目根内。
+    if (!insideRoot(dirReal, real) || (!explicit && !insideRoot(ctx.realRoot, real))) {
+      outsideSkipped += 1
       continue
     }
-    if (entry.isSymbolicLink() === true) {
-      try {
-        const real = realpathSync(join(dir, name))
-        if (insideRoot(dirReal, real) && statSync(real).isFile() === true) names.push(name)
-      } catch { /* 跳过坏软链 */ }
+    let info
+    try {
+      info = statSync(real)
+    } catch {
+      continue
     }
+    if (info.isFile() !== true) continue
+    names.push(name)
   }
   names.sort((a, b) => a.localeCompare(b))
   if (names.length === 0) {
+    if (outsideSkipped > 0) {
+      return artifact({
+        id: 'intent',
+        title: '意图规则',
+        summary: `意图目录（${dirLabel}）里有 ${outsideSkipped} 个 *.json 条目的真实路径跑出了项目根，已拒绝读取。`,
+        status: 'partial',
+        source: 'human',
+        coverage: 'partial',
+        updatedAt: null,
+        meta: [
+          { label: '意图目录', value: dirLabel },
+          { label: '读取失败', value: `${outsideSkipped} 个条目真实路径跑出项目根（疑似软链），已拒绝读取` },
+        ],
+        items: [],
+        actions: [ask],
+      })
+    }
     return artifact({
       id: 'intent',
       title: '意图规则',
@@ -1189,13 +1395,15 @@ function collectIntent(ctx, intentDirOverride) {
   if (Number.isFinite(updatedAt)) meta.push({ label: '更新时间', value: formatTime(updatedAt) })
   if (truncated) meta.push({ label: '列表截断', value: `共 ${names.length} 条，仅列出前 ${MAX_INTENT_ITEMS} 条` })
   if (parseFailed > 0) meta.push({ label: '读不出的规则', value: `${parseFailed} 条（JSON 解析失败，仅列出文件名）` })
+  if (outsideSkipped > 0) meta.push({ label: '越界跳过', value: `${outsideSkipped} 个条目真实路径跑出项目根，已拒绝读取` })
+  const parsedBad = parseFailed > 0
   return artifact({
     id: 'intent',
     title: '意图规则',
-    summary: `${dirLabel} 下共有 ${names.length} 条意图规则${parseFailed > 0 ? `（其中 ${parseFailed} 条 JSON 读不出）` : ''}。`,
-    status: 'ready',
+    summary: `${dirLabel} 下共有 ${names.length} 条意图规则${parsedBad ? `（其中 ${parseFailed} 条 JSON 读不出，统计不完整）` : ''}${outsideSkipped > 0 ? `；另有 ${outsideSkipped} 个条目越界被拒绝` : ''}。`,
+    status: parsedBad ? 'partial' : 'ready',
     source: 'human',
-    coverage: truncated ? 'partial' : 'full',
+    coverage: parsedBad || truncated ? 'partial' : 'full',
     updatedAt: Number.isFinite(updatedAt) ? updatedAt : null,
     ...(explicit ? {} : { relativePath: 'intent' }),
     meta,
@@ -1265,23 +1473,29 @@ function collectGovernance(ctx) {
   if (journalOk) found.push('改造链条')
   if (workItems.exists && workItems.isDir === true) found.push('工作项目录')
 
+  // 问题清单：存在但读不了/不是普通文件/解析失败/越界（缺席不算问题）。
+  const issues = []
+  const dbProblem = probeProblem(db)
+  const boardProblem = probeProblem(board)
+  const journalProblem = probeProblem(journal)
+  if (dbProblem.length > 0) issues.push(`governance.db：${dbProblem}`)
+  if (boardProblem.length > 0) issues.push(`gov_board.html：${boardProblem}`)
+  if (journalProblem.length > 0) issues.push(`retrofit/journal.json：${journalProblem}`)
+  if (nonEmpty(workItems.error)) issues.push(`gov/work-items：${workItems.error}`)
+
   if (found.length === 0) {
-    const errors = []
-    if (nonEmpty(db.error)) errors.push(`governance.db：${db.error}`)
-    if (nonEmpty(board.error)) errors.push(`gov_board.html：${board.error}`)
-    if (nonEmpty(journal.error)) errors.push(`retrofit/journal.json：${journal.error}`)
-    if (nonEmpty(workItems.error)) errors.push(`gov/work-items：${workItems.error}`)
+    const broken = issues.length > 0
     return artifact({
       id: 'governance',
       title: '治理台账',
-      summary: errors.length > 0
-        ? `治理台账产物读不了（${errors.join('；')}）。`
+      summary: broken
+        ? `治理台账产物存在但读不了（${issues.join('；')}）。`
         : '还没有治理台账（.coderef/governance.db、gov_board.html、retrofit/journal.json、gov/work-items 都不存在）。',
-      status: 'missing',
+      status: broken ? 'partial' : 'missing',
       source: 'deterministic',
-      coverage: 'none',
+      coverage: broken ? 'partial' : 'none',
       updatedAt: null,
-      ...(errors.length > 0 ? { meta: errors.map((note, index) => ({ label: `读取异常${index + 1}`, value: note })) } : {}),
+      ...(broken ? { meta: issues.map((note, index) => ({ label: `读取异常${index + 1}`, value: note })) } : {}),
       actions: [ask],
     })
   }
@@ -1293,18 +1507,24 @@ function collectGovernance(ctx) {
     times.push(db.mtime)
     meta.push({ label: '治理台账', value: `governance.db（${formatTime(db.mtime)}）` })
     items.push({ label: '治理台账', value: `.coderef/governance.db · ${formatTime(db.mtime)}`, path: db.path, status: 'ready' })
+  } else if (dbProblem.length > 0) {
+    meta.push({ label: '治理台账', value: `读取异常：${dbProblem}` })
   }
   if (boardOk) {
     times.push(board.mtime)
     meta.push({ label: '治理看板', value: `gov_board.html（${formatTime(board.mtime)}）` })
     items.push({ label: '治理看板', value: `.coderef/gov_board.html · ${formatTime(board.mtime)}`, path: board.path, status: 'ready' })
+  } else if (boardProblem.length > 0) {
+    meta.push({ label: '治理看板', value: `读取异常：${boardProblem}` })
   }
   if (journalOk) {
     times.push(journal.mtime)
     let detail = `已存在（${formatTime(journal.mtime)}）`
     const parsed = readJson(journal.path)
-    if (!parsed.ok) detail += `；解析失败：${parsed.reason}`
-    else {
+    if (!parsed.ok) {
+      detail += `；解析失败：${parsed.reason}`
+      issues.push(`retrofit/journal.json：解析失败（${parsed.reason}）`)
+    } else {
       const data = parsed.value
       if (isObject(data)) {
         const steps = firstPresent(data, ['steps', 'items', 'stages'])
@@ -1313,6 +1533,8 @@ function collectGovernance(ctx) {
     }
     meta.push({ label: '改造链条', value: `retrofit/journal.json：${detail}` })
     items.push({ label: '改造链条', value: `.coderef/retrofit/journal.json · ${formatTime(journal.mtime)}`, path: journal.path, status: parsed.ok ? 'ready' : 'partial' })
+  } else if (journalProblem.length > 0) {
+    meta.push({ label: '改造链条', value: `读取异常：${journalProblem}` })
   }
   if (workItems.exists && workItems.isDir === true) {
     // 目录 mtime 只反映"最近增删目录项"，不作为产物更新时间（updatedAt 只认文件 mtime）。
@@ -1338,13 +1560,14 @@ function collectGovernance(ctx) {
   if (workItems.exists && workItems.isDir === true) {
     parts.push(workItems.count !== null && workItems.count !== undefined ? `工作项 ${workItems.capped ? `${MAX_DIR_ENTRIES}+` : workItems.count} 条` : '工作项目录（条目数读不出）')
   }
+  const degraded = issues.length > 0 || items.some(item => item.status === 'partial')
   return artifact({
     id: 'governance',
     title: '治理台账',
-    summary: `已有：${parts.join('、')}。`,
-    status: 'ready',
+    summary: `已有：${parts.join('、')}。${degraded ? `部分产物读不了或解析失败（${issues.join('；') || '见列表'}），详见 meta。` : ''}`,
+    status: degraded ? 'partial' : 'ready',
     source: 'deterministic',
-    coverage: 'full',
+    coverage: degraded ? 'partial' : 'full',
     updatedAt: Number.isFinite(updatedAt) ? updatedAt : null,
     ...(primary !== null ? { path: primary.path, relativePath: primary.rel } : {}),
     meta,
@@ -1383,16 +1606,36 @@ export function collectArtifacts({ projectRoot, intentDir = '' } = {}) {
     return { ok: false, error: `项目根无法解析真实路径：${root}（${String(error?.message ?? error)}）`, artifacts: [] }
   }
   const ctx = { root, realRoot }
-  const artifacts = [
-    collectReportPlain(ctx),
-    collectAudit(ctx),
-    collectWiki(ctx),
-    collectCanvas(ctx),
-    collectKnowledge(ctx),
-    collectMemory(ctx),
-    collectIntent(ctx, intentDir),
-    collectGovernance(ctx),
+  // 单个收集器遇到 EACCES 等意外异常时降级为 partial，不把整条路由拖成 500
+  //（项目根本身不可用仍按原 500 契约返回 ok:false）。
+  const specs = [
+    ['report-plain', '人话报告', 'deterministic', () => collectReportPlain(ctx)],
+    ['audit', '审计发现', 'deterministic', () => collectAudit(ctx)],
+    ['wiki', 'Wiki 文档', 'model', () => collectWiki(ctx)],
+    ['canvas', '画布', 'deterministic', () => collectCanvas(ctx)],
+    ['knowledge', '知识图谱与架构', 'deterministic', () => collectKnowledge(ctx)],
+    ['memory', '操作记忆与梦', 'deterministic', () => collectMemory(ctx)],
+    ['intent', '意图规则', 'human', () => collectIntent(ctx, intentDir)],
+    ['governance', '治理台账', 'deterministic', () => collectGovernance(ctx)],
   ]
+  const artifacts = specs.map(([id, title, source, run]) => {
+    try {
+      return run()
+    } catch (error) {
+      const message = String(error?.message ?? error)
+      return artifact({
+        id,
+        title,
+        summary: `读取这个成果时出错（${message}），无法确认有没有产物。`,
+        status: 'partial',
+        source,
+        coverage: 'partial',
+        updatedAt: null,
+        meta: [{ label: '读取异常', value: message }],
+        actions: [],
+      })
+    }
+  })
   const counts = { ready: 0, partial: 0, draft: 0, missing: 0, total: artifacts.length }
   for (const item of artifacts) {
     if (item.status === 'ready') counts.ready += 1

@@ -206,36 +206,139 @@ check('内核失败时保留上一次的注入段（不返回空）', async () =
   assert.equal(after, good, '失败不能让已学到的记忆消失')
 })
 
-check('episode 落盘根跟随 projectRoot 函数：父工作区下探到子项目 B 后写 B 的账本，不再写父根 A', async () => {
+check('episode 落盘根跟随 projectRoot 函数（非零 ttl）：A→B 切换不命中 A 缓存、不写 A、不返回 A 文本；B→A 同理', async () => {
   const parentA = mkdtempSync(join(tmpdir(), 'coderef-memory-a-'))
   const childB = mkdtempSync(join(tmpdir(), 'coderef-memory-b-'))
   let current = parentA
+  const calls = []
   const backend = {
     available: true,
     async start() { return true },
-    async call() {
-      return { memory_digest: { items: [{ kind: '工具', text: 'python: /usr/bin/python3' }] } }
+    async call(name, args) {
+      calls.push(args.project_path)
+      const text = args.project_path === parentA ? 'python: /usr/bin/python3' : 'node: /usr/bin/node'
+      return { memory_digest: { items: [{ kind: '工具', text }] } }
     },
   }
-  const digest = createMemoryDigest({ backend, projectRoot: () => current, ttlMs: 0 })
+  // 关键：非零 ttl 也必须在根切换后重新取，不能靠 ttlMs:0 绕过缓存来「碰巧通过」。
+  const digest = createMemoryDigest({ backend, projectRoot: () => current, ttlMs: 600_000 })
   const fileA = join(parentA, '.coderef', 'dsh', 'memory-episodes.jsonl')
   const fileB = join(childB, '.coderef', 'dsh', 'memory-episodes.jsonl')
   try {
-    await digest()
+    const textA1 = await digest()
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0], parentA)
+    assert.match(textA1, /python: \/usr\/bin\/python3/)
     assert.equal(existsSync(fileA), true, 'A 根存在时先写 A 的账本')
     assert.equal(existsSync(fileB), false)
     const ledgerA = readFileSync(fileA, 'utf8')
-    // 父工作区下探到子项目 B：projectRoot 函数改指 B，之后 episode 必须落到 B
+
+    // 父工作区下探到子项目 B：projectRoot 函数改指 B，ttl 内也必须重新取 B。
     current = childB
-    await digest()
+    const textB = await digest()
+    assert.equal(calls.length, 2, '切到 B 后必须重新调用 backend，不能命中 A 缓存')
+    assert.equal(calls[1], childB)
+    assert.match(textB, /node: \/usr\/bin\/node/, '返回的应是 B 的环境事实')
+    assert.equal(textB.includes('python: /usr/bin/python3'), false, '不得把 A 的文本返回给 B')
     assert.equal(existsSync(fileB), true, '切到 B 后 episode 必须写到 B，不能仍写父根 A')
     assert.equal(readFileSync(fileA, 'utf8'), ledgerA, 'A 的账本不再追加 B 的扫描')
     const ledgerB = readFileSync(fileB, 'utf8')
     assert.match(ledgerB, /operation_memory/, 'B 的账本记下这次扫描的来源')
     assert.ok(ledgerB.trim().split('\n').length >= 2, 'B 的账本同时有 episode 与事实记录')
+
+    // 再切回 A（仍在 ttl 内）：同样不能命中 B 的缓存，必须重新取 A。
+    current = parentA
+    const textA2 = await digest()
+    assert.equal(calls.length, 3, 'B→A 必须重新调用 backend')
+    assert.equal(calls[2], parentA)
+    assert.match(textA2, /python: \/usr\/bin\/python3/)
+    assert.equal(textA2.includes('node: /usr/bin/node'), false, '不得把 B 的文本返回给 A')
+    assert.ok(readFileSync(fileA, 'utf8').length > ledgerA.length, 'A 的账本追加了这次扫描')
+    assert.equal(readFileSync(fileB, 'utf8'), ledgerB, 'B 的账本不再追加 A 的扫描')
   } finally {
     rmSync(parentA, { recursive: true, force: true })
     rmSync(childB, { recursive: true, force: true })
+  }
+})
+
+check('根切换后新根取数失败：不把旧根的缓存文本当新根答案，也不写新根账本', async () => {
+  const parentA = mkdtempSync(join(tmpdir(), 'coderef-memory-fail-a-'))
+  const childB = mkdtempSync(join(tmpdir(), 'coderef-memory-fail-b-'))
+  let current = parentA
+  let fail = false
+  const backend = {
+    available: true,
+    async start() { return true },
+    async call() {
+      if (fail) throw new Error('内核断开')
+      return { memory_digest: { items: [{ kind: '工具', text: 'python: /usr/bin/python3' }] } }
+    },
+  }
+  const digest = createMemoryDigest({ backend, projectRoot: () => current, ttlMs: 600_000 })
+  try {
+    const textA = await digest()
+    assert.match(textA, /python: \/usr\/bin\/python3/)
+    current = childB
+    fail = true
+    const textB = await digest()
+    assert.equal(textB.includes('python: /usr/bin/python3'), false, 'A 的记忆不能泄漏给 B')
+    assert.equal(existsSync(join(childB, '.coderef', 'dsh', 'memory-episodes.jsonl')), false)
+    // 根还是 B 时：失败后回到 B，仍是空而不是 A 的缓存。
+    const textB2 = await digest()
+    assert.equal(textB2.includes('python: /usr/bin/python3'), false)
+  } finally {
+    rmSync(parentA, { recursive: true, force: true })
+    rmSync(childB, { recursive: true, force: true })
+  }
+})
+
+check('TOCTOU：await backend 期间生效根从 A 切到 B，本次恢复仍写发起时的根 A，不写 B', async () => {
+  const rootA = mkdtempSync(join(tmpdir(), 'coderef-memory-toctou-a-'))
+  const rootB = mkdtempSync(join(tmpdir(), 'coderef-memory-toctou-b-'))
+  let current = rootA
+  const calls = []
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const backend = {
+    available: true,
+    async start() { return true },
+    async call(name, args) {
+      calls.push(args.project_path)
+      if (calls.length === 1) {
+        // 模拟等待期间父工作区下探到子项目 B（根切换发生在 await 期间）。
+        current = rootB
+        await gate
+        return { memory_digest: { items: [{ kind: '工具', text: 'python: /usr/bin/python3' }] } }
+      }
+      return { memory_digest: { items: [{ kind: '工具', text: 'node: /usr/bin/node' }] } }
+    },
+  }
+  const digest = createMemoryDigest({ backend, projectRoot: () => current, ttlMs: 600_000 })
+  const fileA = join(rootA, '.coderef', 'dsh', 'memory-episodes.jsonl')
+  const fileB = join(rootB, '.coderef', 'dsh', 'memory-episodes.jsonl')
+  try {
+    const pending = digest()
+    // 等 backend 被调起并完成根切换，再放行响应。
+    await new Promise(resolve => setTimeout(resolve, 5))
+    assert.equal(calls[0], rootA, '请求体用的是发起时的根 A')
+    assert.equal(current, rootB, '等待期间已经切到 B')
+    release()
+    const text = await pending
+    assert.match(text, /python: \/usr\/bin\/python3/)
+    assert.equal(existsSync(fileA), true, '恢复出的事实必须落到发起时的根 A')
+    assert.match(readFileSync(fileA, 'utf8'), /operation_memory/)
+    assert.equal(existsSync(fileB), false, '不能因为 await 后根已变就把 A 的事实写进 B')
+
+    // 之后在 B 上再取一次：正常写 B，且不碰 A。
+    const ledgerA = readFileSync(fileA, 'utf8')
+    const textB = await digest()
+    assert.equal(calls[1], rootB)
+    assert.match(textB, /node: \/usr\/bin\/node/)
+    assert.equal(existsSync(fileB), true)
+    assert.equal(readFileSync(fileA, 'utf8'), ledgerA)
+  } finally {
+    rmSync(rootA, { recursive: true, force: true })
+    rmSync(rootB, { recursive: true, force: true })
   }
 })
 

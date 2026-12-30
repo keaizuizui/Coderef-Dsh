@@ -15,8 +15,8 @@
  * 所有函数都不抛：返回 `{ ok:true, ... }` 或 `{ ok:false, reason }`，由调用方决定
  * 用什么文案呈现（CLI 走非零退出，工具走结构化错误）。
  */
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import {
   DAY_MS,
@@ -86,29 +86,66 @@ export function newEntryId(entries, now = Date.now()) {
 }
 
 /**
- * 读最近一份审计明细（用于过滤占比）；没有就返回 null（不拿 0 冒充）。
+ * 读最近一份可用的审计明细，并说明「为什么读不到」：
+ *   - `{ findings: any[], problem: null }`                  读到了（兼容 `{findings:[...]}` 与顶层数组）
+ *   - `{ findings: null, problem: 'no-files' }`             目录不存在 / 没有 audit_findings_*.json / 全部指向不可读路径
+ *   - `{ findings: null, problem: 'unreadable' }`           文件都在，但都是坏 JSON、读失败或悬空链接
+ *   - `{ findings: null, problem: 'unsupported-shape' }`    JSON 能解析，但既不是 findings 数组也不是顶层数组
+ *
+ * 坏/悬空文件逐个跳过，绝不向外抛：`latestAuditFindings*` 的契约是「读不到就返回 null」，
+ * 调用方（预算闸门 / CLI verify）据此降级，而不是让整个登记/校验栈崩掉。
+ * 多份明细按 mtime 从新到旧尝试，取第一份能用的。
+ *
  * @param {string} root
- * @returns {any[] | null}
+ * @returns {{ findings: any[] | null, problem: null | 'no-files' | 'unreadable' | 'unsupported-shape' }}
  */
-export function latestAuditFindings(root) {
+export function latestAuditFindingsInfo(root) {
   const dir = join(String(root ?? ''), '.coderef')
   let names
   try {
     names = readdirSync(dir).filter(name => /^audit_findings_.*\.json$/.test(name))
   } catch {
-    return null
+    return { findings: null, problem: 'no-files' }
   }
-  const files = names
-    .map(name => join(dir, name))
-    .map(path => ({ path, mtime: statSync(path).mtimeMs }))
-    .sort((a, b) => b.mtime - a.mtime)
-  if (files.length === 0) return null
-  try {
-    const parsed = JSON.parse(readFileSync(files[0].path, 'utf8'))
-    return Array.isArray(parsed?.findings) ? parsed.findings : null
-  } catch {
-    return null
+  if (names.length === 0) return { findings: null, problem: 'no-files' }
+  const candidates = []
+  for (const name of names) {
+    const path = join(dir, name)
+    try {
+      const stat = statSync(path)
+      if (stat.isFile() === true) candidates.push({ path, mtime: stat.mtimeMs })
+    } catch {
+      // 悬空软链 / 权限不足 / 并发删除：跳过这一份，不让整个读取崩溃。
+    }
   }
+  if (candidates.length === 0) return { findings: null, problem: 'unreadable' }
+  candidates.sort((a, b) => b.mtime - a.mtime)
+  let sawUnsupported = false
+  let sawUnreadable = false
+  for (const file of candidates) {
+    let parsed
+    try {
+      parsed = JSON.parse(readFileSync(file.path, 'utf8'))
+    } catch {
+      sawUnreadable = true
+      continue
+    }
+    const list = Array.isArray(parsed) ? parsed : parsed?.findings
+    if (Array.isArray(list)) return { findings: list, problem: null }
+    sawUnsupported = true
+  }
+  if (sawUnsupported && !sawUnreadable) return { findings: null, problem: 'unsupported-shape' }
+  return { findings: null, problem: 'unreadable' }
+}
+
+/**
+ * 读最近一份审计明细的 findings；没有/读不出/形状不支持都返回 null（不拿 0 冒充）。
+ * 需要区分原因时用 `latestAuditFindingsInfo`。
+ * @param {string} root
+ * @returns {any[] | null}
+ */
+export function latestAuditFindings(root) {
+  return latestAuditFindingsInfo(root).findings
 }
 
 /**
@@ -132,9 +169,23 @@ export function budgetGuard({
   if (nextActive > maxActive) {
     return { ok: false, reason: `活跃条目将达 ${nextActive} 条，超过上限 ${maxActive}：先复核并停用一批旧条目` }
   }
-  const auditFindings = findings === undefined ? latestAuditFindings(root) : findings
+  let auditFindings
+  let skipNote = '没有可读的 .coderef/audit_findings_*.json，过滤占比无法计算（本次跳过该闸门）'
+  if (findings === undefined) {
+    const info = latestAuditFindingsInfo(root)
+    auditFindings = info.findings
+    if (info.problem === 'unsupported-shape') {
+      skipNote = '最近一份审计明细 .coderef/audit_findings_*.json 的 JSON 形状不支持'
+        + '（既不是 { findings: [...] } 也不是顶层数组），过滤占比无法计算（本次跳过该闸门）'
+    } else if (info.problem === 'unreadable') {
+      skipNote = '找到了 .coderef/audit_findings_*.json，但都读不出或不是合法 JSON（坏文件/悬空链接/权限），'
+        + '过滤占比无法计算（本次跳过该闸门）'
+    }
+  } else {
+    auditFindings = findings
+  }
   if (auditFindings === null || auditFindings === undefined) {
-    return { ok: true, note: '没有可读的 .coderef/audit_findings_*.json，过滤占比无法计算（本次跳过该闸门）' }
+    return { ok: true, note: skipNote }
   }
   const ratio = filteredRatio(auditFindings, [...list, candidate], { root, now })
   if (ratio !== null && ratio.ratio > maxFilterRatio) {
@@ -150,9 +201,33 @@ export function budgetGuard({
   }
 }
 
+/** 大小写折叠只在大小写不敏感的文件系统上做（Windows）。 */
+const foldPath = process.platform === 'win32'
+  ? (/** @type {string} */ p) => p.toLowerCase()
+  : (/** @type {string} */ p) => p
+
 /**
- * 解析 occurrence 条目的定位：校验 file（相对路径、不越界、真实存在）→ 取
- * snippet（优先）或 line 对应行 → 在文件里定位 → 生成指纹。
+ * 真实路径是否严格位于真实项目根之内（不含根本身）。
+ * 先对两边折叠大小写再 relative：Windows 盘符/目录大小写不同不算逃逸。
+ * @param {string} realRoot
+ * @param {string} realTarget
+ * @returns {boolean}
+ */
+function isRealInsideRoot(realRoot, realTarget) {
+  const rel = relative(foldPath(realRoot), foldPath(realTarget))
+  if (rel.length === 0) return false
+  if (rel === '..') return false
+  if (rel.startsWith(`..${sep}`)) return false
+  return !isAbsolute(rel)
+}
+
+/**
+ * 解析 occurrence 条目的定位：校验 file（相对路径、不越界、真实路径仍留在项目根内、
+ * 是普通文件且可读）→ 取 snippet（优先）或 line 对应行 → 在文件里定位 → 生成指纹。
+ *
+ * 字面路径校验挡不住符号链接 / 目录 junction：`link/secret.js` 字面上在根内，
+ * 真实路径却可能在根外。所以必须在 stat/read 之前 `realpathSync` 目标并与
+ * `realpathSync(root)` 比较；之后只对解析出的真实路径 stat/read。
  *
  * @param {{ root: string, ruleId: string, file: unknown, line?: unknown, snippet?: unknown }} options
  * @returns {{ ok: true, file: string, lineHint: number, snippet: string, fingerprint: string } | { ok: false, reason: string }}
@@ -172,21 +247,38 @@ export function resolveOccurrenceTarget({ root, ruleId, file, line, snippet } = 
   const baseAbs = resolve(base)
   const abs = resolve(baseAbs, rel)
   const back = relative(baseAbs, abs)
-  if (back.length === 0 || back.startsWith('..') || isAbsolute(back)) {
+  if (back.length === 0 || back === '..' || back.startsWith(`..${sep}`) || isAbsolute(back)) {
     return { ok: false, reason: `file 越出项目根：${rel}` }
+  }
+  let realBase
+  try {
+    realBase = realpathSync(baseAbs)
+  } catch (error) {
+    return { ok: false, reason: `项目根无法解析真实路径（${base}）：${String(error?.message ?? error)}` }
+  }
+  let realAbs
+  try {
+    realAbs = realpathSync(abs)
+  } catch (error) {
+    const code = /** @type {any} */ (error)?.code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { ok: false, reason: `file 不存在：${rel}` }
+    return { ok: false, reason: `file 无法解析真实路径（${rel}）：${String(error?.message ?? error)}` }
+  }
+  if (!isRealInsideRoot(realBase, realAbs)) {
+    return { ok: false, reason: `file 真实路径越出项目根（疑似符号链接/junction 指向根外）：${rel}` }
   }
   let stat
   try {
-    stat = statSync(abs)
+    stat = statSync(realAbs)
   } catch {
     return { ok: false, reason: `file 不存在：${rel}` }
   }
-  if (!stat.isFile()) {
+  if (stat.isFile() !== true) {
     return { ok: false, reason: `file 不是普通文件：${rel}` }
   }
   let content
   try {
-    content = readFileSync(abs, 'utf8')
+    content = readFileSync(realAbs, 'utf8')
   } catch (error) {
     return { ok: false, reason: `file 读取失败（${rel}）：${String(error?.message ?? error)}` }
   }
@@ -397,6 +489,11 @@ export function registerFpEntry({
  *      authorization_note/session_id，created_by='agent'。
  *
  * 任何拒绝都不写盘；成功返回 `{ ok:true, result:{ ok:true, added:1, entry, total, note? } }`。
+ *
+ * 已知边界（不夸大）：`user_authorization` 由模型转述/填写，这里只校验「非空且 ≥6 字」
+ * 并原样落盘做审计留痕；插件无法独立读取宿主侧用户消息来证明用户真的授权过
+ * （不构成密码学验证或宿主侧人工确认）。它挡的是「没填/随手填两个字」，
+ * 挡不住恶意提示注入伪造一段 6 字以上的授权文本——这是已知的残余风险。
  *
  * @param {{ root?: string, input?: any, sessionId?: string, now?: number, findings?: any[] | null }} options
  * @returns {{ ok: true, result: any } | { ok: false, reason: string }}

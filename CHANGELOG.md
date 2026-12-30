@@ -1,6 +1,6 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.6.30** ｜ 判定层：**CodeRef 6.6.30** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.6.31** ｜ 判定层：**CodeRef 6.6.31** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
@@ -11,6 +11,12 @@
 - **新增实测支持 `dsh 0.4.0-rc.2`**：逐条对照 rc.2 新增官方中文升级指南（POSIX 上 `write` / `apply_patch` 新建文本文件权限由 `0600` 改为 `0644`，可通过 `umask 077` 收紧）与 0.4 系列破坏性变更，确认内核不违反 `L0-0005`；在官方 npm 发行版 `@deepseek-ai/dsh@0.4.0-rc.2` 真启动 web 宿主实测安装激活、两个 fiber 无报错、66 条 `coderef_*` 工具注册、侧栏 `client.js` 下发 200、画布路由 401/200。
 - **兼容区间精确放行单个候选版**：第五段新增 `>=0.4.0-rc.2 <0.4.0-rc.3`（根 `package.json`、两个插件包、lock、两份 README 同步），只放行已实测的 `0.4.0-rc.2`，未测的 `0.4.0-alpha.2` / `alpha.3` / `0.4.0` 与 `0.4.1-alpha.1` 仍拒绝；`host-range` / `host-version` 边界断言同步。
 - **升 0.4 前请备份**：0.4 线会把工作区存储升级为版本 3，升级后旧版 0.3 会拒绝读取。
+
+## 6.6.31 更新（第二轮 review 修复：白名单安全 + 成果页口径 + 记忆缓存）
+
+- **白名单/fp-store（#36 复查）**：`disabledRevivedBy` 扩展到宽口径——人停用过的 `rule`/`file` 条目会拦住 AI 对同规则/同文件的新增 occurrence（不许逐点复活）；occurrence 目标做 realpath 归属校验（软链/junction 逃逸项目根直接拒绝，`fp-entry.mjs` 复用同一校验且错误不再栈崩）；`latestAuditFindings` 不抛、兼容顶层数组、预算占比闸门按真实 shape 计算；`writeFpStore` 唯一临时名 + 写后回读校验；CLI 禁止 `--source agent-authorized`，`validateEntry` 要求该来源必带授权审计字段；`whitelist` 文案明确授权校验属「合规约束 + 审计留痕」，不是密码学验证。
+- **成果页/记忆（第二轮 review）**：`collectIntent` 对 `intent/` 与规则文件做 realpath 归属校验（越界软链拒绝读取）；成果状态统一为诚实 `partial`（人话报告读不了、identity 坏 JSON/目录占名、记忆混合坏行、意图全坏 JSON、Wiki 有 errors/遍历截断、审计文件超 256KB、治理文件占名等，不再出现「未读得了却标未生成」；`newestMatching` 先按 mtime 降序再截断；收集器异常逐项降级）；`memory/digest` 缓存按生效根分键、await 后写发起时根的账本、Map 限长；成果页隐藏页签不轮询/同数据不重渲染、切回补读、错误/提示区加 aria-live。
+- 回归：`whitelist-agent-add`（39 项，含宽口径防复活、junction 逃逸、审计字段、预算）、`artifacts-route-edges`（17 项：softlink/junction intent、partial 口径、截断、坏 JSON、排序）、`memory-episode`（17）、`fp-store`（31）、`disabled-revival`（18）、`reviewer-guard`（13）；UI 22 文件全过并重建 `lib/client.js`；内核未变 1092 passed / 32 skipped。
 
 ## 6.6.30 更新（#36 受控 AI 误报登记通道）
 

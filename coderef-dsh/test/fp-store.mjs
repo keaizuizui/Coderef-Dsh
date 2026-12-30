@@ -8,7 +8,7 @@
  *   - 提议无过滤效力，转正回执只追加。
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -173,6 +173,63 @@ check('写入后可读回，且原子写入不留下半截', () => {
   const store = loadFpStore({ root: dir })
   assert.equal(store.entries.length, 1)
   assert.equal(store.entries[0].id, 'fp-1')
+})
+
+check('写临时文件用唯一名字（不再是固定 .tmp），成功后目录里不留临时文件', () => {
+  const dir = project()
+  const storePath = join(dir, '.coderef', 'dsh', 'false-positives.json')
+  const written = []
+  const spy = {
+    mkdirSync,
+    readFileSync,
+    renameSync,
+    unlinkSync,
+    writeFileSync: (path, data, encoding) => {
+      written.push(path)
+      return writeFileSync(path, data, encoding)
+    },
+  }
+  writeFpStore({ root: dir, fs: spy, entries: [entry()] })
+  assert.equal(written.length, 1)
+  assert.notEqual(written[0], `${storePath}.tmp`, '临时文件名不能是固定的 .tmp')
+  assert.match(written[0], /false-positives\.json\.\d+\.\d+\.[0-9a-f]+\.tmp$/)
+  assert.deepEqual(readdirSync(join(dir, '.coderef', 'dsh')), ['false-positives.json'])
+  assert.equal(loadFpStore({ root: dir }).entries.length, 1)
+})
+
+check('写后回读发现落盘内容与本次写入不一致 → 抛 FpStoreError（不静默当成功）', () => {
+  const dir = project()
+  let reads = 0
+  const tamper = {
+    mkdirSync,
+    renameSync,
+    unlinkSync,
+    writeFileSync,
+    readFileSync: () => {
+      reads += 1
+      if (reads === 1) {
+        const error = new Error('ENOENT: no such file')
+        error.code = 'ENOENT'
+        throw error
+      }
+      // 回读时返回一份空表：模拟并发写者覆盖掉了本次结果。
+      return JSON.stringify({ version: 1, entries: [] })
+    },
+  }
+  assert.throws(() => writeFpStore({ root: dir, fs: tamper, entries: [entry()] }), /回读不一致/)
+})
+
+check('rename 失败时清理本次唯一临时文件并抛 FpStoreError', () => {
+  const dir = project()
+  const failing = {
+    mkdirSync,
+    readFileSync,
+    unlinkSync,
+    writeFileSync,
+    renameSync: () => { throw new Error('EACCES: rename denied') },
+  }
+  assert.throws(() => writeFpStore({ root: dir, fs: failing, entries: [entry()] }), /误报登记写入失败/)
+  assert.deepEqual(readdirSync(join(dir, '.coderef', 'dsh')), [])
 })
 
 console.log('\n# 匹配语义')
