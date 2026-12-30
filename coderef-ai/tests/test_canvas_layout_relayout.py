@@ -21,7 +21,7 @@ from core.canvas_engine import render_canvas
 
 _LAYOUT_FUNCS = (
     "snapshot", "recordPre", "commitChange", "finishLayout", "tierOrder",
-    "layoutLanes", "layoutLayered", "layoutForce",
+    "hasFlowLanes", "layoutFlowLanes", "layoutLanes", "layoutLayered", "layoutForce",
 )
 
 
@@ -55,14 +55,14 @@ class CanvasLayoutRelayoutTest(unittest.TestCase):
         })
         cls.funcs = "\n".join(_extract_function(html, n) for n in _LAYOUT_FUNCS)
 
-    def _run(self, nodes, edges, script_tail, canvas_width=1200):
+    def _run(self, nodes, edges, script_tail, canvas_width=1200, data=None):
         if not self.node:
             self.skipTest("未找到 node，无法执行画布布局 JS")
         harness = "\n".join([
             "let pendingPre = null;",
             "let selected = new Set(), history = [], redoStack = [];",
             f"const CANVAS = {{ width: {canvas_width}, height: 900 }};",
-            "const DATA = { lanes: [], stage_bands: [] };",
+            f"const DATA = {json.dumps(data or {'lanes': [], 'stage_bands': []})};",
             "const MIN_READABLE_PX = 24, MAX_ROW_NODES = 12;",
             "const toasts = [];",
             "function toast(m){ toasts.push(m); }",
@@ -115,7 +115,8 @@ layoutLayered();
 out.push({ step: 'layered3', pos: pos(), history: history.length, toast: toasts[toasts.length-1] });
 console.log(JSON.stringify(out));
 """
-        res = self._run(self._flow_nodes(), [], script)
+        res = self._run(self._flow_nodes(),
+                        [{"from": "cell:user_ui:trigger", "to": "cell:user_ui:pay"}], script)
         layered1, layered2, force, layered3 = res
         self.assertEqual(layered1["history"], 1)
         self.assertEqual(layered1["toast"], "已分层布局")
@@ -219,7 +220,8 @@ console.log(JSON.stringify(out));
 
     def _assert_multi_row(self, tier, expected_toast):
         nodes = self._multi_row_nodes(tier)
-        res = self._run(nodes, [], self._MULTI_ROW_SCRIPT, canvas_width=1400)
+        res = self._run(nodes, [{"from": "n0", "to": "n1"}],
+                        self._MULTI_ROW_SCRIPT, canvas_width=1400)
         initial, l1, force, l2, l3 = (res["initial"], res["l1"], res["force"],
                                       res["l2"], res["l3"])
         # 1) 分层后所有非 pinned 节点都被重新放置，且确实拆成多行（≥3 个不同 y）
@@ -245,6 +247,98 @@ console.log(JSON.stringify(out));
     def test_multi_row_lanes_tier_branch_all_nodes_placed(self):
         """tier 非空的泳道分支：同一泳道超过一行时所有节点都要被放置。"""
         self._assert_multi_row("service", "已分层布局(三层泳道)")
+
+
+    def _flow_grid_fixture(self):
+        """21 个 actor×stage 格子节点（3 角色 × 7 阶段），坐标与 arch_flow 初始值同源。"""
+        actors = ["user_ui", "api", "worker"]
+        stages = ["trigger", "validate", "execute", "persist", "notify", "deliver", "unlabeled"]
+        lanes = [{"id": a, "name": a, "y": 110 + j * 80, "h": 80, "count": 7}
+                 for j, a in enumerate(actors)]
+        stage_bands = [{"id": s, "name": s, "x": 120 + i * 168, "w": 150, "count": 3}
+                       for i, s in enumerate(stages)]
+        nodes = []
+        for j, a in enumerate(actors):
+            for i, s in enumerate(stages):
+                nodes.append({
+                    "id": f"cell:{a}:{s}", "type": "cell", "label": "2 个模块",
+                    "layer": "cell", "tier": "",
+                    "x": stage_bands[i]["x"], "y": lanes[j]["y"] + 16,
+                    "w": 150, "h": 64,
+                    "props": {"actor": a, "stage": s},
+                })
+        edges = [
+            {"id": "e1", "from": "cell:user_ui:trigger", "to": "cell:api:validate"},
+            {"id": "e2", "from": "cell:api:validate", "to": "cell:worker:execute"},
+        ]
+        return nodes, edges, {"lanes": lanes, "stage_bands": stage_bands}
+
+    def test_flow_canvas_layered_restores_actor_stage_lanes(self):
+        """#32：流程画布分层布局必须按 actor 行 × stage 列恢复，而不是通用 7×3 网格。"""
+        nodes, edges, data = self._flow_grid_fixture()
+        script = """
+const out = {};
+out.initial = pos();
+layoutLayered();
+out.l0 = { pos: pos(), history: history.length, toast: toasts[toasts.length-1] };
+layoutForce();
+out.force = { pos: pos(), history: history.length, toast: toasts[toasts.length-1] };
+layoutLayered();
+out.l1 = { pos: pos(), history: history.length, toast: toasts[toasts.length-1] };
+layoutLayered();
+out.l2 = { pos: pos(), history: history.length, toast: toasts[toasts.length-1] };
+console.log(JSON.stringify(out));
+"""
+        res = self._run(nodes, edges, script, canvas_width=1400, data=data)
+        initial, l0, force, l1, l2 = (res["initial"], res["l0"], res["force"],
+                                     res["l1"], res["l2"])
+        self.assertEqual(l0["pos"], initial, "已在泳道位置时再分层应不变")
+        self.assertEqual(l0["history"], 0)
+        self.assertEqual(l0["toast"], "已是最新布局")
+        self.assertNotEqual(force["pos"], initial, "有连线时力导向应改变坐标")
+        self.assertEqual(force["history"], 1)
+        self.assertEqual(force["toast"], "已力导向布局")
+        self.assertEqual(l1["pos"], initial, "分层布局应恢复 actor 行 × stage 列的初始坐标")
+        self.assertEqual(l1["history"], 2)
+        self.assertEqual(l1["toast"], "已分层布局(角色×阶段泳道)")
+        # 明确断言行列语义：3 个 actor 行、7 个 stage 列，且每个节点的坐标与自身 actor/stage 对齐
+        self.assertEqual(len({p[1] for p in l1["pos"].values()}), 3, "应保留 3 条角色行，而非压成 7×3 通用网格")
+        self.assertEqual(len({p[0] for p in l1["pos"].values()}), 7, "应保留 7 个阶段列")
+        lane_y = {l["id"]: l["y"] + 16 for l in data["lanes"]}
+        stage_x = {s["id"]: s["x"] for s in data["stage_bands"]}
+        for n in nodes:
+            x, y = l1["pos"][n["id"]]
+            self.assertAlmostEqual(x, stage_x[n["props"]["stage"]], places=2)
+            self.assertAlmostEqual(y, lane_y[n["props"]["actor"]], places=2)
+        # 角色行不等于按 label 排序形成的均匀 7 列网格：同一行应有同 actor 的 7 个节点
+        row_actors = {}
+        for n in nodes:
+            row_actors.setdefault(l1["pos"][n["id"]][1], set()).add(n["props"]["actor"])
+        self.assertTrue(all(len(v) == 1 for v in row_actors.values()),
+                        f"每一行只能是一个 actor 的节点：{row_actors}")
+        self.assertEqual(l2["pos"], initial)
+        self.assertEqual(l2["history"], 2)
+        self.assertEqual(l2["toast"], "已是最新布局")
+
+    def test_flow_canvas_zero_edges_force_is_refused(self):
+        """#32：0 条连线时力导向不得覆盖泳道布局，也不得入撤销栈，并给出原因。"""
+        nodes, _edges, data = self._flow_grid_fixture()
+        script = """
+const initial = pos();
+layoutForce();
+console.log(JSON.stringify({ initial, moved: pos(), history: history.length, toast: toasts[toasts.length-1] }));
+"""
+        res = self._run(nodes, [], script, canvas_width=1400, data=data)
+        self.assertEqual(res["moved"], res["initial"], "0 连线时力导向不得移动节点")
+        self.assertEqual(res["history"], 0, "0 连线拒绝执行不得写撤销栈")
+        self.assertIn("没有连线", res["toast"])
+
+    def test_zero_edges_force_button_marked_disabled_in_html(self):
+        html = render_canvas({"canvas": {"title": "t"}, "nodes": [], "edges": []})
+        self.assertIn('id="btnLayoutForce"', html)
+        self.assertIn("function syncForceButton()", html)
+        self.assertIn("当前画布没有连线，无法力导向布局", html)
+        self.assertIn("syncForceButton();", html)
 
 
 if __name__ == "__main__":

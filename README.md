@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.23** ｜ 判定层 CodeRef 6.6.23 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.24** ｜ 判定层 CodeRef 6.6.24 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.23。**
+> **当前版本 6.6.24。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -855,6 +855,12 @@ fs.watch 监听文件变化
 
 ---
 
+
+## 6.6.24 更新（流程画布角色×阶段泳道 + 0 连线禁用）：#32
+
+- **#32 分层布局恢复 actor×stage 泳道**：节点带 `props.actor`/`props.stage` 且画布数据有 `lanes`/`stage_bands` 时，`layoutLayered()` 走 `layoutFlowLanes()`，按角色行（`lane.y + 16`）× 阶段列（`stage_band.x`）恢复坐标（与 `arch_flow` 初始坐标同源），不再把 `tier` 为空的流程格子压成按 label 排序的通用 7×3 网格；提示「已分层布局(角色×阶段泳道)」。
+- **#32 0 条连线时禁用「力导向」**：`layoutForce()` 在 `edges.length === 0` 时直接拒绝执行（不移动节点、不写撤销栈）并提示「当前画布没有连线，无法力导向布局」；工具栏「力导向」按钮由 `syncForceButton()` 随 `render()` 同步 `disabled`/说明 title。
+- 新增回归：`test_canvas_layout_relayout.py` 增 3 项（3 角色×7 阶段 21 节点真实流程网格：力导向后分层完全恢复原坐标且每行只属一个角色、7 列；0 连线力导向不改坐标/不入历史/给出原因；HTML 带按钮同步逻辑）。既有 #30/#31 用例改为带 1 条连线以适配 0 连线拒绝语义。
 
 ## 6.6.23 更新（多行分层布局修复：#31）
 

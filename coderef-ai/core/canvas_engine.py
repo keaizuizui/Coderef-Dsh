@@ -550,7 +550,7 @@ body { font-family:"Segoe UI","Noto Sans CJK SC",sans-serif; background:#0F172A;
   <button onclick="resetView()" title="重置视图">🔄 重置</button>
   <span class="sep"></span>
   <button onclick="layoutLayered()" title="分层自动布局">📊 分层布局</button>
-  <button onclick="layoutForce()" title="力导向自动布局">🕸 力导向</button>
+  <button id="btnLayoutForce" onclick="layoutForce()" title="力导向自动布局">🕸 力导向</button>
   <span class="sep" id="navSep" style="display:none"></span>
   <span id="navGroup" style="display:none">
     <button onclick="setNav('L0')" id="navL0" title="L0 架构总览：先看这是什么业务/有哪些角色（先整体后局部）">🏠 L0 总览</button>
@@ -1147,6 +1147,7 @@ function render(){
   const emptyEl = document.getElementById('emptyState');
   if (emptyEl) emptyEl.style.display = nodes.length ? 'none' : 'flex';
   renderNodes(); renderEdges(); renderLanes(); renderStats(); renderMiniMap();
+  syncForceButton();
 }
 function renderMiniMap(){
   if (!nodes.length) return;
@@ -1573,6 +1574,26 @@ function finishLayout(pre, okMsg){
   toast(okMsg);
   return true;
 }
+// 流程画布（actor × stage）：节点带 props.actor/props.stage，且画布数据里有
+// lanes / stage_bands。显式分层布局必须按角色行 × 阶段列放回，不能把 tier
+// 为空（layer=cell）的流程节点退化成与语义无关的通用行网格（issue #32）。
+function hasFlowLanes(){
+  return (DATA.lanes || []).length > 0 && (DATA.stage_bands || []).length > 0
+    && nodes.some(n => n.props && (n.props.actor || n.props.stage));
+}
+function layoutFlowLanes(){
+  const laneY = {}, stageX = {};
+  (DATA.lanes || []).forEach(l => { if (l && l.id !== undefined) laneY[l.id] = l.y; });
+  (DATA.stage_bands || []).forEach(s => { if (s && s.id !== undefined) stageX[s.id] = s.x; });
+  nodes.forEach(n => {
+    if (n.pinned === true) return;
+    const p = n.props || {};
+    // 与 arch_flow 的初始坐标同源：stage 列 x = stage_band.x；
+    // 角色行 y = lane.y + 16（lane.y = actor_y - 8，节点 y = actor_y + 8）。
+    if (stageX[p.stage] !== undefined) n.x = stageX[p.stage];
+    if (laneY[p.actor] !== undefined) n.y = laneY[p.actor] + 16;
+  });
+}
 function layoutLanes(){
   const TITLE_H = 44, GAP = 200, NGAP = 28;
   const by = {};
@@ -1615,6 +1636,7 @@ function layoutLanes(){
 function layoutLayered(){
   recordPre();
   const pre = pendingPre;
+  if (hasFlowLanes()){ layoutFlowLanes(); finishLayout(pre, '已分层布局(角色×阶段泳道)'); return; }
   if (nodes.some(n=>n.tier)){ layoutLanes(); finishLayout(pre, '已分层布局(三层泳道)'); return; }
   const order = [];
   const layers = {};
@@ -1670,6 +1692,12 @@ function layoutLayered(){
   finishLayout(pre, '已分层布局');
 }
 function layoutForce(){
+  // 0 条连线时只有斥力、没有边弹簧，结果只是随机散点，还会覆盖掉可读的
+  // 泳道布局——不执行并说明原因（issue #32）。
+  if (!edges.length){
+    toast('当前画布没有连线，无法力导向布局');
+    return;
+  }
   recordPre();
   const pre = pendingPre;
   const rng = (() => { let s = 42; return () => (s = (s*9301+49297)%233280)/233280; })();
@@ -1695,6 +1723,16 @@ function layoutForce(){
     nodes.forEach(n => { n.x=Math.max(20,Math.min(CANVAS.width-20,n.x)); n.y=Math.max(20,Math.min(CANVAS.height-20,n.y)); });
   }
   finishLayout(pre, '已力导向布局');
+}
+// 无连线的画布禁用「力导向」按钮并说明原因（issue #32）；由 render() 统一同步。
+function syncForceButton(){
+  const btn = document.getElementById('btnLayoutForce');
+  if (!btn) return;
+  const none = edges.length === 0;
+  btn.disabled = none;
+  btn.style.opacity = none ? '0.45' : '';
+  btn.style.cursor = none ? 'not-allowed' : '';
+  btn.title = none ? '当前画布没有连线，无法力导向布局' : '力导向自动布局';
 }
 
 // ═══════════ 导出 / 导入 ═══════════
