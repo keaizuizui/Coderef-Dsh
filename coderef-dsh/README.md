@@ -316,10 +316,10 @@ dsh plugin --profile web add "file:<此目录绝对路径>"
 
 ### 宿主版本：区间是实测出来的，不是猜的
 
-`engines.dsh = ">=0.2.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2 || >=0.4.0-rc.1 <0.4.0-rc.2 || >=0.4.0-rc.2 <0.4.0-rc.3"`（`coderef-dsh`、`coderef-ui` 与仓库根 `package.json` 一致，lock 同步）。
+`engines.dsh = ">=0.2.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2 || >=0.4.0-rc.1 <0.4.0-rc.2"`（`coderef-dsh`、`coderef-ui` 与仓库根 `package.json` 一致，lock 同步）。
 
-- 已实测：`0.3.0-rc.2` / `0.3.0-rc.3` / `0.4.0-alpha.1` / `0.4.0-rc.1` / `0.4.0-rc.2`（`rc.4` / `rc.5` 未逐版真宿主复跑，只按区间语义放行；`0.4.0-alpha.1` / `0.4.0-rc.1` / `0.4.0-rc.2` 均在官方 npm 发行版真启动 web 宿主实测：安装激活、66 工具注册、侧栏 bundle 与画布路由，未跑真实模型多轮对话）。两个插件包必须一起改；只改 Host 会得到「工具在、侧栏没了」。
-- 宿主用 `semver.satisfies(version, range, { includePrerelease: true })` 判定。预发布版在 semver 里**小于**同名正式版，所以旧写法 `<0.3.0` 会把 `0.3.0-rc.*` 静默放行——声明看起来封了板，实际没封。第一段上界因此写成 `<0.3.0-0`（连 `0.3.0-0` 本身都不含），0.3 线单独开第二段；`<0.4.0-0` 隔开 0.4 线，再用第三段 `>=0.4.0-alpha.1 <0.4.0-alpha.2` 只放行实测过的 `0.4.0-alpha.1`，第四段 `>=0.4.0-rc.1 <0.4.0-rc.2` 只放行实测过的 `0.4.0-rc.1`，第五段 `>=0.4.0-rc.2 <0.4.0-rc.3` 只放行实测过的 `0.4.0-rc.2`（未测的 `0.4.0` 正式版与 `0.4.1-alpha.1` 仍拒绝）。
+- 已实测：`0.3.0-rc.2` / `0.3.0-rc.3` / `0.4.0-alpha.1`（`rc.4` / `rc.5` 未逐版真宿主复跑，只按区间语义放行；`0.4.0-alpha.1` 已实测安装激活、66 工具注册、侧栏 bundle 与画布路由，未跑真实模型多轮对话）。两个插件包必须一起改；只改 Host 会得到「工具在、侧栏没了」。
+- 宿主用 `semver.satisfies(version, range, { includePrerelease: true })` 判定。预发布版在 semver 里**小于**同名正式版，所以旧写法 `<0.3.0` 会把 `0.3.0-rc.*` 静默放行——声明看起来封了板，实际没封。第一段上界因此写成 `<0.3.0-0`（连 `0.3.0-0` 本身都不含），0.3 线单独开第二段；`<0.4.0-0` 隔开 0.4 线，再用第三段 `>=0.4.0-alpha.1 <0.4.0-alpha.2` 只放行实测过的 `0.4.0-alpha.1`。
 - `test/host-range.mjs` 把这条区间变成判据：用与宿主同口径的比较逐条断言哪些版本进得来、哪些进不来，并核对两个插件包、根 package.json、lock 与 README 的声明没有漂移。
 - **CLI 校验随版本不同**：早期版本（如 `0.3.0-rc.1`）的 `dsh plugin add` 只转发参数给 pnpm 不校验 `engines`；实测 `0.4.0-alpha.1` 的 `dsh plugin add` 已会直接校验并在不匹配时拒绝安装（`installation rejected: ... incompatible ... nothing was installed`）。插件内探针仍会核对自身声明区间并在不支持时明确告警。
 
@@ -472,7 +472,7 @@ node test/events-loop-integration.mjs  # 两轮闭环（真模块 + 假内核，
 ```
 
 每份测试的项数会随批次变化，**不要在文档里写死**——`run-all` 每跑一次就报一次真数。
-最近一次全量实测（装好内核 `CODEREF_PYTHON` + `CODEREF_HOME`，**未设 `DSH_ROOT`**）：**163 个测试文件、2844 项断言**，PASS 162 / FAIL 0 / SKIP 1，唯一 SKIP 是 `pipeline.mjs`（本环境无真实 harness checkout，设 `DSH_ROOT` 指向普通仓库目录仍会如实 SKIP）；`audit-real.mjs` 的真内核段本轮完成、PASS 8 项（内核 6.6.1），`ui-suite.mjs` 在装好 `coderef-ui` 依赖后 PASS 152 项——超时不伪装 PASS，也不把一次超时说成稳定失败。缺内核的裸环境会按缺件如实 SKIP/FAIL，不伪装 PASS；未装 `coderef-ui` 依赖时 `ui-suite.mjs` 会再 SKIP 一个。`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言（缺内核时会如实 FAIL）。`declarations-p0.mjs` 已按 5.X 语义收口：符号命中接受 `confirmed` / `partially_confirmed`，并要求「`file_exists_only` 不得判为 confirmed」。内核另有 pytest 套件（`coderef-ai/tests/`）：Linux 实测 **975 passed / 21 skipped / 0 failed**（另有 84 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`）。已注册 **60 条内核声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 65 个声明文件），另有默认注册的 **6 条宿主侧工具**，模型可见 **66 条**；开启治理阶段门后 67 条。全部经真 Host 的 `ctx.tools.getAll()` 验证注册成功（0.2 时代的 `definitions()` 已弃用；`test/metrics.mjs`、`test/pipeline.mjs` 两代都认）。其中一项是**自检**：独立扫描 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
+6.6.1 基线全量实测（装好内核 `CODEREF_PYTHON` + `CODEREF_HOME`，**未设 `DSH_ROOT`**）：**163 个测试文件、2844 项断言**，PASS 162 / FAIL 0 / SKIP 1，唯一 SKIP 是 `pipeline.mjs`（本环境无真实 harness checkout，设 `DSH_ROOT` 指向普通仓库目录仍会如实 SKIP）；`audit-real.mjs` 的真内核段本轮完成、PASS 8 项（内核 6.6.1），`ui-suite.mjs` 在装好 `coderef-ui` 依赖后 PASS 152 项——超时不伪装 PASS，也不把一次超时说成稳定失败。缺内核的裸环境会按缺件如实 SKIP/FAIL，不伪装 PASS；未装 `coderef-ui` 依赖时 `ui-suite.mjs` 会再 SKIP 一个。`interpret-repro.mjs` 由 run-all 自动加 `--assert-clean` 跑真断言（缺内核时会如实 FAIL）。`declarations-p0.mjs` 已按 5.X 语义收口：符号命中接受 `confirmed` / `partially_confirmed`，并要求「`file_exists_only` 不得判为 confirmed」。内核另有 pytest 套件（`coderef-ai/tests/`）：6.6.1 基线 Linux 实测 **975 passed / 21 skipped / 0 failed**（另有 84 subtests passed；21 个 skip 均为显式平台/能力/opt-in 原因，见 `pytest -rs`；当前版本的最新数字见根 [README.md](../README.md) 的「可靠性」一节）。已注册 **60 条内核声明**（`KERNEL_TOOL_SPECS` 实测，`src/tools/declarations/` 下 65 个声明文件），另有默认注册的 **6 条宿主侧工具**，模型可见 **66 条**；开启治理阶段门后 67 条。全部经真 Host 的 `ctx.tools.getAll()` 验证注册成功（0.2 时代的 `definitions()` 已弃用；`test/metrics.mjs`、`test/pipeline.mjs` 两代都认）。其中一项是**自检**：独立扫描 `src/` 确认本仓库自己不违反 `L0-0005`（`src/**` 不得 import 宿主包）。断言数会随批次变化，跑一遍 `run-all` 即以当次输出为准。
 
 ### 为什么是 60 条内核声明：与 5.x 的 59 个相比收敛了什么
 
@@ -482,8 +482,42 @@ node test/events-loop-integration.mjs  # 两轮闭环（真模块 + 假内核，
 先说清「收敛」不等于「删功能」。仍不暴露的 5 个里，多数能力还在，只是**换了交付形态**——原来是模型随时能调的工具，现在是插件自己在内部调用的实现细节，或者干脆变成了一道护栏。理由是同一个：**能被模型随意调用的工具，必须有能力对自己的答案负责**；负不起的，就该收回到调用方手里。早期移出的 8 个里，`query` / `memory` / `dream` 三个收得过头、模型侧连只读入口都没了，已按只读边界补回（`dream` 不含 `run`/`seed`），所以现在只剩 5 个不暴露。
 
 逐个去向（`coderef_architecture` / `change_guard` / `version` / `gov_board` / `gov_pipeline` 分别换成了什么）
-与新增的 6 个（`intent_bind` / `intent_card` / `task_list` / `probe` / `arch_identity` / `canvas_board`），
-见根 README 的「66 条模型可见工具是怎么来的」一节，那里有三张对照表。
+与新增的 6 个（`intent_bind` / `intent_card` / `task_list` / `probe` / `arch_identity` / `canvas_board`），见下面三张对照表。
+
+#### 不再原样暴露的 5 个
+
+| 5.X 工具 | 6.X 怎么处理 | 为什么 | 落点 |
+|---|---|---|---|
+| `coderef_architecture` | 不暴露。能力由 arch 家族覆盖（那 9 个 5.X 已有） | 一站式老入口，一个答案混四件事，模型没法只取一件 | `arch_audit/canvas/gap/verify` + `flow_canvas/verify` + `target_arch_get/set` + `target_adopt` |
+| `coderef_change_guard` | **变成护栏**，不再是工具 | 职责是「拦住不该发生的改动」，那是**拒绝**不是**回答** | `src/guards/change.js` |
+| `coderef_version` | 不暴露 | 只读探针，插件自己的健康检查 | `src/resident/allowlist.js:38` |
+| `coderef_gov_board` | 不暴露 | 空数据会给「很健康」的正面结论 | `src/resident/allowlist.js:33` |
+| `coderef_gov_pipeline` | 不暴露 | 批量自动化超出模型可见工具职责；默认 `confirm=auto` 本就不拦单步推进 | — |
+
+#### 新增（6 个，5.X 没有）
+
+| 工具 | 为什么加 | 落点 |
+|---|---|---|
+| `coderef_probe` | 七步探查链的模型入口：查进度、推进、转 L2；链状态由宿主真实持有 | `src/tools/declarations/probe.js` + `src/skill/probe.js` |
+| `coderef_arch_identity` | 架构身份文件产出：只把有 CALLS 证据的副本标成活跃真身，其余写未知；确定性、显式触发 | `src/tools/declarations/arch-identity.js` |
+| `coderef_intent_bind` | 把「这句话对应哪条意图」显式绑起来；5.X 靠模型自觉，6.X 要求可追溯 | `src/intent/binding.js` |
+| `coderef_intent_card` | 同一件事的卡片化投影，供侧栏渲染 | `src/intent/` |
+| `coderef_task_list` | 任务队列按优先级渲染成人话 | `src/skill/task-queue.js` |
+| `coderef_canvas_board` | 业务画布：板 = 角色 / 卡 = 业务动作 / 箭头 = 交接（不是调用），数据取自 target_arch → 业务语义 → `flow_verify` | `src/tools/declarations/canvas-board.js` |
+
+#### 宿主侧工具（6 条，不进内核表）
+
+| 工具 | 为什么是宿主侧 | 落点 |
+|---|---|---|
+| `coderef_metrics_report` | 只读聚合已落盘证据，不经过内核判定 | `src/metrics/indicators.js` |
+| `coderef_metrics_snapshot` | 只读查询 + 显式写入度量快照 | `src/metrics/snapshot.js` |
+| `coderef_retrofit_sign` | 专项改造的「人签字」，签字是人的动作 | `src/tools/declarations/retrofit-sign.js` |
+| `coderef_gov_confirm` | 治理结论的「人签字」，同上 | `src/tools/declarations/gov-confirm-tool.js` |
+| `coderef_canvas_annotate` | 画布标注写回：草案 → 人确认 → 写 `target_arch`，AI 不得自确认 | `src/tools/declarations/canvas-annotate.js` |
+| `coderef_asset_chain` | 资产链接口，登记/评估是宿主侧流程 | `src/tools/declarations/asset-chain-tool.js` |
+
+> `coderef_stage`（治理阶段门）只在 `governance: true` 时注册，所以默认 66 条、
+> 开启治理阶段门后 67 条。三处口径要分开读：**内核声明 60 / 宿主侧 6 / 阶段门 1**。
 
 #### 口径提醒（别混读）
 
@@ -521,160 +555,9 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 - Linux CI 入口：`.github/workflows/ci-linux.yml`。它先安装 `coderef-ai/requirements-test.txt`，再跑 Node 全量与内核 pytest；`httpx` 与 tree-sitter 语法包由该文件统一提供，避免 Windows 本机依赖掩盖 Linux 缺件。tree-sitter 用 `>=0.25.2,<0.28` 区间：0.27.0 在真实 PyPI 存在（早前"0.27.0 装不上"是审计沙箱旧镜像造成的误判），上界只挡尚未验证的 0.28+。
 - `test/declarations-arch.mjs` 的真内核段要跑 8 次内核调用（含一次 `background:false` 全量 memory sync 与 scan）。**需要热缓存，首次冷缓存可能 >300s**；测试自身在末行输出耗时。可按维度分片：`ARCH_SHARD=audit|scan|verify node test/declarations-arch.mjs`（默认 `all`，全跑，断言一条不少）。
 
-## 6.6.24 更新
+## 更新记录
 
-- **流程画布（#32）**：分层布局按 actor 行 × stage 列恢复流程泳道（不再压成通用网格）；0 条连线时禁用并拒绝力导向，不覆盖可读布局。
-## 6.6.25 更新
-
-- **实测适配 `dsh 0.4.0-rc.2`**：`engines.dsh` 第五段新增 `>=0.4.0-rc.2 <0.4.0-rc.3`（两个插件包、根 package.json、lock、两份 README 同步），只精确放行已实测的该候选版。在官方 `@deepseek-ai/dsh@0.4.0-rc.2` 真启动 web 宿主实测：66 条 `coderef_*` 工具全部注册，`coderef-dsh` 与 `coderef-ui` 均激活无报错，侧栏 `client.js` 下发 200，画布路由未认证 401 / 认证 200；`host-range` / `host-version` 边界断言同步。
-- **升 0.4 前备份数据**：0.4 线将工作区存储升级为版本 3，升级后旧版 0.3 拒绝读取，请先备份 `~/.dsh`（尤其 `storages/workspace.json` 与 `schedule.json`）。
-
-## 6.6.23 更新
-
-- **流程画布多行布局（#31）**：修复 `layoutLanes` / `layoutLayered` 拆行数组引用复用导致只有最后一行被放置的问题，多行分层/泳道布局覆盖全部自动节点。
-
-## 6.6.22 更新
-
-- **侧栏环境事实（#29）**：侧栏「梦注意到了什么」识别 `coderef_operation_memory` 的 `[操作记忆] 环境事实（N 项…）` 并完整展示全部条目。
-- **流程画布布局（#30）**：显式分层/力导向重建自动节点（仅 `pinned` 保留），无变化不入撤销栈并提示「已是最新布局」。
-
-## 6.6.21 更新
-
-- **人话报告同根（#24）**：父工作区下探子项目 B 后，scorecard/架构/报告写入与 `coderef_report` 读取统一指向 B 并标注报告对象。
-- **文档任务与 Wiki（#25–#28）**：`coderef_docs` 默认 30 分钟预算 + 真后台任务/取消；Wiki 识别多语言文件并披露范围限制；截断文档不写成功标记；ENTRIES 只收真实入口、去掉外层围栏、索引相对链接、证据按全工作区索引统计。
-
-## 6.6.20 更新
-
-- **扫描精度（#15–#19）**：scope 通配符目录规则覆盖目录自身；`MAT-CFG-03` 跳过测试夹具与 scope；`AGENT-SEC-36` 识别条件表达式/解构别名/helper 参数等静态可执行文件；`IRON-SEC-01` 文档规则放过占位符与历史讨论；`AGENT-SEC-PT` 对 env 配置根、白名单净化与测试夹具降级。
-- **侧栏与多工作区（#20–#23）**：总览区空态兜底；梦空态文案按默认关闭如实说明；来源区纳入四态注入；统一按会话 cwd 解析工作区根（四态/报告页/梦/画布工具/画布列表一致）。
-
-## 6.6.19 更新
-
-- **内核误报与漏报收口（#13–#14）**：`IRON-SEC-01` 不再把 `short.skill.center.label` 等静态 i18n 键误报为硬编码凭据；`AGENT-SEC-SECRET` 用 AST 常量传播补回 `Path(".env").write_text(...)`、变量路径写入、`.open("w")` 与 `open(Path(".env"), "w")` 的召回。
-
-## 6.6.18 更新
-
-- **内核误报收口（#7–#12）**：scope 过滤 findings（含目录级与复用路径）；`AGENT-SEC-37` 放过 `client.eval()`；`AGENT-SEC-06` 忽略字符串字面量；`AGENT-SEC-36` 识别 `process.execPath` 等静态可执行 + 参数数组；`dead_link` 只认显式 Markdown 链接；Node 项目的成熟度/韧性规则按 JS 栈判定。
-- **插件层**：`known-false-positives.js` 移除整条 `AGENT-SEC-36` 种子豁免。
-
-## 6.6.17 更新
-
-- **父目录工作区自动定位子项目**：会话工作区没有 `.coderef` 产物时，下探一层子目录找带 `audit_findings_*.json` 的子项目（取最新），摘要标注「自动定位子项目 <名称>」。
-- 新增 `test/probe-session-root.mjs`（5 项）。
-
-## 6.6.16 更新
-
-- **四态按当前会话工作区读产物**：`report-probe.refresh(sessionId)` 优先用会话根，退回配置 `projectRoot`；空产物提示用 `projectRoot` 指定子项目。
-- 新增 `test/probe-session-root.mjs`（4 项）。
-
-## 6.6.15 更新
-
-- **每轮注入带 `[路径规则]`**：Windows 本地文件链接写 `D:/...`，不写 `/D:/...` 或 `</D:/...>`，防桌面版预览打不开。
-
-## 6.6.14 更新
-
-- **文件地址归一化**：侧栏打开本地文件时自动去掉盘符前多余的 `/`（`/D:/...` → `D:/...`），修「文件明明存在却提示不存在」。
-
-## 6.6.13 更新
-
-- **恢复 `0.4.0-rc.1` 兼容声明**：`engines.dsh` 第四段 `>=0.4.0-rc.1 <0.4.0-rc.2` 与 lock、边界测试一致。
-- **侧栏观察只记人话**：不再把工具结果 / 助理长文截成 220 字塞进「梦注意到了什么」。
-## 6.6.12 更新
-
-- **侧栏观察只收人说的话**：不再把工具结果 / 助理长文截成 220 字塞进「梦注意到了什么」。
-
-## 6.6.11 更新
-
-- **底部入口**：`conversation.composer.dock` 新增「项目审计官」按钮，一键打开/收起右侧面板（与右侧「开始」页入口并存）。
-
-## 6.6.10 更新
-
-- **左侧「CodeRef 配置」页**：`confirm` / `auditAuto` / 四态显示开关统一在左侧管理，保存至 `.coderef/settings.json`；Host 路由 `/plugin/coderef/config`，核心策略通过 `runtime` 原地更新即时生效。
-- **右侧栏**：移除四态开/关按钮（改由左侧配置页管理）；助理容器补滚动样式，解决看不到下方文本。
-
-## 6.6.9 更新
-
-- **四段配方实跑**：`docs/audit-agent.md` 已按一轮真实审计回写坑位（异步轮询 / spill 读回 / 物理隔离 / 证据指纹 / PASS≠修复指令）。
-- **工具契约定稿**：`docs/agent-tool-contract.md` 去掉「草案」，新增 `test/agent-tool-contract.mjs` 并挂进 `docs-claims.json`。
-
-## 6.6.8 更新
-
-- **适用范围**：误报登记可带 `scope`，超出范围不参与过滤（`src/report/scope-match.js`）。
-- **评审隔离**：`src/roles/reviewer-guard.js` 给评审角色只读工具面 + 单调 guard 兜底。
-- **人门凭证**：`coderef_gov_confirm` 与 `coderef_retrofit_sign` 的 `confirmedBy` 必须命中确认门 `answeredBy`，AI 不能代签。
-- **撤回黏性**：已停用条目不得被新增或写盘静默复活，撤回只能人工处理。
-- **A/B 预注册模板**：`docs/experiment-preregistration-template.md`。
-
-## 6.6.7 更新
-
-- **证据指纹**：`coderef_verify_findings` 的每条可定位论断后补一行「引用指纹」（被引用文件的 `sha256`）；三态复验见 `src/report/evidence-fingerprint.js`。
-- **口径指纹**：`.coderef/scorecard.json` 增 `criteria_digest`；报告页比对当前口径，口径变更时旧分数标「按旧口径、需重算」。
-- **声明收紧**：所有带参数的工具声明 `additionalProperties: false`、`action` 带 enum，由 `test/declarations-strict-params.mjs` 守住。
-
-## 6.6.6 更新
-
-- **根包入口兼容**：仓库根 `package.json` 补 `main: "./coderef-dsh/src/index.js"` 与 `exports`，修复桌面版按包名 `coderef-dsh` 启用时默认寻找根目录 `index.js` 而失败的问题。插件自身代码未改。
-
-## 6.6.5 更新
-
-- **宿主下限调整为 `>=0.2.3`**：支持区间改为 `>=0.2.3 <0.3.0-0 || >=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-alpha.1 <0.4.0-alpha.2 || >=0.4.0-rc.1 <0.4.0-rc.2`（各 package.json、lock 同步），不再兼容无宿主路由准入机制的 `0.2.2` 系；画布 HTTP 路由声明的 `auth: 'required'` 由 `>=0.2.3` 宿主提供保障。`host-range.mjs` 下界断言同步。
-
-## 6.6.4 更新
-
-- **实测适配 `dsh 0.4.0-alpha.1`**：`engines.dsh` 第三段新增 `>=0.4.0-alpha.1 <0.4.0-alpha.2`（两个插件包、根 package.json、lock、README 同步），只精确放行已实测的该版本。在官方 `@deepseek-ai/dsh@0.4.0-alpha.1` 真启动 web 宿主实测：66 条 `coderef_*` 工具全部注册，`coderef-dsh` 与 `coderef-ui` 插件均激活无报错，侧栏 `client.js` 下发正常，画布路由未认证 401 / 认证 200。
-- **测试与过时描述更正**：`host-range`（23 项）、`host-version`（25 项）更新 0.4 边界；更正「`dsh plugin add` 不校验 engines」的旧说法——实测 `0.4.0-alpha.1` 的 CLI `plugin add` 会直接拒绝 `engines.dsh` 不匹配的插件并提示 `installation rejected`。
-
-## 6.6.3 更新
-
-- **侧栏更名「项目审计官」**：面板标题与画布指路文案同步更新（`canvas-board` 输出「项目审计官 → 画布」），重新打包侧栏产物 `lib/client.js`。
-- **仓库根组合包一键安装**：配合仓库根 `dsh.bundle` 与根 `cordis.patch.yml`，一条 `dsh plugin --profile web add "github:keaizuizui/Coderef-Dsh"` 同时装上 Host 与侧栏；README 增安装后速查（侧栏找「项目审计官」、设置找「CodeRef 代码治理」）。
-- **版本一致性门**：根 `package.json` 的版本号与 `engines.dsh` 分别纳入 `version-consistency`（12 项）与 `host-range`（22 项）看守。
-
-## 6.6.2 更新（安全边界、工具契约与 dsh 0.3.0-rc.5）
-
-- **人闸**：`coderef_retrofit_sign` 的 `mode=sign` 纳入 gov-confirm 人闸；`createChangeGuard` 新增 `isHuman`（`roles` 映射为 human 时放行 CHANGE-01～05，CHANGE-06 照拦）。
-- **误伤收窄**：L0-0001 去掉 `**/*jsonrpc*` / `**/tools_manifest*`；shell 守卫内联代码只在有写入迹象时算写；write-scope 的 `>` 按引号判定。
-- **工具输出**：blocked 缺 consumer 动作时用 `gateFixHint`（G-A…G-E）兜底；新增 `docs/agent-tool-contract.md`（草案）与状态词表测试 `test/status-semantics.mjs`。
-- **测试**：spill 信封 + 同 id 重入；host-range / host-version 补 dsh 0.3.0-rc.5 边界（无需改源码）。
-
-## 6.6.1 更新（issue #6：导入期环）
-
-环检测不再只读 `CALLS` 边，`IMPORTS` 进入同一套 SCC 诊断：
-
-- **双图 SCC**：内核 `arch_audit` 同时构造 `call_adj` 与 `import_adj`，分别求强连通分量；
-  `cycle_details.kind` 标注 `call` / `import` / `import+call`，同一成员集合去重，
-  `summary` 新增 `import_cycles` / `call_cycles`，`graph_stats` 新增 `imports_edges`。
-- **健康度**：导入环参与扣分，26 模块纯 import 环不再得到 10.0「优秀」。
-- **延迟导入**：默认仍不建 `IMPORTS` 边，只在模块节点标注并输出 `deferred_import_refs`；
-  显式 `include_deferred=true` 才计入环。`TYPE_CHECKING` 默认不计，测试/白名单排除沿用原口径，
-  `__init__` 纯再导出不虚增环。
-- **宿主**：`arch-audit.js` 按环输出 kind / size / 成员，渲染 `min_cycle` 与
-  `hint_large_scc`，不再把成员拼成假路径；有导入期环时首行提示。`arch-digest.js`
-  改为 `CALLS ∪ IMPORTS` 求 SCC，并给 `IMPORTS` 侧补测试模块过滤。
-
-## 6.6.0 更新（相对 6.5.3）
-
-把 6.5.3 的实验性推送闭环硬化成可交付接口，四项能力全部默认关闭：
-
-- **事件出口**：`events.jsonl` 字段固定并新增 `correlation_id`；`audit.finished` 带 `run_id`，`trigger.*` 带 `trigger_id`；`governance.pending` 保留 `source: probe|trigger` 区分背景事实与触发结果。
-- **签名与拒绝**：webhook 用 HMAC-SHA256 over 原始 body，头 `X-CodeRef-Signature: sha256=…`；有地址无密钥时**拒绝投递**（`CODEREF_EVENT_WEBHOOK_INSECURE=1` 仅限本地调试）。触发卡配 `CODEREF_TRIGGER_SECRET` 后必须带签名，非法记 `trigger.rejected` 且不占去重表。
-- **重试与死信**：失败进 `events/pending/`，5s/30s/2m/10m/30m 退避，最多 5 次，仍失败进 `events/dead/`；进程重启接管未投完的记录，主流程不等待。
-- **持久去重**：触发 id 与状态写 `triggers/state.json`（原子写），重启后同一 id 不再执行；`done/`、`failed/` 只归档。
-- **串行队列与 HTTP 端点**：并发 1、排队上限 32，超限 `trigger.rejected`；可选 `POST /trigger`（Bearer、只绑 127.0.0.1、缺 token 不启动），202/401/400，队列满 429。
-- **测试**：新增 `test/events-push-loop.mjs`（16 项）与 `test/events-loop-integration.mjs`（两轮闭环 3 项）。
-- **未解决**：消费者侧无持久队列、无 mTLS；死信需人工处理；平台如何把事件变成外部 AI 动作仍未内置。
-
-## 6.5.0 更新（相对 6.4.4）
-
-- **TS 箭头函数与链式注册点进图**：导出箭头、对象属性箭头、默认导出箭头都建函数节点，调用边按词法作用域与宿主对象归属；`express.Router().get(...)` / `new Router().post(...)` / `app.route().get(...)` / `require('express')()` 登记为路由注册，集合与 Promise 链判负；注册事实落节点 props，供候选入口读取。
-- **候选入口扩宽**：入口除名称启发式外，还认路由、命令、装饰器、导出 API 等注册信号；测试/示例入口先剔除，每模块限名额后不够再放宽；候选仍全部「待确认」。
-- **burst 合并标题归因**：不再沿用组内第一条标题，同实体与不同实体分别陈述；`count` 记真实数量，`locations` 只留代表项。
-- **路径穿越跨模块污点与净化点**：沿 import 图 1–2 跳有界摘要，跨模块 1 跳 high、2 跳 medium、未证 low 并注「跨模块未证」；`vendor/` 等目录不进索引。**`os.fsdecode` 不再算净化点**：它只做字节→str，不剥离 `..`，单用后接 `open` 仍按未净化处理。
-- **target_arch 闭环与 `ask`**：`coderef_canvas_annotate` 的 propose / ask / apply 三动作串起确认门；apply 只收绑定草案指纹的 `confirmation_id`。
-- **画布清单多工作区 + watcher**：新增 `GET /plugin/coderef/canvases` 与 SSE 事件；监听器按项目根复用，切换工作区不泄漏句柄；SSE 不可用时退回 30 秒轮询。
-- **回合头「画布」徽标**：有画布结果的回合头直接给入口，失败标红并写明原因。
-- **7 天长跑与 CI Node 24**：`longrun-7d.mjs` 用注入时钟覆盖常驻触发、outbox 节流、规则生命周期与梦境草稿链；Linux CI 固定 Node `24.22.3` 并按 `engines` 复核。
-- **已知边界**：TS 自定义工厂可能漏登；只有匿名回调包裹的局部箭头不入图；跨模块污点只覆盖模块级函数；JS/TS 路径污点仍是行级分析；合并后的 `locations` 只留代表项。
+本包 6.6.x / 6.5.x 的逐版更新（含本包视角的补充条目）已统一移入仓库根 [CHANGELOG.md](../CHANGELOG.md)，本文件不再重复维护；架构、守卫、注入与测试等常青说明全部保留在上文。
 
 ## 真实管线验证（不烧模型额度）
 

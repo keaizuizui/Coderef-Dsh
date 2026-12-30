@@ -78,7 +78,8 @@ export function canvasBoardToolSpec({ backend, projectRoot, timeoutMs = 300_000,
     description: [
       '画一张「业务画布」：把项目按角色并排放成几块板，板上是业务动作卡，板间箭头是「交接」而不是调用；',
       '还能沿一条真实路径走一遍（四态：确证/在链上/管线外/缺失），并展开「主干 ↓ + 旁支 ├── 条件? → 结论（分级）」的分支流。',
-      '业务口径来自人写的 .coderef/target_arch.json；没有它时退化为启发式板并在页面首屏明写「不是业务方确认」。',
+      '业务口径来自人写的 .coderef/target_arch.json；没有它时只会得到带「草稿 · 不可用」横幅的启发式诊断页（板来自 actor、卡是模块而不是业务动作），',
+      '当业务动作候选为空且没有任何板间关系/回放时会直接拒绝生成并提示先定义业务架构——绝不把模块名清单当正常业务画布。',
       '数据全部来自真实内核（business_semantics / flow_verify），不调用模型、不编造条件与结论。',
       '另有「业务动作候选」：从知识图谱调用链（CALLS 边）聚合真实符号、文件行号与 docstring，独立成板并标「待确认」；',
       '候选不写入 target_arch，也不计入确证。',
@@ -176,6 +177,13 @@ export function assertCanvasBoard(result, canvasDir) {
   if (!MODES.includes(result.mode)) {
     return { ok: false, reason: `返回体 mode=${JSON.stringify(result.mode)} 不在 declared/heuristic 内，无法说明板的来源` }
   }
+  // 启发式画布只能是「草稿 · 不可用」：不得伪装成正式业务画布。
+  if (result.mode === 'heuristic' && (result.draft !== true || result.usable !== false)) {
+    return {
+      ok: false,
+      reason: '启发式画布没有在返回体标注 draft=true / usable=false：不可用的启发式画布不得伪装成正式业务画布',
+    }
+  }
   const htmlPath = result.result_path
   if (typeof htmlPath !== 'string' || htmlPath.length === 0) {
     return { ok: false, reason: '返回体缺少 result_path，无法确认 HTML 已落盘' }
@@ -232,6 +240,9 @@ export function assertCanvasBoard(result, canvasDir) {
   }
   const summary = typeof result.message === 'string' ? result.message : ''
   if (summary.length === 0) return { ok: false, reason: '返回体缺少 message 摘要，无法给出人话结论' }
+  if (result.mode === 'heuristic' && !/草稿|不可用/.test(summary)) {
+    return { ok: false, reason: '启发式画布的 message 摘要没有写明「草稿/不可用」：不得把启发式诊断页说成正式业务画布' }
+  }
   return { ok: true, summary }
 }
 
@@ -249,10 +260,15 @@ export function renderCanvasBoard(result) {
   // 空串与缺字段同义：没有可打开的产物路径，正文就别指向一个画不出来的按钮。
   const resultPath = typeof result.result_path === 'string' ? result.result_path.trim() : ''
   const pathText = resultPath.length > 0 ? resultPath : '（内核未回产物路径）'
+  const draft = result.draft === true || result.usable === false
   const lines = [
     unchanged
-      ? `业务画布内容未变化，本次未重写（沿用已有产物）：${pathText}`
-      : `业务画布已生成：${pathText}`,
+      ? (draft
+          ? `【草稿 · 不可用】启发式诊断页内容未变化，本次未重写（沿用已有产物，不是正式业务画布）：${pathText}`
+          : `业务画布内容未变化，本次未重写（沿用已有产物）：${pathText}`)
+      : (draft
+          ? `【草稿 · 不可用】启发式诊断页已生成（不是正式业务画布）：${pathText}`
+          : `业务画布已生成：${pathText}`),
     // 卡片被宿主折叠时，侧栏「项目审计官 → 画布」仍是常驻入口；有路径才提卡片按钮。
     resultPath.length > 0
       ? '打开方式：点这张卡片的「打开画布」，或在右侧「项目审计官 → 画布」列表里点文件名打开；卡片被回合折叠时也从侧栏进。'
@@ -261,6 +277,9 @@ export function renderCanvasBoard(result) {
       ? '人写的 .coderef/target_arch.json（板 = 角色，卡 = 业务动作）'
       : '启发式（没有 target_arch：板来自 business_semantics 的 actor，不是业务方确认）'}`,
   ]
+  if (draft) {
+    lines.push('注意：这是草稿 / 不可用的启发式诊断页——板与卡只是模块归类，不是业务动作，不能当正式业务画布使用。要得到正式业务画布，请先写 .coderef/target_arch.json（可用 coderef_canvas_annotate 先提草案→人确认→apply，或手写）。')
+  }
   if (typeof result.message === 'string' && result.message.length > 0) lines.push(result.message)
   lines.push(`板 ${result.boards ?? '?'} 块 · 卡 ${result.cards ?? '?'} 张 · 板间方向 ${result.arrows ?? '?'} 个 · 冲突 ${result.conflicts ?? '?'} 条`)
   if (result.candidates && typeof result.candidates === 'object') {

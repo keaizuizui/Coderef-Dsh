@@ -40,6 +40,8 @@ const COPY = {
   'canvasList.loading': '正在读画布列表…',
   'canvasList.empty': '还没有画布',
   'canvasList.emptyHint': '对我说「画一张业务画布」，我会生成到 .coderef/canvas/ 并列在这里。',
+  'canvasList.actionLabel': '画一张业务画布',
+  'canvasList.actionPrompt': '请为这个项目画一张业务画布（调用 coderef_canvas_board），生成到 .coderef/canvas/ 并告诉我结果。',
   'canvasList.unreadable': '读不到画布列表：{reason}',
   'canvasList.unreadableNote': '这是「读不到」，不是「没有画布」。',
   'canvasList.missing': '当前宿主没有画布列表接口（不是没有画布）。',
@@ -195,9 +197,10 @@ function modeOf(t, mode) {
  * @param {() => void} [input.onRefresh]
  * @param {(path: string) => void} [input.onOpen]
  * @param {string} [input.notice]
+ * @param {(prompt: string) => void} [input.onAsk] 空态行动按钮：没有回调时只保留文案，不画按钮
  * @returns {any} React 元素
  */
-export function renderCanvasList({ state, t, onRefresh, onOpen, notice = '' }) {
+export function renderCanvasList({ state, t, onRefresh, onOpen, notice = '', onAsk }) {
   const kind = state?.kind ?? 'loading'
   const files = Array.isArray(state?.files) ? state.files : []
   const head = h('div', { className: 'coderef-canvas-list__head' },
@@ -224,6 +227,14 @@ export function renderCanvasList({ state, t, onRefresh, onOpen, notice = '' }) {
   } else if (kind === 'empty') {
     children.push(h('div', { className: 'coderef-canvas-list__empty' }, t('canvasList.empty')))
     children.push(h('div', { className: 'coderef-canvas-list__hint' }, t('canvasList.emptyHint')))
+    // 空态不只说「还没有」，还让这句提示可以点：真的发一条「画一张业务画布」。
+    if (typeof onAsk === 'function') {
+      children.push(h('button', {
+        type: 'button',
+        className: 'coderef-canvas-list__action',
+        onClick: () => { onAsk(t('canvasList.actionPrompt')) },
+      }, t('canvasList.actionLabel')))
+    }
   } else if (kind === 'missing') {
     children.push(h('div', { className: 'coderef-canvas-list__hint is-warn' }, t('canvasList.missing')))
   } else if (kind === 'error') {
@@ -346,5 +357,7 @@ export function CanvasList(props) {
     onRefresh: () => setNonce(value => value + 1),
     onOpen: path => { void open(path) },
     notice,
+    // 侧栏把会话发送函数递进来；未提供时自动隐藏按钮。
+    onAsk: typeof props?.onAsk === 'function' ? props.onAsk : undefined,
   })
 }

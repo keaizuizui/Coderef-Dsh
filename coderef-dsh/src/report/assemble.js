@@ -87,6 +87,32 @@ function markdownToHtml(markdown) {
 }
 
 /**
+ * 从 Markdown 里摘掉一个 `## <标题前缀>` 小节（到下一个 `## ` 或文末为止）。
+ *
+ * 为什么需要：架构汇报和技术汇报各自独立渲染时都要有「如果只做一件事」
+ * （单独看哪一份都完整）；但合到同一页后，同名小标题会出现两次，读者以为
+ * 是两份重复内容。装配时只保留技术汇报里的那一份（它带具体问题与动作），
+ * 把架构汇报里的同名小节摘掉——单独渲染架构汇报时它仍然保留。
+ *
+ * @param {string} markdown
+ * @param {string} titlePrefix
+ * @returns {string}
+ */
+function stripSection(markdown, titlePrefix) {
+  const lines = String(markdown ?? '').split('\n')
+  const out = []
+  let skipping = false
+  for (const line of lines) {
+    if (/^##\s+/.test(line)) {
+      const title = line.replace(/^##\s+/, '').trim()
+      skipping = title.startsWith(titlePrefix)
+    }
+    if (!skipping) out.push(line)
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
+/**
  * 组装三份人话报告。
  *
  * @param {object} input
@@ -120,10 +146,15 @@ export function assemblePlainReports({
   }).length
 
   const tech = renderTechReport(findings, { ...safeMeta, fpStoreError }, askHuman, fpMatcher)
-  const arch = renderArchReport(health, dimensions, {
+  const archRaw = renderArchReport(health, dimensions, {
     ...safeMeta,
     noise: { verifiedHigh: realHigh, filtered: stats.ignoreCount, askHuman },
   })
+  // 重复小标题只保留一处：「如果只做一件事」保留技术汇报里带具体动作的那份；
+  // auto 下「我按判定要处理的」也只在技术汇报出现（架构汇报那段只是指向技术汇报）。
+  // askHuman 下两份「需要你拍板的（N 条）」都要保留：数量口径要两边对照（见 audit-count-consistency）。
+  let arch = stripSection(archRaw, '如果只做一件事')
+  if (!askHuman) arch = stripSection(arch, '我按判定要处理的')
   const flow = renderFlowReport(chains, safeMeta)
 
   const markdown = [

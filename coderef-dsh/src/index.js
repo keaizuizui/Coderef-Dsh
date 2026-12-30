@@ -95,7 +95,7 @@ import { auditConclusion } from './context/audit-conclusion.js'
 import { auditOneLine, auditTally } from './report/tech-plain.js'
 import { buildStateDetail } from './context/state-detail.js'
 import { renderReportDetail } from './context/report-detail.js'
-import { mineInnovation } from './report/innovation-digest.js'
+import { createInnovationProbe, unavailableInnovationStatus } from './report/innovation-digest.js'
 import { createPlainReportWriter } from './report/plain-page.js'
 import { criteriaDigest } from './report/criteria-fingerprint.js'
 import { createRetrofitChain, RETROFIT_STAGES, renderRetrofit, renderRetrofitPending } from './skill/retrofit.js'
@@ -1643,6 +1643,17 @@ export async function apply(ctx, config = {}) {
     const scan = root === projectRoot && scanProbe !== null
       ? scanProbe
       : backend === null ? null : createScanProbe({ backend, projectRoot: () => root, log })
+    // 创新传播四态的数据源：内核 inn 检测器（coderef_scan tool="inn"）。
+    // 按工作区根各建一条探针，自带 10 分钟限频；refresh 在后台非阻塞触发。
+    const innovationProbe = backend === null
+      ? null
+      : createInnovationProbe({
+          backend,
+          projectRoot: () => root,
+          log,
+          intervalMs: Number(options.innovationIntervalMs ?? 600_000),
+          timeoutMs: Number(options.innovationTimeoutMs ?? 300_000),
+        })
     const context = {
       root,
       source,
@@ -1653,6 +1664,7 @@ export async function apply(ctx, config = {}) {
       governance: governanceProbe,
       metrics: metricsProbe,
       scan,
+      innovation: innovationProbe,
       // 架构汇报取数的缓存（5 分钟）：数据来自审计产物，本来就不会比这更新。
       // root 记录这份健康分是给哪个生效根取的（同一上下文可能从父根 A 切到子项目 B）。
       archCache: /** @type {{ at: number, health: any, pending: boolean, root: string }} */ ({ at: 0, health: null, pending: false, root: '' }),
@@ -1871,9 +1883,9 @@ export async function apply(ctx, config = {}) {
 
   // 报告页写入器已按工作区根建在 workspaceContextFor 里：probe 下探到子项目后，
   // writer / refresher / archCache 都跟随 probe.activeRoot()（生效根），不与会话父根混用。
-  // 创新传播的常驻探针已不再需要：四态改为从人话报告里挖（见 four-states 段）。
-  // 内核的 coderef_innovation 工具仍在（AI 要主动深挖时还能调），
-  // 但「侧栏那一行」的真相来源是报告，不是独立扫描。
+  // 创新传播四态的真相来源是内核 inn 检测器（coderef_scan tool="inn"），
+  // 由 workspaceContextFor 里的常驻探针限频取数（见 four-states 段）；
+  // 不再从审计 findings 的 suggestion 数量推算。
 
   // 基线自动建立：启动时检测，没有或过期就在后台建（不阻塞任何交互）。
   // 全量一次 27 分钟（7804 文件），但建完 no_change 只要 6 秒——这 270 倍差距
@@ -2085,9 +2097,9 @@ export async function apply(ctx, config = {}) {
           return `${probeNote(probe)}\n${assetNote(asset)}`
         })
 
-        // 四态投影：只喂真实存在的常驻数据；没有数据源的态如实标 unknown，
-        // 不编造"健康"结论。report/innovation 目前无常驻数据源。
-        // report 读本地产物，便宜；每轮刷新以跟上审计落盘。
+        // 四态投影：只喂真实存在的常驻数据；没有数据源/还没跑过的态如实标 unknown，
+        // 不编造"健康"结论。report 读本地产物，便宜；每轮刷新以跟上审计落盘。
+        // innovation 走内核 inn 检测器探针（见 workspaceContextFor）。
         //
         // 这里只做「刷新四态用的那份数据」。报告页的取数与生成已挪到
         // readResident（那条段每轮必走，可靠）——两件事分开，各自不受对方成败影响。
@@ -2109,12 +2121,16 @@ export async function apply(ctx, config = {}) {
           const reportState = rawState.available === true
             ? { ...rawState, tally: auditTally(reportProbe.allFindings(), reportProbe.fpMatcher()) }
             : rawState
-          // 创新传播：**从人话报告里挖**，不再独立扫一遍代码。
-          //
-          // 一条 finding 自带 suggestion，它说的就是「这里该引入什么做法」。
-          // 同一条建议出现 1185 次 = 同一个做法要在 1185 个地方落地，那就是「传播」。
-          // 所以这里只做聚合，零额外内核调用、零 LLM——报告说什么，这里只能说什么。
-          const innovationState = mineInnovation(reportProbe.allFindings())
+          // 创新传播：数据源是内核 inn 检测器（coderef_scan tool="inn"），
+          // 不是审计 findings 的 suggestion 计数（旧 mineInnovation 已停用）。
+          // 扫描要遍历项目 Python 文件做 AST：这里只非阻塞触发一次带限频的刷新，
+          // 本轮直接用探针最近一次真实结论；没跑过/失败由探针如实标 unknown。
+          if (context.innovation !== null && typeof context.innovation.refresh === 'function') {
+            void context.innovation.refresh('pre-step')
+          }
+          const innovationState = context.innovation !== null
+            ? context.innovation.status()
+            : unavailableInnovationStatus('内核不可用，做不了创新传播扫描，无法判断有没有缺口')
           // resident 关掉（resident:false）时没有深检结果，审计态退回报告产物结论；
           // 深检结果属于别的工作区根时同样不采用（不能把 A 的常驻结论贴到 B 会话）。
           const residentStatus = resident?.status?.()
@@ -2170,8 +2186,9 @@ export async function apply(ctx, config = {}) {
             governance: {
               status: governanceState.status ?? 'unknown',
               summary: governanceState.summary ?? stageMachine.summary(sessionId),
-            },            innovation: {
-              status: innovationState.state ?? 'unknown',
+            },
+            innovation: {
+              status: innovationState.status ?? 'unknown',
               summary: innovationState.summary,
             },
           })

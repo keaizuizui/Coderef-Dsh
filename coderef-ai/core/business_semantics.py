@@ -124,8 +124,66 @@ def _hit(haystack: str, needles: Tuple[str, ...]) -> bool:
     return False
 
 
+# ── 启发式归类排除：资产/测试/模板/文档路径不是业务角色 ────────────────
+# 这些路径只按目录名/文件名启发式归 actor 会把 playwright 模板、测试、
+# 示例、文档误放进「用户界面」等业务板（issue #35）。它们保留在 nodes 里
+# 以便计数，但一律落 unlabeled（不进入任何业务泳道）。
+_NON_BUSINESS_SEGMENTS = {
+    "assets", "docs", "doc", "documentation",
+    "test", "tests", "__tests__", "spec", "specs",
+    "fixtures", "__fixtures__", "__mocks__", "mocks",
+    "templates", "template", "examples", "example", "samples", "sample",
+}
+_TEST_FILE_RE = re.compile(r"(^|[._-])(test|spec)([._-]|$)|^test_", re.IGNORECASE)
+_PLAYWRIGHT_RE = re.compile(r"^playwright([-.]|$)", re.IGNORECASE)
+# 只有目录名、没有业务上下文时不可靠的通用 basename：不能仅凭它归 actor。
+_GENERIC_BASENAMES = {"data", "client", "clients", "index", "main", "app", "server", "base"}
+
+
+def _module_segments(module: str) -> List[str]:
+    low = (module or "").lower().replace("\\", "/").strip("/")
+    return [seg for seg in low.split("/") if seg]
+
+
+def _is_excluded_module(module: str) -> bool:
+    """测试/模板/示例/文档/资产路径：不参与启发式业务角色归类。"""
+    segments = _module_segments(module)
+    if not segments:
+        return False
+    if any(seg in _NON_BUSINESS_SEGMENTS for seg in segments):
+        return True
+    base = segments[-1]
+    if _TEST_FILE_RE.search(base):
+        return True
+    if _PLAYWRIGHT_RE.match(base):
+        return True
+    if any(_PLAYWRIGHT_RE.match(seg) for seg in segments):
+        return True
+    return False
+
+
+def _rule_haystack(module: str) -> str:
+    """用于关键字匹配的路径文本。
+
+    通用 basename（data/client/...）不参与匹配：只有父目录给出业务上下文时
+    才按上下文归类；否则保持 unlabeled，避免「仅因模块名为 data 就进数据存储」。
+    """
+    segments = _module_segments(module)
+    if not segments:
+        return ""
+    base = segments[-1]
+    stem = base.split(".", 1)[0]
+    if stem in _GENERIC_BASENAMES:
+        return "/".join(segments[:-1])
+    return "/".join(segments)
+
+
 def _classify_actor(module: str) -> Optional[str]:
-    low = module.lower().replace("\\", "/")
+    if _is_excluded_module(module):
+        return None
+    low = _rule_haystack(module)
+    if not low:
+        return None
     for actor, words in _ACTOR_RULES:
         if _hit(low, words):
             return actor
@@ -133,7 +191,11 @@ def _classify_actor(module: str) -> Optional[str]:
 
 
 def _classify_stage(module: str) -> Optional[str]:
-    low = module.lower().replace("\\", "/")
+    if _is_excluded_module(module):
+        return None
+    low = _rule_haystack(module)
+    if not low:
+        return None
     for stage, words in _STAGE_RULES:
         if _hit(low, words):
             return stage
@@ -141,7 +203,11 @@ def _classify_stage(module: str) -> Optional[str]:
 
 
 def _is_value_node(module: str) -> bool:
-    low = module.lower().replace("\\", "/")
+    if _is_excluded_module(module):
+        return False
+    low = _rule_haystack(module)
+    if not low:
+        return False
     return _hit(low, _VALUE_HINTS)
 
 
@@ -363,6 +429,10 @@ def analyze(project_path: str, use_llm: bool = True) -> dict:
     actor_labeled = sum(1 for r in rows if r["actor"] != UNLABELED_ACTOR)
     stage_labeled = sum(1 for r in rows if r["stage"] != UNLABELED_STAGE)
     unknowns = _build_unknowns(db, rows, actor_labeled, stage_labeled, llm_note)
+    excluded_count = sum(1 for r in rows if _is_excluded_module(r["module"]))
+    if excluded_count:
+        unknowns.append(
+            f"{excluded_count} 个测试/模板/示例/文档/资产路径模块不参与业务角色归类（已计入「未归类」）")
 
     # lanes：泳道分组（actor → 模块）；clusters：连通分量。
     lanes: Dict[str, List[str]] = {}
@@ -390,6 +460,7 @@ def analyze(project_path: str, use_llm: bool = True) -> dict:
             "unlabeled_stage": len(rows) - stage_labeled,
             "handoffs": handoff_count,
             "value_nodes": sum(1 for r in rows if r["value_node"]),
+            "excluded_non_business": excluded_count,
             "has_kg": bool(db),
         },
         "unknowns": unknowns,

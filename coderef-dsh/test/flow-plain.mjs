@@ -32,11 +32,21 @@ function section(out, title) {
   return (next === -1 ? after : after.slice(0, next)).trim()
 }
 
-check('全空输入：5 条流程都在，且都写还没开始，不崩', () => {
+/** 取「还没开始」的折叠行（未运行流程不应铺成表格）。 */
+function pendingLine(out, count) {
+  const line = out.split('\n').find(item => item.startsWith(`还没开始（${count} 条）`))
+  assert.ok(line, `缺少「还没开始（${count} 条）」折叠行：\n${out}`)
+  return line
+}
+
+check('全空输入：5 条流程都在，但收敛成一行，不铺成表格', () => {
   const out = renderFlowReport()
-  const body = out.split('\n').filter(line => line.startsWith('|') && !line.includes('---') && !line.includes('| 流程 |'))
-  assert.equal(body.length, 5)
-  assert.ok(body.every(line => line.includes('还没开始')))
+  assert.equal(out.split('\n').some(line => line.startsWith('|')), false, '未运行的流程不应产生表格')
+  const line = pendingLine(out, 5)
+  for (const key of Object.keys(CHAIN_PLAIN)) {
+    assert.ok(line.includes(CHAIN_PLAIN[key].name), `折叠行缺少「${CHAIN_PLAIN[key].name}」`)
+    assert.ok(line.includes('还没开始'))
+  }
 })
 
 check('探查链走到 3/7：显示第 3 步 / 共 7 步且进行中', () => {
@@ -59,24 +69,28 @@ check('complete=true：写已走完，不是百分比', () => {
   assert.ok(!out.includes('100%'))
 })
 
-check('0 步是还没开始，不算卡住', () => {
+check('0 步是还没开始，不算卡住，也不占表格行', () => {
   const out = renderFlowReport({
     probe: { stepsCompleted: 0, stepsTotal: 7, complete: false },
   })
-  const row = rowOf(out, CHAIN_PLAIN.probe.name)
-  assert.ok(row.includes('还没开始'), row)
+  assert.equal(out.split('\n').some(line => line.startsWith('|')), false, '0 步流程不应进表格')
+  const line = pendingLine(out, 5)
+  assert.ok(line.includes(CHAIN_PLAIN.probe.name), line)
+  assert.ok(line.includes('还没开始'))
   const stuck = section(out, '卡在哪')
   assert.ok(!stuck.includes(CHAIN_PLAIN.probe.name), stuck)
   assert.ok(stuck.includes('没有卡住的流程'))
 })
 
-check('缺流程：该行仍存在并标还没开始', () => {
+check('缺流程：未运行项仍出现在折叠行里并标还没开始；已跑的才进表格', () => {
   const out = renderFlowReport({
     asset: { stepsCompleted: 2, stepsTotal: 6, complete: false },
   })
-  const row = rowOf(out, CHAIN_PLAIN.retrofit.name)
-  assert.ok(row.includes('还没开始'), row)
-  assert.ok(row.includes('存量改造（反推需求）'))
+  const assetRow = rowOf(out, CHAIN_PLAIN.asset.name)
+  assert.ok(assetRow.includes('进行中'), assetRow)
+  const line = pendingLine(out, 4)
+  assert.ok(line.includes(CHAIN_PLAIN.retrofit.name), line)
+  assert.ok(line.includes('还没开始'))
 })
 
 check('输出不含 stepsCompleted / stepsTotal / sessionId / stageId 等字段名', () => {
@@ -126,11 +140,13 @@ check('常驻链有 last.verdict：显示人话结论', () => {
   assert.ok(row.includes('在后台待命'), row)
 })
 
-check('常驻链空：写还没开始并说明何时用上', () => {
+check('常驻链空：折叠行里写还没开始并说明何时用上', () => {
   const out = renderFlowReport({})
-  const row = rowOf(out, CHAIN_PLAIN.resident.name)
-  assert.ok(row.includes('还没开始'), row)
-  assert.ok(row.includes('自动在后台检查'), row)
+  assert.equal(out.split('\n').some(line => line.startsWith('|')), false)
+  const line = pendingLine(out, 5)
+  assert.ok(line.includes(CHAIN_PLAIN.resident.name), line)
+  assert.ok(line.includes('还没开始'), line)
+  assert.ok(line.includes('自动在后台检查'), line)
 })
 
 check('CHAIN_PLAIN 冻结且顺序/名称正确', () => {

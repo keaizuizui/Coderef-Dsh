@@ -17,7 +17,7 @@ import { branchText } from './branch-text.js'
 import { collectCandidates } from './candidates.js'
 import { applyCardCap, applyLayout, gridLayout, readLayout } from './layout.js'
 import { assembleModel, countByStatus } from './merge.js'
-import { checkModel } from './model.js'
+import { checkModel, hasAmbiguousBasename, isNonBusinessModule } from './model.js'
 import { renderBoardPage } from './render.js'
 import { readTargetArch } from './target-arch.js'
 import { writeCanvas } from './write.js'
@@ -30,6 +30,37 @@ export const REPLAY_STEP_LIMIT = 30
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const nonEmpty = value => typeof value === 'string' && value.trim().length > 0
+
+/** 模块路径 → 可读路径（只用于启发式草稿卡，不冒充业务动作）。 */
+function readableModulePath(module) {
+  return String(module ?? '').split('/').filter(Boolean).join(' / ')
+}
+
+/** 启发式卡片的标题是否只是原始模块名 / 技术 token（不是人写的业务动作）。 */
+function looksLikeRawModuleName(title, module) {
+  const text = typeof title === 'string' ? title.trim() : ''
+  if (text.length === 0) return true
+  const base = String(module ?? '').split('/').pop() ?? ''
+  const normalized = base.replaceAll('_', ' ')
+  if (text.toLowerCase() === base.toLowerCase() || text.toLowerCase() === normalized.toLowerCase()) return true
+  return /^[A-Za-z0-9_.-]+$/.test(text)
+}
+
+/**
+ * 启发式草稿的可用性判定（issue #35）：
+ * 缺少 target_arch、业务动作候选为空、0 条板间关系、也没有回放/flow 关系时，
+ * 画出来只是「把模块名当业务动作」的清单——不是可用的业务画布，必须拒绝生成。
+ * @param {any} model
+ * @returns {boolean}
+ */
+export function isUnusableHeuristicModel(model) {
+  if (!isObject(model) || model.mode !== 'heuristic') return false
+  const cards = Array.isArray(model.cards) ? model.cards : []
+  const arrows = Array.isArray(model.arrows) ? model.arrows : []
+  const candidates = cards.filter(card => card?.kind === 'candidate').length
+  const hasReplay = model.replay !== null && model.replay !== undefined
+  return candidates === 0 && arrows.length === 0 && !hasReplay
+}
 
 /**
  * 内核会把大结果"落盘"而不是塞进回包：`{note, file_path, chars}`。
@@ -234,10 +265,32 @@ export async function generateBoard({ projectRoot, backend, args = {}, timeoutMs
   })
 
   const mode = target.mode === 'declared' ? 'declared' : 'heuristic'
+
+  // 启发式兜底：测试/模板/示例/文档/资产路径与「只叫 data/client」的模块不进入业务板。
+  // 内核 business_semantics 已做同样的排除；这里再做一层，保证旧内核/旧语义文件也不会污染业务板。
+  let semanticsForModel = semantics.semantics
+  const excludedModules = []
+  const ambiguousModules = []
+  if (mode === 'heuristic') {
+    const nodes = (Array.isArray(semantics.semantics.nodes) ? semantics.semantics.nodes : []).map(node => {
+      if (!isObject(node) || !nonEmpty(node.module)) return node
+      if (isNonBusinessModule(node.module)) {
+        excludedModules.push(node.module)
+        return { ...node, actor: 'unlabeled', stage: 'unlabeled', value_node: false }
+      }
+      if (hasAmbiguousBasename(node.module) && (node.actor === 'user_ui' || node.actor === 'storage')) {
+        ambiguousModules.push(node.module)
+        return { ...node, actor: 'unlabeled', stage: 'unlabeled', value_node: false }
+      }
+      return node
+    })
+    semanticsForModel = { ...semantics.semantics, nodes }
+  }
+
   const model = assembleModel({
     mode,
     arch: target.arch,
-    semantics: semantics.semantics,
+    semantics: semanticsForModel,
     flowVerify: replayLoad.ok ? replayLoad.result : null,
     replayInput,
     flowId: nonEmpty(args?.flow_id) ? args.flow_id : undefined,
@@ -254,6 +307,73 @@ export async function generateBoard({ projectRoot, backend, args = {}, timeoutMs
   }
   if (truncated) {
     model.notes.push(`期望步骤 ${requestedSteps.length} 个，超过上限 ${REPLAY_STEP_LIMIT}：只回放前 ${REPLAY_STEP_LIMIT} 步，后面还有 ${requestedSteps.length - REPLAY_STEP_LIMIT} 步未画。`)
+  }
+
+  // 启发式草稿：卡片不得把原始模块名当业务动作；元数据明确标注草稿/不可用。
+  if (mode === 'heuristic') {
+    for (const card of model.cards) {
+      if (card?.kind !== 'module') continue
+      const module = nonEmpty(card.module) ? card.module : ''
+      if (module.length > 0 && looksLikeRawModuleName(card.action, module)) {
+        card.action = `未确认动作 · ${readableModulePath(module)}`
+      }
+      if (typeof card.sub === 'string' && !card.sub.includes('未确认动作')) {
+        card.sub = `未确认动作（启发式模块，非业务口径） · ${card.sub}`
+      }
+    }
+    if (excludedModules.length > 0 || ambiguousModules.length > 0) {
+      const parts = []
+      if (excludedModules.length > 0) {
+        parts.push(`${excludedModules.length} 个测试/模板/示例/文档/资产路径模块已排除出业务板（只计入「未标注」）`)
+      }
+      if (ambiguousModules.length > 0) {
+        parts.push(`${ambiguousModules.length} 个只叫 data/client 的模块没有业务上下文，已降为「未标注」`)
+      }
+      model.notes.push(`${parts.join('；')}。`)
+    }
+    model.draft = true
+    model.usable = false
+    model.draftReason = '缺少 .coderef/target_arch.json（人写的业务架构）：板来自启发式 actor 分组、卡片是模块而不是确认的业务动作，仅供诊断，不是正式业务画布。'
+  } else {
+    model.draft = false
+    model.usable = true
+    model.draftReason = ''
+  }
+
+  // 不可用启发式画布：拒绝生成，不写一份看似正常的 boards.html（issue #35）。
+  if (isUnusableHeuristicModel(model)) {
+    const moduleTotal = Number.isFinite(model?.unannotated?.total) ? model.unannotated.total : model.cards.length
+    const nextSteps = [
+      '先定义业务架构：调 coderef_canvas_annotate(action=propose) 生成草案，经人确认后 apply 写入 .coderef/target_arch.json（或人手写该文件），再重新调用 coderef_canvas_board。',
+      '或者先跑 coderef_audit 建调用图谱以产生业务动作候选；也可以传 entry + steps 让 coderef_flow_verify 跑出真实回放后再生成。',
+      '只想看架构/流程拓扑可改用 coderef_arch_canvas / coderef_flow_canvas（它们不是业务画布）。',
+    ]
+    return {
+      ok: false,
+      status: 'failed',
+      tool: 'coderef_canvas_board',
+      project_path: resolve(root),
+      draft: true,
+      usable: false,
+      code: 'heuristic_canvas_unusable',
+      error: [
+        '拒绝生成业务画布（草稿 · 不可用）：缺少 .coderef/target_arch.json（没有业务口径），业务动作候选为空，板间关系 0 条（没有交接/调用边），也没有回放结果；',
+        `当前只有 ${moduleTotal} 个源码模块的启发式归类，画出来只会是一份把模块名当业务动作的清单，不是可用的业务画布。本次没有写 boards.html / boards.json。`,
+        '下一步：',
+        ...nextSteps.map((step, index) => `${index + 1}) ${step}`),
+      ].join('\n'),
+      summary: `拒绝生成业务画布：启发式模式且候选为空、0 箭头、无回放（${moduleTotal} 个模块）；请先定义 target_arch 或提供回放/候选。`,
+      next_steps: nextSteps,
+      notes: model.notes,
+      counts: {
+        modules: moduleTotal,
+        boards: model.boards.length,
+        cards: model.cards.length,
+        arrows: 0,
+        candidates: 0,
+        replay_steps: 0,
+      },
+    }
   }
 
   // 布局：确定性网格 → 人给的 layout.json（只改位置）。
@@ -330,12 +450,16 @@ export async function generateBoard({ projectRoot, backend, args = {}, timeoutMs
         counts: { ...statuses },
       }
 
+  const draftPrefix = laid.draft === true ? '【草稿 · 不可用】' : ''
   return {
     ok: true,
     status: 'completed',
     tool: 'coderef_canvas_board',
     project_path: resolve(root),
     mode: laid.mode,
+    draft: laid.draft === true,
+    usable: laid.usable !== false,
+    draft_reason: typeof laid.draftReason === 'string' ? laid.draftReason : '',
     result_path: written.htmlPath,
     json_path: written.jsonPath,
     fingerprint: written.fingerprint,
@@ -349,7 +473,7 @@ export async function generateBoard({ projectRoot, backend, args = {}, timeoutMs
     data_age: dataAge,
     layout: layoutApplied ?? { applied: 0, skipped: 0, skippedIds: [] },
     notes: laid.notes,
-    message: `${laid.mode === 'declared' ? '业务口径来自人写的 target_arch' : '业务口径来自启发式（没有 target_arch）'}：`
+    message: `${draftPrefix}${laid.mode === 'declared' ? '业务口径来自人写的 target_arch' : '业务口径来自启发式（没有 target_arch，不是正式业务画布）'}：`
       + `${laid.boards.length} 块板、${laid.cards.length} 张卡、${laid.arrows.length} 个板间方向`
       + `${laid.conflicts.length > 0 ? `、${laid.conflicts.length} 条冲突并列展示` : ''}`
       + `${candidates.count > 0 ? `；业务动作候选 ${candidates.count} 条（全部待确认）` : '；业务动作候选为空'}`

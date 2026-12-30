@@ -57,6 +57,9 @@ export function renderBoardPage(model, fingerprint, extra = {}) {
     layout: model?.layout ?? null,
     layoutApplied: isObject(extraData.layoutApplied) ? extraData.layoutApplied : null,
     flowText: typeof extraData.flowText === 'string' ? extraData.flowText : '',
+    draft: model?.draft === true,
+    usable: model?.usable !== false,
+    draftReason: nonEmpty(model?.draftReason) ? model.draftReason : '',
   }
   const title = nonEmpty(extraData.title) ? extraData.title : payload.title
 
@@ -199,14 +202,14 @@ body{background:var(--bg);color:var(--ink);font:14px/1.5 -apple-system,"Segoe UI
     </div>
   </div>
   <div class="bottom">
-    <div class="lead">沿一条路径走一遍
+    <div class="lead"><span id="pathLead">沿一条路径走一遍</span>
       <span class="topic" id="pathTopic"></span>
     </div>
-    <button class="primary" id="play">走一遍</button>
-    <button id="stop">停</button>
+    <button class="primary" id="play" disabled>走一遍</button>
+    <button id="stop" disabled>停</button>
     <span class="step" id="stepInfo"></span>
     <span style="flex:1"></span>
-    <button id="toggleFlow">看分支流</button>
+    <button id="toggleFlow" disabled>看分支流</button>
     <button id="exportLayout">导出布局 JSON</button>
     <button id="importLayout">导入布局</button>
     <input id="layoutFile" type="file" accept="application/json" hidden>
@@ -635,7 +638,7 @@ function buildBanner() {
   if (DATA.mode === 'declared') return;
   const banner = document.getElementById('banner');
   banner.hidden = false;
-  banner.textContent = '这个项目还没有业务定义（.coderef/target_arch.json）：板与卡片来自启发式（business_semantics 的 actor / 模块名），不是业务方确认；业务动作名、判断与结论需要人写。';
+  banner.textContent = '【草稿 · 不可用】本页只是启发式诊断草稿，不是正式业务画布。这个项目还没有业务定义（.coderef/target_arch.json）：板与卡片来自启发式（business_semantics 的 actor / 模块名），不是业务方确认；业务动作名、判断与结论需要人写。';
 }
 
 function buildCandidateBanner() {
@@ -707,8 +710,13 @@ function boot() {
 
   document.getElementById('play').disabled = !hasReplay;
   document.getElementById('play').addEventListener('click', play);
+  document.getElementById('stop').disabled = !hasReplay;
   document.getElementById('stop').addEventListener('click', () => { stop(); stepInfo.textContent = '已停在第 ' + (stepIndex + 1) + ' 步'; });
-  document.getElementById('toggleFlow').addEventListener('click', () => {
+  const toggleFlow = document.getElementById('toggleFlow');
+  toggleFlow.disabled = !hasReplay;
+  toggleFlow.title = hasReplay ? '' : '这次没有跑路径：分支流不可用';
+  if (!hasReplay) document.getElementById('pathLead').textContent = '路径回放（不可用）';
+  toggleFlow.addEventListener('click', () => {
     document.getElementById('flowpanel').classList.toggle('open');
     fitView();
   });

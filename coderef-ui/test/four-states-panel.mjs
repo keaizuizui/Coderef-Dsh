@@ -359,6 +359,43 @@ check('判据一致：四行用同一把尺子量「有没有条目」', () => {
   }
 })
 
+check('innovation 明细为对象数组：取 name/title + module 拼成可读条目，不丢也不出 [object Object]', () => {
+  const { items } = buildFourStateItems({
+    ...STATES,
+    innovation: '注意：2 个模块缺设计资产',
+    stateDetail: JSON.stringify({
+      innovation: {
+        items: [
+          { name: '未登记设计资产', module: 'coderef-ui' },
+          { title: '缺少接口边界', module: 'coderef-dsh' },
+          { name: '只有标题的缺口' },
+          { module: '只有模块的缺口' },
+          { name: '', module: '' },
+          null,
+          '纯字符串条目',
+        ],
+      },
+    }),
+  })
+  const innovation = items.find(item => item.key === 'innovation')
+  assert.deepEqual(innovation.entries, [
+    '未登记设计资产（coderef-ui）',
+    '缺少接口边界（coderef-dsh）',
+    '只有标题的缺口',
+    '只有模块的缺口',
+    '纯字符串条目',
+  ])
+  // 卡片第三层真的画出这些条目（对象没有被过滤掉，也没有变成 [object Object]）。
+  const rows = rowsOf(FourStatesCard({
+    t: tRec, items, detailError: null, hidden: [], open: ['innovation'], deep: ['innovation'],
+  }))
+  const layer2 = rows.find(row => row.props['data-key'] === 'innovation').props.children[1]
+  const layer3 = byClass(layer2, 'coderef-states__layer3')
+  assert.ok(layer3, 'innovation 应有就地条目层')
+  assert.deepEqual(layer3.props.children.map(node => node.props.children), innovation.entries)
+  assert.ok(!JSON.stringify(layer3).includes('[object Object]'))
+})
+
 check('新老注入并存时条目去重：同一件事不说两遍', () => {
   // Host 过渡期可能同时发 `四态明细.items` 和旧的 `报告高危` 行，内容会重叠。
   const { items } = buildFourStateItems({

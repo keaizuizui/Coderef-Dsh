@@ -151,4 +151,57 @@ check('畸形输入不抛', () => {
   assert.doesNotThrow(() => buildStateDetail({ resident: undefined, report: { top: 'x' } }))
 })
 
+check('创新传播（inn 真实形状）：at/scope/缺口数/明细都投影出来', () => {
+  const detail = parse(buildStateDetail({
+    innovation: {
+      kind: 'attention',
+      status: 'attention',
+      at: Date.UTC(2026, 11, 30, 2, 0),
+      scope: '扫描 17 文件 / 11301 行 · 传播缺口 3 处',
+      gaps: 3,
+      items: [
+        { name: 'generate 缺少 输入校验链 模式', module: 'generate' },
+        { name: 'fetch 缺少 重试/回退逻辑 模式', module: 'fetch' },
+        { name: 'routing 缺少 LLM 调用能力 模式', module: 'routing' },
+        { name: '第 4 条不进明细', module: 'extra' },
+      ],
+      summary: '发现 3 处传播缺口：generate 缺少 输入校验链 模式 等',
+    },
+  }))
+  assert.match(detail.innovation.at, /^2026-12-30/)
+  assert.match(detail.innovation.scope, /扫描 17 文件 \/ 11301 行 · 传播缺口 3 处/)
+  assert.equal(detail.innovation.gaps, 3)
+  assert.deepEqual(detail.innovation.items, [
+    { name: 'generate 缺少 输入校验链 模式', module: 'generate' },
+    { name: 'fetch 缺少 重试/回退逻辑 模式', module: 'fetch' },
+    { name: 'routing 缺少 LLM 调用能力 模式', module: 'routing' },
+  ])
+  assert.equal(detail.innovation.tool, 'coderef_innovation')
+})
+
+check('创新传播：0 缺口给 0 处、不给 items；未运行/失败不给假数字', () => {
+  const ok = parse(buildStateDetail({
+    innovation: {
+      kind: 'ok', status: 'ok', at: Date.UTC(2026, 11, 30, 2, 0),
+      scope: '扫描 17 文件 / 11301 行 · 传播缺口 0 处', gaps: 0,
+      items: [], summary: '扫描了 17 个文件，没发现传播缺口（0 处）',
+    },
+  }))
+  assert.equal(ok.innovation.gaps, 0)
+  assert.equal('items' in ok.innovation, false)
+  assert.match(ok.innovation.scope, /传播缺口 0 处/)
+
+  const failed = parse(buildStateDetail({
+    innovation: {
+      kind: 'failed', status: 'unknown', at: 0, gaps: null, items: [],
+      scope: '未运行/无法判断：内核超时',
+      summary: '创新传播扫描失败，无法判断有没有缺口：内核超时',
+    },
+  }))
+  assert.match(failed.innovation.scope, /无法判断/)
+  assert.equal('items' in failed.innovation, false)
+  assert.equal('gaps' in failed.innovation, false)
+  assert.equal('at' in failed.innovation, false)
+})
+
 console.log(`\n  ${passed} checks passed`)

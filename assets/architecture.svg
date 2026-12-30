@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 690" width="1200" height="690" role="img" aria-label="CodeRef 6.X 三层架构示意图">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#f8fafc"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#64748b"/>
+    </marker>
+    <filter id="soft" x="-5%" y="-10%" width="110%" height="125%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+    <style>
+      .zh { font-family: 'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Source Han Sans SC',sans-serif; }
+      .mono { font-family: 'Cascadia Mono','Consolas','SFMono-Regular',monospace; }
+    </style>
+  </defs>
+
+  <rect width="1200" height="690" rx="22" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="688" rx="21" fill="none" stroke="#e2e8f0" stroke-width="2"/>
+
+  <!-- title -->
+  <text x="48" y="54" class="zh" font-size="26" font-weight="800" fill="#0f172a">CodeRef 6.X 架构：三层，缺一层就跑不起来</text>
+  <text x="48" y="84" class="zh" font-size="15" fill="#64748b">dsh 树外插件 · 不修改宿主 packages/ · 判定层原样复用（同一份 Python 代码，不复制检测器）</text>
+
+  <!-- legend -->
+  <g class="zh" font-size="13" font-weight="600">
+    <rect x="604" y="40" width="520" height="30" rx="15" fill="#f1f5f9" stroke="#e2e8f0"/>
+    <circle cx="624" cy="55" r="5" fill="#1d4ed8"/>
+    <text x="636" y="60" fill="#334155">人看的：侧栏 + 人话报告</text>
+    <circle cx="836" cy="55" r="5" fill="#7c3aed"/>
+    <text x="848" y="60" fill="#334155">AI 读的：每轮注入 + 工具结果</text>
+  </g>
+
+  <!-- ============ Layer 1: coderef-ui ============ -->
+  <g filter="url(#soft)">
+    <rect x="128" y="112" width="944" height="112" rx="16" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.5"/>
+  </g>
+  <text x="152" y="146" class="mono" font-size="22" font-weight="700" fill="#1e3a8a">coderef-ui</text>
+  <rect x="282" y="126" width="128" height="26" rx="13" fill="#1d4ed8"/>
+  <text x="346" y="144" text-anchor="middle" class="zh" font-size="13" font-weight="700" fill="#ffffff">Client 侧插件</text>
+  <text x="428" y="145" class="zh" font-size="13.5" fill="#475569">侧栏「项目审计官」· 左侧「CodeRef 配置」页 · 底部状态栏入口</text>
+
+  <g class="zh" font-size="12.5" font-weight="600" fill="#1e3a8a">
+    <rect x="150" y="174" width="330" height="34" rx="9" fill="#ffffff" stroke="#dbeafe"/>
+    <text x="166" y="196">四态卡片：常驻审计 / 人话报告 / 屎山治理 / 创新传播</text>
+    <rect x="492" y="174" width="288" height="34" rx="9" fill="#ffffff" stroke="#dbeafe"/>
+    <text x="508" y="196">流程 / 业务画布 · 环境标记</text>
+    <rect x="792" y="174" width="256" height="34" rx="9" fill="#ffffff" stroke="#dbeafe"/>
+    <text x="808" y="196">配置读写 · 四态显示开关</text>
+  </g>
+
+  <!-- arrow UI <-> Host -->
+  <line x1="600" y1="228" x2="600" y2="264" stroke="#64748b" stroke-width="2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="616" y="251" class="zh" font-size="12.5" fill="#64748b">四态数据 / 画布只读路由 / 配置读写（只读接口，不暴露写能力）</text>
+
+  <!-- ============ Layer 2: coderef-dsh ============ -->
+  <g filter="url(#soft)">
+    <rect x="128" y="268" width="944" height="196" rx="16" fill="#eef2ff" stroke="#c7d2fe" stroke-width="1.5"/>
+  </g>
+  <text x="152" y="302" class="mono" font-size="22" font-weight="700" fill="#312e81">coderef-dsh</text>
+  <rect x="308" y="282" width="152" height="26" rx="13" fill="#4338ca"/>
+  <text x="384" y="300" text-anchor="middle" class="zh" font-size="13" font-weight="700" fill="#ffffff">Host 侧插件 · Node 24</text>
+  <text x="476" y="301" class="zh" font-size="13.5" fill="#475569">挂在宿主接缝：guards · agent/pre-step · tools.execute · resident</text>
+
+  <g class="zh">
+    <!-- row 1 -->
+    <g filter="url(#soft)">
+      <rect x="150" y="320" width="286" height="58" rx="10" fill="#ffffff" stroke="#e0e7ff"/>
+      <rect x="462" y="320" width="286" height="58" rx="10" fill="#ffffff" stroke="#e0e7ff"/>
+      <rect x="774" y="320" width="274" height="58" rx="10" fill="#ffffff" stroke="#e0e7ff"/>
+      <rect x="150" y="390" width="286" height="58" rx="10" fill="#ffffff" stroke="#e0e7ff"/>
+      <rect x="462" y="390" width="286" height="58" rx="10" fill="#ffffff" stroke="#e0e7ff"/>
+      <rect x="774" y="390" width="274" height="58" rx="10" fill="#ffffff" stroke="#e0e7ff"/>
+    </g>
+    <text x="166" y="343" font-size="14" font-weight="700" fill="#1e1b4b">工具面：66 条模型可见</text>
+    <text x="166" y="364" font-size="12.5" fill="#475569">60 条内核声明 + 6 条宿主侧（阶段门开启 67）</text>
+
+    <text x="478" y="343" font-size="14" font-weight="700" fill="#1e1b4b">守卫：改坏代码之前就拒绝</text>
+    <text x="478" y="364" font-size="12.5" fill="#475569">CHANGE-01~06 · 意图禁路径/依赖 · shell · 人闸</text>
+
+    <text x="790" y="343" font-size="14" font-weight="700" fill="#1e1b4b">每轮注入四段</text>
+    <text x="790" y="364" font-size="12.5" fill="#475569">常驻 / 拦截 / 提问 / 观测（pre-step）</text>
+
+    <text x="166" y="413" font-size="14" font-weight="700" fill="#1e1b4b">常驻三条线：门强制转场</text>
+    <text x="166" y="434" font-size="12.5" fill="#475569">L1 探查 · L2 治理 · L3 资产沉淀（gates.js）</text>
+
+    <text x="478" y="413" font-size="14" font-weight="700" fill="#1e1b4b">人话报告 · 梦 · 操作记忆</text>
+    <text x="478" y="434" font-size="12.5" fill="#475569">四类报告 · 梦默认关 · 观察只记人话</text>
+
+    <text x="790" y="413" font-size="14" font-weight="700" fill="#1e1b4b">意图与角色</text>
+    <text x="790" y="434" font-size="12.5" fill="#475569">意图编译为 guard · 评审隔离 · 人门凭证</text>
+  </g>
+
+  <!-- arrow Host <-> Kernel -->
+  <line x1="600" y1="468" x2="600" y2="516" stroke="#64748b" stroke-width="2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="616" y="496" class="zh" font-size="12.5" fill="#64748b">内嵌 stdio（进程内 IPC）：↓ 审计 / 查询 / 梦　　↑ 确定性结论</text>
+
+  <!-- ============ Layer 3: coderef-ai ============ -->
+  <g filter="url(#soft)">
+    <rect x="128" y="520" width="944" height="112" rx="16" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1.5"/>
+  </g>
+  <text x="152" y="554" class="mono" font-size="22" font-weight="700" fill="#065f46">coderef-ai</text>
+  <rect x="282" y="534" width="298" height="26" rx="13" fill="#047857"/>
+  <text x="431" y="552" text-anchor="middle" class="zh" font-size="13" font-weight="700" fill="#ffffff">判定层 · Python 3.10+ · 内嵌 stdio</text>
+  <text x="600" y="553" class="zh" font-size="13.5" fill="#475569">纯静态、可复现：同一项目每次跑出同样结论</text>
+
+  <g class="zh" font-size="13.5" font-weight="600" fill="#065f46">
+    <rect x="150" y="582" width="186" height="34" rx="9" fill="#ffffff" stroke="#d1fae5"/>
+    <text x="243" y="604" text-anchor="middle">审计 11 个检测器</text>
+    <rect x="346" y="582" width="224" height="34" rx="9" fill="#ffffff" stroke="#d1fae5"/>
+    <text x="458" y="604" text-anchor="middle">知识图谱（SQLite · 增量刷新）</text>
+    <rect x="580" y="582" width="178" height="34" rx="9" fill="#ffffff" stroke="#d1fae5"/>
+    <text x="669" y="604" text-anchor="middle">架构诊断 / 架构身份</text>
+    <rect x="768" y="582" width="112" height="34" rx="9" fill="#ffffff" stroke="#d1fae5"/>
+    <text x="824" y="604" text-anchor="middle">流程验证</text>
+    <rect x="890" y="582" width="146" height="34" rx="9" fill="#ffffff" stroke="#d1fae5"/>
+    <text x="963" y="604" text-anchor="middle">论断核验 / 度量</text>
+  </g>
+
+  <!-- footer -->
+  <text x="600" y="666" text-anchor="middle" class="zh" font-size="12.5" fill="#94a3b8">v6.6.24 · 判定层与宿主解耦：内核原样复用，插件只在宿主接缝处加东西 · 不发布 npm，安装走 GitHub 仓库根组合包或市场固定提交</text>
+</svg>

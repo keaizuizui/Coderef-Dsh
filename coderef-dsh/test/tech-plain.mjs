@@ -4,8 +4,8 @@
  * 重点不是「能渲染」，而是「不撒谎、不编造、可核对」：
  * - 已知误报必须被扔掉，且说清楚为什么；
  * - 分类口径固定，数字全部来自输入；
- * - 每条问题必须三问齐全；
- * - 输出里不能残留原始规则编号。
+ * - 每条问题优先给具体风险与动作（不再套固定三问 / 二选一）；
+ * - 输出里不能残留带方括号的原始规则编号。
  */
 import assert from 'node:assert/strict'
 
@@ -122,12 +122,17 @@ check('输出含「不用你管」段，且把误报说清楚', () => {
   assert.ok(out.includes('误报'))
 })
 
-check('每条待办问题三问齐全', () => {
+check('待办问题优先给具体风险与动作，不再套固定三问与二选一', () => {
   const out = renderTechReport([criticalItem, mediumItem])
-  const count = (needle) => out.split(needle).length - 1
-  assert.equal(count('**这是什么意思？**'), 2)
-  assert.equal(count('**为什么重要？**'), 2)
-  assert.equal(count('**你需要做什么？**'), 2)
+  assert.equal(out.includes('**这是什么意思？**'), false)
+  assert.equal(out.includes('**为什么重要？**'), false)
+  assert.equal(out.includes('**你需要做什么？**'), false)
+  assert.equal(out.includes('选项：'), false)
+  assert.ok(out.includes('**风险**'))
+  assert.ok(out.includes('**建议动作**'))
+  assert.ok(out.includes('规则 X-SEC-01'))
+  assert.ok(out.includes('规则 MAT-MON-01'))
+  assert.ok(out.includes('工程化补强清单'), 'matu 类中危项收敛为简短清单，不逐条展开')
 })
 
 check('输出不残留 [RULE-ID] 原始编号', () => {

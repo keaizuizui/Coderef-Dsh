@@ -1,0 +1,359 @@
+/**
+ * 创新传播四态回归：数据源必须是内核 inn 检测器（coderef_scan tool="inn"），
+ * 不是审计 findings 的 suggestion 统计。
+ *
+ * 覆盖：
+ *   - mock 真实 inn 返回 3 个缺口：四态/明细能看到具体缺口、数量、at、scope；
+ *   - 0 缺口：显示 0 处正常，不再出现「19 处小毛病」之类的建议统计；
+ *   - 未运行/失败/畸形返回：明确未运行/无法判断，不假装健康；
+ *   - 与审计 findings 数量完全解耦（19 条 findings + inn=0 不得出现 19 处小毛病）；
+ *   - 限频与后台 task_id 轮询：不每次前端请求都重扫。
+ */
+import assert from 'node:assert/strict'
+
+import {
+  classifyInnScan,
+  createInnovationProbe,
+  mineInnovation,
+  unavailableInnovationStatus,
+} from '../src/report/innovation-digest.js'
+import { buildStateDetail } from '../src/context/state-detail.js'
+import { renderFourStates } from '../src/context/four-states.js'
+
+let passed = 0
+const check = async (label, fn) => {
+  await fn()
+  passed += 1
+  console.log(`  ok  ${label}`)
+}
+
+/** 与内核 core/pr_stages.py:_inn 产出同形的 finding。 */
+const gap = (target, pattern) => ({
+  id: `inn-${target}`,
+  tool: 'inn',
+  category: 'propagation_gap',
+  severity: 'medium',
+  tier: 'medium',
+  file: `src/${target}.py`,
+  line: 0,
+  title: `${target} 缺少 ${pattern} 模式`,
+  detail: `模块 ${target} 缺少「${pattern}」。建议参考 core 模块的实现方式。`,
+  suggestion: `模块 ${target} 缺少「${pattern}」。建议参考 core 模块的实现方式。`,
+})
+
+/** 与内核 core/handlers_misc.py:_scan_tool 产出同形的返回体。 */
+const innResult = (findings, { files = 17, lines = 11301 } = {}) => ({
+  status: 'completed',
+  tool: 'coderef_scan',
+  dimension: 'inn',
+  project_path: '/proj',
+  findings,
+  summary: {
+    total_files: files,
+    total_lines: lines,
+    findings: findings.length,
+    findings_weighted: findings.length,
+    high: 0,
+    medium: findings.length,
+    low: 0,
+    elapsed: 0.2,
+  },
+  errors: [],
+})
+
+function fakeBackend(answer) {
+  const calls = []
+  return {
+    calls,
+    async call(name, args, options) {
+      calls.push({ name, args, options })
+      return typeof answer === 'function' ? answer(name, args, calls.length) : answer
+    },
+  }
+}
+
+const lastFourLine = state => renderFourStates({ innovation: state }).split('\n')[3]
+
+console.log('\n# 3 个真实缺口：四态与明细都能看到')
+
+await check('探针调用 coderef_scan(tool=inn)、四态为注意并带真实缺口数', async () => {
+  const findings = [
+    gap('generate', '输入校验链（validate → sanitize → normalize）'),
+    gap('fetch', '重试/回退逻辑'),
+    gap('routing', 'LLM 调用能力'),
+  ]
+  const backend = fakeBackend(innResult(findings))
+  const probe = createInnovationProbe({ backend, projectRoot: () => '/proj' })
+
+  // 还没跑过：未运行/无法判断
+  const before = probe.status()
+  assert.equal(before.status, 'unknown')
+  assert.equal(before.kind, 'idle')
+  assert.equal(before.gaps, null)
+  assert.deepEqual(before.items, [])
+  assert.match(before.summary, /未运行/)
+  assert.match(before.summary, /无法判断/)
+
+  await probe.refresh('test')
+
+  assert.equal(backend.calls.length, 1)
+  assert.equal(backend.calls[0].name, 'coderef_scan')
+  assert.equal(backend.calls[0].args.project_path, '/proj')
+  assert.equal(backend.calls[0].args.tool, 'inn')
+  // 常驻探针不阻塞内核：后台执行，返回体是直接结果时也能正常判读
+  assert.equal(backend.calls[0].args.background, true)
+
+  const state = probe.status()
+  assert.equal(state.kind, 'attention')
+  assert.equal(state.status, 'attention')
+  assert.equal(state.gaps, 3)
+  assert.ok(state.at > 0)
+  assert.equal(state.lastRunAt, state.at)
+  assert.equal(state.stale, false)
+  assert.match(state.summary, /发现 3 处传播缺口/)
+  assert.match(state.summary, /generate 缺少 输入校验链/)
+  assert.match(state.scope, /扫描 17 文件 \/ 11301 行 · 传播缺口 3 处/)
+  assert.equal(state.items.length, 3)
+  assert.deepEqual(state.items[0], {
+    name: 'generate 缺少 输入校验链（validate → sanitize → normalize） 模式',
+    module: 'generate',
+    pattern: '输入校验链（validate → sanitize → normalize）',
+  })
+  assert.equal(state.items[1].module, 'fetch')
+  assert.equal(state.items[2].module, 'routing')
+  // 明细只带模块名，不带完整路径
+  assert.doesNotMatch(JSON.stringify(state.items), /src\/|\.py/)
+
+  const line = lastFourLine(state)
+  assert.match(line, /^创新传播｜注意：发现 3 处传播缺口/)
+  assert.ok(line.includes('generate'))
+})
+
+await check('stateDetail.innovation 含 at / scope / 缺口数 / 具体缺口明细 / 可下钻工具', async () => {
+  const findings = [gap('generate', '输入校验链'), gap('fetch', '重试/回退逻辑'), gap('routing', 'LLM 调用能力')]
+  const backend = fakeBackend(innResult(findings))
+  const probe = createInnovationProbe({ backend, projectRoot: '/proj' })
+  await probe.refresh('test')
+  const detail = JSON.parse(buildStateDetail({ innovation: probe.status() }))
+  assert.ok(detail.innovation)
+  assert.match(detail.innovation.at, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/)
+  assert.match(detail.innovation.scope, /扫描 17 文件 \/ 11301 行 · 传播缺口 3 处/)
+  assert.equal(detail.innovation.gaps, 3)
+  assert.equal(detail.innovation.items.length, 3)
+  assert.equal(detail.innovation.items[0].module, 'generate')
+  assert.match(detail.innovation.items[0].name, /缺少 输入校验链/)
+  assert.equal(detail.innovation.items[1].module, 'fetch')
+  assert.equal(detail.innovation.items[2].module, 'routing')
+  assert.equal(detail.innovation.tool, 'coderef_innovation')
+})
+
+console.log('\n# 0 缺口：正常 0 处，不得出现建议统计')
+
+await check('inn 扫完 0 条发现 → 正常/0 处，不说小毛病、不给 items', async () => {
+  const backend = fakeBackend(innResult([], { files: 17, lines: 11301 }))
+  const probe = createInnovationProbe({ backend, projectRoot: '/proj' })
+  await probe.refresh('test')
+  const state = probe.status()
+  assert.equal(state.kind, 'ok')
+  assert.equal(state.status, 'ok')
+  assert.equal(state.gaps, 0)
+  assert.deepEqual(state.items, [])
+  assert.match(state.summary, /扫描了 17 个文件，没发现传播缺口（0 处）/)
+  assert.doesNotMatch(state.summary, /小毛病|整体挺整齐|建议|19/)
+  assert.match(state.scope, /传播缺口 0 处/)
+
+  const line = lastFourLine(state)
+  assert.match(line, /^创新传播｜正常：扫描了 17 个文件，没发现传播缺口（0 处）/)
+  assert.doesNotMatch(line, /小毛病|整体挺整齐|19/)
+
+  const detail = JSON.parse(buildStateDetail({ innovation: state }))
+  assert.equal(detail.innovation.gaps, 0)
+  assert.equal('items' in detail.innovation, false)
+  assert.match(detail.innovation.scope, /传播缺口 0 处/)
+})
+
+await check('与审计 findings 解耦：19 条带建议的 findings + inn=0 不得出现「19 处小毛病」', async () => {
+  // 旧实现（mineInnovation）确实会从建议条数编出「19 处小毛病」——保留它只为证明四态不再走它。
+  const findings19 = Array.from({ length: 19 }, (_, i) => ({
+    suggestion: `把模块 ${String.fromCharCode(65 + i)} 改成统一写法`,
+    category: 'quality',
+    severity: 'low',
+  }))
+  const legacy = mineInnovation(findings19)
+  assert.match(legacy.summary, /19 处小毛病/)
+
+  const report = {
+    available: true,
+    totalFiles: 17,
+    scanTs: '2026-12-30 10:00:00',
+    high: 0,
+    medium: 0,
+    low: 0,
+    tally: { total: 19, ignore: 19, attention: 0 },
+    top: findings19.slice(0, 3).map(item => ({ title: item.suggestion, severity: 'low' })),
+  }
+  const probe = createInnovationProbe({ backend: fakeBackend(innResult([])), projectRoot: '/proj' })
+  await probe.refresh('test')
+  const state = probe.status()
+  const detail = JSON.parse(buildStateDetail({ report, innovation: state }))
+  assert.equal(detail.innovation.gaps, 0)
+  assert.doesNotMatch(JSON.stringify(detail.innovation), /19|小毛病|整体挺整齐|统一写法/)
+
+  const lines = renderFourStates({
+    audit: { status: 'attention', summary: '看了 17 个文件，19 个地方能改进' },
+    innovation: state,
+  }).split('\n')
+  assert.match(lines[3], /^创新传播｜正常：/)
+  assert.doesNotMatch(lines[3], /19|小毛病|整体挺整齐/)
+})
+
+console.log('\n# 未运行 / 失败 / 畸形返回：如实说无法判断')
+
+await check('未运行：四态/明细都写未运行 + 无法判断，不给数字和 items', () => {
+  const idle = unavailableInnovationStatus()
+  assert.equal(idle.status, 'unknown')
+  assert.equal(idle.kind, 'idle')
+  assert.equal(idle.gaps, null)
+  assert.match(idle.summary, /未运行/)
+  assert.match(idle.summary, /无法判断/)
+  assert.match(lastFourLine(idle), /^创新传播｜无法判断：未运行/)
+
+  const detail = JSON.parse(buildStateDetail({ innovation: idle }))
+  assert.match(detail.innovation.scope, /未运行/)
+  assert.match(detail.innovation.scope, /无法判断/)
+  assert.equal('items' in detail.innovation, false)
+  assert.equal('gaps' in detail.innovation, false)
+  assert.equal('at' in detail.innovation, false)
+
+  const noKernel = unavailableInnovationStatus('内核不可用')
+  assert.equal(noKernel.summary, '未运行：内核不可用')
+  assert.equal(noKernel.status, 'unknown')
+})
+
+await check('调用超时/抛错：降级为无法判断并带原因，不保留旧数字冒充新结论', async () => {
+  let mode = 'ok'
+  const backend = {
+    calls: 0,
+    async call() {
+      this.calls += 1
+      if (mode === 'ok') return innResult([gap('alpha', '输入校验链')], { files: 3, lines: 30 })
+      throw new Error('kernel request timed out after 300000ms: tools/call')
+    },
+  }
+  const probe = createInnovationProbe({ backend, projectRoot: '/proj', intervalMs: 0 })
+  await probe.refresh('test')
+  assert.equal(probe.status().status, 'attention')
+
+  mode = 'boom'
+  await probe.refresh('test')
+  const state = probe.status()
+  assert.equal(state.kind, 'failed')
+  assert.equal(state.status, 'unknown')
+  assert.equal(state.gaps, null)
+  assert.deepEqual(state.items, [])
+  assert.equal(state.at, 0)
+  assert.match(state.summary, /无法判断/)
+  assert.match(state.summary, /timed out/)
+  assert.match(state.scope, /未运行\/无法判断/)
+  assert.match(lastFourLine(state), /^创新传播｜无法判断：/)
+
+  const detail = JSON.parse(buildStateDetail({ innovation: state }))
+  assert.match(detail.innovation.scope, /无法判断/)
+  assert.equal('items' in detail.innovation, false)
+  assert.equal('gaps' in detail.innovation, false)
+  assert.equal('at' in detail.innovation, false)
+})
+
+await check('畸形/不完整返回一律按失败处理，不读成「0 缺口」', () => {
+  const cases = [
+    ['缺少 findings 数组', { status: 'completed', dimension: 'inn', summary: { total_files: 17, total_lines: 10, findings: 0 }, errors: [] }],
+    ['扫描 0 个文件', innResult([], { files: 0, lines: 0 })],
+    ['summary.findings 与实际对不上', { ...innResult([]), summary: { total_files: 17, total_lines: 10, findings: 3 } }],
+    ['errors 非空', { ...innResult([]), errors: ['inn: detector crashed'] }],
+    ['维度不是 inn', { ...innResult([]), dimension: 'gov' }],
+    ['内核错误体', { status: 'error', error: '内核未就绪' }],
+    ['非对象', 'oops'],
+    ['空对象', {}],
+  ]
+  for (const [label, bad] of cases) {
+    const verdict = classifyInnScan(bad, { at: 123 })
+    assert.equal(verdict.kind, 'failed', label)
+    assert.equal(verdict.status, 'unknown', label)
+    assert.equal(verdict.gaps, null, label)
+    assert.equal(verdict.at, 0, label)
+    assert.deepEqual(verdict.items, [], label)
+    assert.match(verdict.summary, /无法判断/, label)
+  }
+})
+
+console.log('\n# 刷新与性能')
+
+await check('限频：窗口内 refresh 复用上次结果，不重复调内核；force 才重扫', async () => {
+  const backend = fakeBackend(innResult([]))
+  const probe = createInnovationProbe({ backend, projectRoot: '/proj', intervalMs: 600_000 })
+  await probe.refresh('test')
+  assert.equal(backend.calls.length, 1)
+  await probe.refresh('pre-step')
+  await probe.refresh('pre-step')
+  assert.equal(backend.calls.length, 1, '限频窗口内不应再次扫描')
+  assert.equal(probe.status().gaps, 0, '仍应返回上次真实结论')
+  await probe.refresh('manual', { force: true })
+  assert.equal(backend.calls.length, 2)
+  assert.equal(probe.info().polls, 2)
+})
+
+await check('内核把扫描转后台：轮询 task_status 并解开 content，不把 running 当结论', async () => {
+  const result = innResult([gap('beta', '重试/回退逻辑')], { files: 2, lines: 20 })
+  const calls = []
+  const backend = {
+    async call(name, args) {
+      calls.push({ name, args })
+      if (name === 'coderef_scan') return { status: 'running', task_id: 't-9', message: '已启动' }
+      if (name === 'coderef_task_status') {
+        // 第一次还在跑，第二次完成并带 content（内核真实形状）
+        if (calls.filter(c => c.name === 'coderef_task_status').length < 2) {
+          return { status: 'running', task_id: 't-9' }
+        }
+        return { status: 'completed', task_id: 't-9', content: JSON.stringify(result) }
+      }
+      throw new Error(`unexpected ${name}`)
+    },
+  }
+  const probe = createInnovationProbe({ backend, projectRoot: '/proj', taskPollMs: 1, taskDeadlineMs: 2_000 })
+  await probe.refresh('test')
+  const state = probe.status()
+  assert.equal(state.kind, 'attention')
+  assert.equal(state.gaps, 1)
+  assert.equal(state.items[0].module, 'beta')
+  assert.equal(calls.filter(c => c.name === 'coderef_task_status').length, 2)
+})
+
+await check('后台任务失败/取消：降级为失败，不冒充 0 缺口', async () => {
+  const backend = {
+    async call(name) {
+      if (name === 'coderef_scan') return { status: 'running', task_id: 't-bad' }
+      return { status: 'error', task_id: 't-bad', error: '进程异常退出' }
+    },
+  }
+  const probe = createInnovationProbe({ backend, projectRoot: '/proj', taskPollMs: 1, taskDeadlineMs: 2_000 })
+  await probe.refresh('test')
+  const state = probe.status()
+  assert.equal(state.kind, 'failed')
+  assert.equal(state.status, 'unknown')
+  assert.equal(state.gaps, null)
+  assert.match(state.summary, /无法判断/)
+  assert.match(state.summary, /进程异常退出|后台扫描失败/)
+})
+
+await check('classifyInnScan 直接判读：at 透传、0 缺口是 ok', () => {
+  const at = Date.UTC(2026, 11, 30, 2, 0)
+  const ok = classifyInnScan(innResult([], { files: 4, lines: 40 }), { at })
+  assert.equal(ok.kind, 'ok')
+  assert.equal(ok.at, at)
+  assert.equal(ok.gaps, 0)
+  assert.equal(ok.totalFiles, 4)
+  assert.equal(ok.totalLines, 40)
+  assert.match(ok.scope, /扫描 4 文件 \/ 40 行 · 传播缺口 0 处/)
+})
+
+console.log(`\n  ${passed} checks passed`)

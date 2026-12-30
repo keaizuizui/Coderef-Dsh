@@ -178,15 +178,49 @@ export function buildStateDetail({ resident, report, governance, innovation, con
     if (Object.keys(entry).length > 0) out.governance = entry
   }
 
-  // ── 创新：只在真有结论时给数字，idle/running 不给（免得看起来像结果） ──
+  // ── 创新传播：数据源是内核 inn 检测器（coderef_scan tool="inn"）──
+  // 只投影真实缺口：ok / attention 才带 scope、缺口数和明细；
+  // 未运行 / 失败 / running 只如实转述状态，不给数字、不给 items。
   if (innovation !== null && typeof innovation === 'object') {
     const entry = {}
-    const at = when(innovation.lastRunAt)
+    const at = when(innovation.at ?? innovation.lastRunAt)
     if (at) entry.at = at
+    const kind = text(innovation.kind)
+    const concluded = kind === 'ok' || kind === 'attention'
     const gaps = finite(innovation.gaps)
     const total = finite(innovation.total)
-    if (innovation.kind === 'ok' && (gaps !== null || total !== null)) {
-      entry.scope = `识别 ${total ?? '?'} 项设计 · 传播缺口 ${gaps ?? '?'} 处`
+    const scope = text(innovation.scope)
+    if (concluded) {
+      if (scope) entry.scope = scope
+      else if (gaps !== null || total !== null) {
+        entry.scope = `识别 ${total ?? '?'} 项设计 · 传播缺口 ${gaps ?? '?'} 处`
+      } else if (text(innovation.summary)) {
+        entry.scope = text(innovation.summary)
+      }
+      if (gaps !== null) entry.gaps = gaps
+      // 明细：上游给结构化条目才下发；只带名称/模块，不下发完整路径。
+      if (Array.isArray(innovation.items) && innovation.items.length > 0) {
+        const items = innovation.items
+          .map(item => {
+            if (typeof item === 'string') {
+              const name = text(item)
+              return name ? { name } : null
+            }
+            if (item === null || typeof item !== 'object') return null
+            const name = text(item.name) || text(item.title)
+            const module = text(item.module)
+            if (!name && !module) return null
+            const outItem = {}
+            if (name) outItem.name = name
+            if (module) outItem.module = module
+            return outItem
+          })
+          .filter(Boolean)
+          .slice(0, MAX_ITEMS)
+        if (items.length > 0) entry.items = items
+      }
+      // 可下钻入口：内核真实存在的创新识别工具，全量明细可从那里取（没有报告页就不编路径）。
+      entry.tool = 'coderef_innovation'
     } else if (text(innovation.summary)) {
       // idle / running / failed 只如实转述状态，不给假数字
       entry.scope = text(innovation.summary)

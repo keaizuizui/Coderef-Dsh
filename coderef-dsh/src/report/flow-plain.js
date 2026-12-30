@@ -254,11 +254,22 @@ export function renderFlowReport(chains = {}, meta = {}) {
   if (done > 0) overview += `，${done} 条已经走完`
   overview += '。'
 
-  const table = [
-    '| 流程 | 现在到哪了 | 状态 | 下一步 |',
-    '|---|---|---|---|',
-    ...rows.map(row => `| ${cell(row.name)} | ${cell(row.position)} | ${cell(row.status)} | ${cell(row.next)} |`),
-  ].join('\n')
+  // 尚未开始的流程没有项目数据，只收敛成一行带过；只有真的跑过/走完的流程才进表格。
+  const started = rows.filter(row => row.state !== 'not-started')
+  const pending = rows.filter(row => row.state === 'not-started')
+  const statusParts = []
+  if (started.length > 0) {
+    statusParts.push([
+      '| 流程 | 现在到哪了 | 状态 | 下一步 |',
+      '|---|---|---|---|',
+      ...started.map(row => `| ${cell(row.name)} | ${cell(row.position)} | ${cell(row.status)} | ${cell(row.next)} |`),
+    ].join('\n'))
+  }
+  if (pending.length > 0) {
+    const names = pending.map(row => `${row.name}（${row.next}）`).join('；')
+    statusParts.push(`还没开始（${pending.length} 条）：${names}。`)
+  }
+  const statusBody = statusParts.join('\n\n')
 
   const stuck = rows.filter(row => row.state === 'in-progress')
   const stuckBody = stuck.length > 0
@@ -289,7 +300,7 @@ export function renderFlowReport(chains = {}, meta = {}) {
     overview,
     '',
     '## 各条流程的状态',
-    table,
+    statusBody,
     '',
     '## 卡在哪',
     stuckBody,

@@ -524,11 +524,32 @@ function asField(value) {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : ''
 }
 
-/** 明细里的条目数组：只留字符串项，其余忽略。 */
+/**
+ * 明细里的条目数组：字符串与结构化对象都认，其余忽略。
+ *
+ * Host 的 `stateDetail.innovation.items` 是对象数组 `[{ name, module }]`（缺口名 + 所属模块），
+ * 旧版只留字符串会把 innovation 的明细整段丢掉，卡片看不到具体缺口。现在：
+ *   - 字符串：原样保留（旧行为不变）；
+ *   - 对象：取 name/title 作为标题，有 module 时拼成「名称（模块）」；缺标题就退回模块名；
+ *   - 拼不出可读文本的对象直接忽略，绝不把 `[object Object]` 画到界面上。
+ */
 function asEntries(value) {
   if (!Array.isArray(value)) return []
-  return value.filter(item => typeof item === 'string' && item.trim().length > 0)
-    .map(item => /** @type {string} */ (item).trim())
+  const out = []
+  for (const item of value) {
+    if (typeof item === 'string') {
+      const text = item.trim()
+      if (text.length > 0) out.push(text)
+      continue
+    }
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+    const name = asField(item.name ?? item.title)
+    const moduleName = asField(item.module)
+    if (name.length > 0 && moduleName.length > 0) out.push(`${name}（${moduleName}）`)
+    else if (name.length > 0) out.push(name)
+    else if (moduleName.length > 0) out.push(moduleName)
+  }
+  return out
 }
 
 /**

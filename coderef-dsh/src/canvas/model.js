@@ -76,6 +76,45 @@ export function gradeFor(status) {
   return GRADE_BY_STATUS[status] ?? '不可评'
 }
 
+/** 不参与业务角色归类的路径段：资产 / 文档 / 测试 / 模板 / 示例（与内核同口径）。 */
+const NON_BUSINESS_SEGMENTS = new Set([
+  'assets', 'docs', 'doc', 'documentation',
+  'test', 'tests', '__tests__', 'spec', 'specs',
+  'fixtures', '__fixtures__', '__mocks__', 'mocks',
+  'templates', 'template', 'examples', 'example', 'samples', 'sample',
+])
+const TEST_FILE_RE = /(^|[._-])(test|spec)([._-]|$)|^test_/i
+const PLAYWRIGHT_RE = /^playwright([-.]|$)/i
+/** 通用 basename：不能只凭它进入业务板（data 不是「数据存储」，client 不是「用户界面」）。 */
+const AMBIGUOUS_BASENAMES = new Set(['data', 'client', 'clients'])
+
+/**
+ * 该模块路径是否是资产/测试/模板/示例/文档：不进入业务板，只计入「未标注」。
+ * @param {string} module
+ * @returns {boolean}
+ */
+export function isNonBusinessModule(module) {
+  if (typeof module !== 'string' || module.trim().length === 0) return false
+  const segments = module.trim().toLowerCase().replaceAll('\\', '/').split('/').filter(Boolean)
+  if (segments.length === 0) return false
+  if (segments.some(segment => NON_BUSINESS_SEGMENTS.has(segment))) return true
+  if (segments.some(segment => PLAYWRIGHT_RE.test(segment))) return true
+  const base = segments[segments.length - 1]
+  return TEST_FILE_RE.test(base)
+}
+
+/**
+ * basename 是否只是通用词（data / client / ...）：需要业务上下文才配归类。
+ * @param {string} module
+ * @returns {boolean}
+ */
+export function hasAmbiguousBasename(module) {
+  if (typeof module !== 'string' || module.trim().length === 0) return false
+  const base = module.trim().toLowerCase().replaceAll('\\', '/').split('/').pop() ?? ''
+  const stem = base.split('.')[0]
+  return AMBIGUOUS_BASENAMES.has(stem)
+}
+
 /**
  * 语义节点 → 代码锚点。内核给的是 `file.py#L12`，拆成 file/line 两段便于页面点击定位。
  * 没有 anchor 时返回 `{file:'',line:0,symbol:''}`，调用方必须据此标记「无代码落点」。
