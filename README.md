@@ -1,6 +1,6 @@
 # CodeRef 6.X — 把代码治理做成常驻助理
 
-**Version 6.6.24** ｜ 判定层 CodeRef 6.6.24 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
+**Version 6.6.25** ｜ 判定层 CodeRef 6.6.25 | Node 24（Host/Client 插件） + Python 3.10（判定层） | CodeRef 6.X 授权协议
 
 > 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单。
 >
@@ -10,7 +10,7 @@
 
 ## 版本说明：为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.24。**
+> **当前版本 6.6.25。**
 >
 > **5.X 已于 2026-11-16 封板**，最终版 **5.21.22**；5.X 的公开仓在
 > [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
@@ -855,7 +855,13 @@ fs.watch 监听文件变化
 ---
 
 
-## 6.6.24 更新（真宿主实测适配 dsh 0.4.0-rc.2）
+## 6.6.24 更新（流程画布角色×阶段泳道 + 0 连线禁用）：#32
+
+- **#32 分层布局恢复 actor×stage 泳道**：节点带 `props.actor`/`props.stage` 且画布数据有 `lanes`/`stage_bands` 时，`layoutLayered()` 走 `layoutFlowLanes()`，按角色行（`lane.y + 16`）× 阶段列（`stage_band.x`）恢复坐标（与 `arch_flow` 初始坐标同源），不再把 `tier` 为空的流程格子压成按 label 排序的通用 7×3 网格；提示「已分层布局(角色×阶段泳道)」。
+- **#32 0 条连线时禁用「力导向」**：`layoutForce()` 在 `edges.length === 0` 时直接拒绝执行（不移动节点、不写撤销栈）并提示「当前画布没有连线，无法力导向布局」；工具栏「力导向」按钮由 `syncForceButton()` 随 `render()` 同步 `disabled`/说明 title。
+- 新增回归：`test_canvas_layout_relayout.py` 增 3 项（3 角色×7 阶段 21 节点真实流程网格：力导向后分层完全恢复原坐标且每行只属一个角色、7 列；0 连线力导向不改坐标/不入历史/给出原因；HTML 带按钮同步逻辑）。既有 #30/#31 用例改为带 1 条连线以适配 0 连线拒绝语义。
+
+## 6.6.25 更新（真宿主实测适配 dsh 0.4.0-rc.2）
 
 - **新增实测支持 `dsh 0.4.0-rc.2`**：逐条对照 rc.2 新增官方中文升级指南（POSIX 上 `write` / `apply_patch` 新建文本文件权限由 `0600` 改为 `0644`，可通过 `umask 077` 收紧）及 0.4 系列既有破坏性变更，确认内核 `coderef-dsh/src/` 不违反 `L0-0005`。在官方 npm 发行版 `@deepseek-ai/dsh@0.4.0-rc.2` 真启动 web 宿主实测：`dsh plugin --profile web add` 安装通过、`coderef-dsh` 与 `coderef-ui` 两个 fiber 激活无报错、66 条 `coderef_*` 工具全部注册、侧栏 `client.js` 下发 HTTP 200、画布路由未认证 401 / 认证 200。未跑真实大模型多轮对话。
 - **兼容区间精确放行单个候选版**：第五段新增 `>=0.4.0-rc.2 <0.4.0-rc.3`（根 `package.json`、两个插件包、lock、两份 README 同步），只放行已实测的 `0.4.0-rc.2`，未测的 `0.4.0-alpha.2` / `alpha.3` / `0.4.0` 正式版与 `0.4.1-alpha.1` 仍拒绝。`host-range` / `host-version` 边界断言同步。
