@@ -1,10 +1,10 @@
 # 面向多 Agent 团队的代码审计方案
 
-> 适用版本：CodeRef 6.6.1（tag `v6.6.1`）｜宿主：DeepSeek Harness（dsh）｜Node 24 + Python 3.10+
+> 适用版本：CodeRef 6.6.33（tag `v6.6.33`）｜宿主：DeepSeek Harness（dsh）｜Node 24 + Python 3.10+
 >
-> 这是一份可以直接照做的公开配方：装好 dsh 与 CodeRef 6.6.1 的两个插件，把审计拆成
+> 这是一份可以直接照做的公开配方：装好 dsh 与 CodeRef 6.6.33 的两个插件，把审计拆成
 > **审计员执行、独立复核员盲审、协调器判定、人工确认**四段，全程只读。文中的版本、
-> 工具名与配置项都以本仓 6.6.1 的实际代码为准。
+> 工具名与配置项都以本仓 6.6.33 的实际代码为准（§9 补充面向团队插件/Host 的机器接口与边界）。
 
 ## 0. 一句话说清
 
@@ -14,7 +14,7 @@
 这条链路**只读**：跑 `coderef_*` 工具、取证据、写结论，不修改被审计项目的代码。
 确实需要改代码时，由人决定另开修复任务；修复不在本流程里自动发生。
 
-CodeRef 6.6.1 在 dsh 里注册 **66 条模型可见工具**（60 条内核声明 + 6 条宿主侧工具），
+CodeRef 6.6.33 在 dsh 里注册 **66 条模型可见工具**（60 条内核声明 + 6 条宿主侧工具），
 开启治理阶段门后 67 条。审计、图谱、架构诊断、流程验证、论断核验都是纯静态、可复现的；
 模型只负责把确定性结论翻成人话，不负责判断代码好不好。
 
@@ -28,8 +28,8 @@ CodeRef 6.6.1 在 dsh 里注册 **66 条模型可见工具**（60 条内核声�
 |---|---|
 | Node | **24**（dsh 0.3 要求 `^24.22.3 \|\| >=26.13.1`，Node 22 不在支持区间） |
 | Python | **3.10+**（判定层 `coderef-ai`） |
-| dsh | 一份可运行的 DeepSeek Harness。`coderef-dsh` 与 `coderef-ui` 的 `engines.dsh` 都是 `>=0.2.2-rc.3 <0.3.0-0 \|\| >=0.3.0-rc.1 <0.4.0-0`；仓库实测过 `0.3.0-rc.1` / `0.3.0-rc.2` / `0.3.0-rc.3` |
-| CodeRef | 本仓 6.6.1（`coderef-dsh` + `coderef-ui` + `coderef-ai`） |
+| dsh | 一份可运行的 DeepSeek Harness。`coderef-dsh` 与 `coderef-ui` 的 `engines.dsh` 都是 `>=0.2.3 <0.3.0-0 \|\| >=0.3.0-rc.1 <0.4.0-0 \|\| >=0.4.0-alpha.1 <0.4.0-alpha.2 \|\| >=0.4.0-rc.1 <0.4.0-rc.2 \|\| >=0.4.0-rc.2 <0.4.0-rc.3`；仓库实测过 `0.3.0-rc.2` / `0.3.0-rc.3` / `0.4.0-alpha.1` / `0.4.0-rc.1` / `0.4.0-rc.2` |
+| CodeRef | 本仓 6.6.33（`coderef-dsh` + `coderef-ui` + `coderef-ai`） |
 
 本仓是 dsh 的**树外插件**，不包含宿主，也不修改宿主 `packages/`。
 
@@ -327,10 +327,10 @@ Issue 场景请手动发起本流程，不要指望 Issue 事件自动触发。
 
 ### 6.1 平台边界
 
-- **没有唤醒通道**：6.6.1 的事件出口（`events.jsonl` + 签名 webhook）和触发入口是推送闭环，
+- **没有唤醒通道**：当前（6.6.33）的事件出口（`events.jsonl` + 签名 webhook）和触发入口是推送闭环，
   但**事件不能叫醒空闲 Agent**。后台命令 30 秒/300 秒会按时退出（exit 0），却不会起新回合；
   实际只有两种继续方式：前台值守（在一个回合内连续跑）或人再发一条消息。
-  真自动起回合要接平台原生事件调度或外部 supervisor，6.6.1 未内置。
+  真自动起回合要接平台原生事件调度或外部 supervisor，当前未内置。
 - **6.X 没有 MCP 出口**：不要再找 MCP server 或端口。工具由 dsh 插件注册，模型可见 66 条，
   治理阶段门开启 67 条；5.X 的 MCP 配置不适用于 6.X。
 - **常驻扫描单项目根**：插件按 profile 的 `projectRoot`（默认启动时的 `cwd`）观察一个项目，
@@ -342,7 +342,7 @@ Issue 场景请手动发起本流程，不要指望 Issue 事件自动触发。
 
 ### 6.2 公开的已知边界
 
-以下是 6.6.1 公开 README 里可披露的边界，写审计结论时按这些口径判断：
+以下是 6.6.33 公开 README 里可披露的边界，写审计结论时按这些口径判断：
 
 - **TS 自定义路由工厂可能漏登**：只认已知路由构造/绑定，自定义工厂返回的注册器可能不进图。
 - **匿名回调里的局部箭头不入图**：如 `arr.map(x => …)`；命名箭头和对象属性箭头会入图。
@@ -394,3 +394,61 @@ Issue 场景请手动发起本流程，不要指望 Issue 事件自动触发。
 - 抽样 3 条不同文件的 `AGENT-SEC-PT` 发现，证据包带 `sha256` 与 `sink_token`；盲复核仅读证据包并逐条执行 `repro`，**3 条全 PASS**（指纹一致、行号存在、汇记号命中）。
 - 协调器判定「本轮只记录、不自动改代码」，人工确认栏留空——事实成立不等于必须修复，也不等于有人同意修改。
 - 跑通暴露的 5 处坑位已回写进 2.1、2.2、3.3 节与 `05-run-findings.md`：异步长任务跨进程丢任务表、spill 信封需读回载荷、盲复核需物理隔离、证据包需带内容指纹、PASS 不等于修复指令。
+
+---
+
+## 9. 团队级机器接口与接入边界（6.6.33 核对）
+
+面向团队插件 / Host 的只读接入契约。模型侧配方见 §1–§6；本节给机器调用方核对“有什么、没有什么、字段怎么映射”。
+
+### 9.1 可用机器入口
+
+- **工具 schema 真源**：`coderef-ai/core/tools_manifest.py`（静态 JSON Schema，可用内核 MCP `tools/list` 读取）。**没有**独立的“审计 CLI 输出 JSON”入口，也没有所有工具共用的 `schemaVersion` 字段。
+- **内核 MCP stdio（非模型渲染的原始口径）**：`python -m core.mcp_server`（console script `coderef-mcp`），JSON-RPC `tools/call` 返回 `result.content[0].text`（多数工具是 JSON 字符串）。Host/团队插件可直接程序化调用；**不建议解析插件工具层给模型看的渲染文本**（插件层会做断言/摘要/人话重排）。
+- **插件只读 HTTP（6.6.29+）**：`GET /plugin/coderef/artifacts?session=<id>` 汇总 8 类真实产物（人话报告 / 审计发现 / Wiki / 画布 / 知识图谱与架构 / 操作记忆与梦 / 意图规则 / 治理台账），每项 `{id,title,summary,status,source,coverage,updatedAt,path?,relativePath?,meta?,items?,actions?}`。`missing` 才是未生成；存在但读不了 / 坏 JSON / 截断 / 越界跳过 = `partial`，不编数字。画布清单 `GET /plugin/coderef/canvases` + SSE `.../events`；配置 `GET/POST /plugin/coderef/config`（需宿主鉴权，只接受 GET/HEAD 的路由对写方法返回 405）。
+- **落盘产物（可直接读）**：`.coderef/audit_findings_*.json`（取最新；数组或 `{findings:[...]}`）、`scorecard.json`、`report/plain/index.{html,md}`、`report/html/index.html`、`canvas/*.html`、`arch/identity.json`、`index/coderef_kg_*.db`、`governance.db`、`gov_board.html`、`dsh/memory-episodes.jsonl`、`dream/DREAM.md`、`docs/wiki/**`、`intent/*.json`。
+- **spill 信封**：内核 `_ok()` 在结果 JSON 超过阈值时写入 `coderef-ai/cache/mcp_out/result_<md5>.json`，返回 `{note,file_path,chars}`（**不含 sha256**，需自行对读回文件哈希）。必须先读回 `file_path` 的载荷再判定，不能把信封当空结果/失败；部分工具返回可能带 `degraded` 数组。
+- **官方推荐**：新跑扫描用内核 MCP `tools/call`（或宿主插件 backend）；读既有结果用 artifacts 路由或直接读 `.coderef` 产物。MCP 没有 CLI 退出码，错误用 JSON `status/error` 表达。
+
+### 9.2 0 findings 与完整性判定
+
+只有工具 `status=completed` 且 artifacts 项 `status=ready` / coverage `full` 时，空 findings 才能当“0 条”。以下都不能当“没问题”：`missing` / `not_run` / `partial` / `failed` / `blocked` / `cancelled` / `timeout`、spill 未读回、坏 JSON、截断、越界跳过。原始 audit JSON 本身**没有**统一的 `completeness` 字段，团队需结合 artifacts 的 status/meta 或自行判定。
+
+### 9.3 建议字段映射（`coderef.evidence/1` 不是 CodeRef 官方 schema）
+
+| 团队期望字段 | 6.6.33 现状 / 映射 |
+|---|---|
+| schemaVersion / argsHash / producer | 无统一字段；由团队层自行计算写入 |
+| codeRefVersion | 内核 `coderef_version` 工具返回 `version`（零副作用；传 `project_path` 可附带产物新鲜度 `artifacts_report` 与 `consumer_contract`）；插件 `package.json.version` |
+| tool / args | 调用方已知（即本次 MCP 调用） |
+| projectPath | 请求参数 `project_path` / artifacts 的 `project` |
+| commit / treeOid / baseCommit | **原始结果不记录**；CodeRef 扫描当前工作区内容，团队层需自行绑定 git commit/tree 与基线 |
+| scope | `.coderef/scope.json` / 调用参数；artifacts meta 有统计范围文本 |
+| status | 内核信封 `status`（completed/partial_failed/error 等）/ artifacts `status`（ready/partial/draft/missing） |
+| facts/findings | `.coderef/audit_findings_*.json` 的 findings（rule_id/title/severity/file_path/line_number/detail/suggestion 等）；`detail/suggestion` 属理由/修复建议，证据包阶段应剥离到 AuditorRecord |
+| rawArtifacts（path/sha256/bytes） | CodeRef 不给统一清单；团队层对选定的原始产物计算 sha256/bytes |
+| generatedAt | 文件 mtime 或工具返回中的时间字段（各工具不完全统一） |
+
+### 9.4 EvidencePackage 与 AuditorRecord
+
+- §2.1 已定义事实包字段（scope/baseline/tool/file/line/rule/sha256/sink_token/repro/raw）；**目前没有现成 JSON Schema、生成命令或导出函数**。`coderef-dsh/src/report/evidence-fingerprint.js` 提供只读内容指纹口径（`sha256:<hex>`，确定性纯函数；缺失/越界/读失败如实返回，不冒充未变）。
+- 建议由**团队层组装**两个结构：CodeRef 提供 raw artifacts、findings 与 `sha256` 口径；分类（已修/已知边界/新问题）、严重度理由、修复建议只能进 AuditorRecord，与 EvidencePackage 物理分文件、分权限、独立哈希。`repro` 是审计员选定的只读命令；CodeRef 目前不生成固定 repro 模板。spill 或截断必须在读回载荷后写入 completeness（`partial`），不能当完整证据。
+
+### 9.5 多仓、并发、commit 绑定与副作用
+
+- **单项目**：单次调用只接受一个 `project_path`；没有 workspace / 跨仓依赖图。`.coderef/` 与 `docs/wiki/`（如生成）在各项目根下按根隔离；插件 UI/artifacts 路由按当前会话工作区根解析，解析不到退回配置根。
+- **多 worktree / 并发**：每个 worktree 是独立根、独立 `.coderef/`；但内核缓存与 spill 在安装级 `coderef-ai/cache` 共享。已有锁：fp-store 跨进程文件锁（6.6.32）、dream 锁、局部缓存锁；**重型审计/图谱/文档没有按仓全局锁**，建议同根重任务串行，或每 worktree 隔离运行；`coderef_docs` 默认 30 分钟预算并支持后台任务取消，其余重型工具由调用方设超时。
+- **副作用**：会往项目根写 `.coderef/`（findings/报告/画布/图谱/治理/记忆/设置等）与可选 `docs/wiki/`，并在内核 `cache/` 写缓存/spill。**没有完整只读模式**（“只读”指不改业务源码 + 只读路由/工具）；团队可在隔离 worktree/副本运行，或把 `.coderef/`、`docs/wiki/` 当运行产物。
+- **commit / diff / 增量**：没有 commit/tree/base 绑定，没有 first-class “只审 diff/变更范围”参数；增量只是内部缓存与新鲜度快报，不是稳定的 commit 级增量契约。团队采用“逐仓取证 + 用户声明 RepoDependency 触发依赖仓复跑/契约检查”与 CodeRef 当前边界一致，不冲突；未来 workspace 级契约另行约定。
+
+### 9.6 审计官数据与深链
+
+- 四态卡片 / 观察 / 报告**没有公开只读 JSON 或事件接口**；稳定数据来源是 §9.1 的 artifacts 路由与落盘产物（report/plain、audit_findings、scorecard、wiki、canvas 等）。不要抓 HTML/DOM。
+- 深链：插件内部 `openFile(path)` 走宿主 `sidebarRight.openResource(dsh-resource://file/session/<sessionId>/<encoded>)`，不是跨插件稳定 URL 契约；团队若需“打开某报告”，建议用 artifacts 返回的绝对 `path` 调宿主文件预览接缝，或由 Host 提供统一打开入口。
+
+### 9.7 版本、能力探测与稳定性
+
+- **零副作用探测**：内核 `coderef_version`（传 `project_path` 可附带 `artifacts_report` 新鲜度快报与 `consumer_contract`）；插件 `package.json.version`；artifacts 路由存在性可判 ≥6.6.29。
+- **最低版本建议**：artifacts 路由 6.6.29+；fp-store 跨进程锁 / 白名单授权硬门 / 评审守卫 6.6.32+；6.6.24 缺 artifacts 路由、#32–#35 修复、#36 授权通道及之后加固，不建议作为团队接入基线。
+- **稳定 vs 易变**：尽量稳定——工具名与输入 schema（以 `tools_manifest.py` 为准）、`evidence-fingerprint` 前缀与语义、`.coderef/` 主要产物路径、artifacts 路由结构、`coderef_version` 字段；可能变化——HTML 版式、`detail/suggestion` 文案、缓存/spill 路径与阈值、内部 JS 模块导出（`evidence-fingerprint.js` 不是公开 npm export）。
+- 相对原 6.6.1 文档的主要变化：engines 区间更新；仍为 66 条模型可见工具（治理阶段门开启 67）；新增 artifacts 只读路由与成果页、受控 AI 误报登记（用户消息原话硬门 + 审计 + fp-store 文件锁）、reviewer-guard 接入角色守卫开关；本文件已按 6.6.33 更新。
