@@ -12,7 +12,8 @@
  *   1. **误报是人的判定，AI 只能在用户明确授权后执行登记**。写入口有两个：
  *      人工脚本 `scripts/fp-entry.mjs`（可登记 rule/file 宽口径、停用与 promote）；
  *      宿主工具 `coderef_whitelist(action=add)`——必须带 `user_authorization`
- *      （用户在本轮的明确授权原文/准确转述），只登记 occurrence 具体位置，
+ *      （本会话最近用户消息里明确授权登记的原话片段，宿主用 user-notice 记录核对；
+ *      模型自编/改写会被硬门拒绝），只登记 occurrence 具体位置，
  *      `source='agent-authorized'`，并把 operator/authorization_source/
  *      authorization_note/session_id 一并落盘供审计（见 `fp-register.js`）。
  *      没有授权的模型推断仍只能往 `fp-proposals.jsonl` 里提议（无过滤效力，见 `fp-proposal.js`）。
@@ -716,13 +717,158 @@ export function disabledRevivedBy(entries, candidate) {
   return null
 }
 
+/** 跨进程锁文件：与 false-positives.json 同目录，名字是 store 路径加 `.lock`。 */
+export function fpLockPath(root) {
+  return `${fpStorePath(root)}.lock`
+}
+
+/** 拿不到锁时的重试间隔（毫秒）。 */
+export const FP_LOCK_RETRY_MS = 50
+/** 拿不到锁时的默认等待上限（毫秒）：50ms × 40 次 = 2s。 */
+export const FP_LOCK_TIMEOUT_MS = 2000
+/** 锁文件 mtime 超过这个时间视为陈旧锁（持有进程大概率已异常退出）。 */
+export const FP_LOCK_STALE_MS = 30_000
+
+/** 本进程当前持有的锁（可重入，避免同一调用链里嵌套加锁把自己锁死）。 */
+const heldLocks = new Set()
+
+/** @param {number} ms */
+function sleepSync(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+  } catch {
+    // 极少数禁止 Atomics.wait 的环境：退化成忙等一小会儿，不引入异步。
+    const until = Date.now() + ms
+    while (Date.now() < until) { /* spin */ }
+  }
+}
+
 /**
- * 并发写残余风险（已知边界，不在本文件解决）：
- * `writeFpStore` 现在是「唯一临时文件 + rename 原子替换 + 写后回读校验」，
- * 保证单次落盘不会留下半截、也不会因固定 `.tmp` 互踩；但「读表 → 合并新增 →
- * 写表」整体仍无跨进程锁：两个进程同时登记时，后写者可能覆盖先写者的新增条目
- * （last-writer-wins），回读校验只能发现「写进去的不是本次内容」，不能找回被覆盖的条目。
- * 真正消除需要把 commitFpEntry / fp-entry disable 的读-改-写放进同一把锁文件
- * （或改为只追加 + 失败重试合并）。当前保守做法是如实记录该残余风险。
+ * 锁文件是否陈旧：mtime 超过 staleMs，或锁里写的 pid 已经不在运行（ESRCH）。
+ * 读不到/解析不了内容时不凭内容判陈旧（可能另一个进程刚创建还没写完），只按 mtime。
+ * @param {string} lockPath
+ * @param {number} staleMs
+ * @param {any} io
+ * @param {number} now
+ * @returns {boolean}
+ */
+function isStaleLock(lockPath, staleMs, io, now) {
+  let stat
+  try {
+    stat = io.statSync(lockPath)
+  } catch {
+    return false
+  }
+  if (Number.isFinite(stat?.mtimeMs) && now - stat.mtimeMs > staleMs) return true
+  let text = ''
+  try {
+    text = String(io.readFileSync(lockPath, 'utf8'))
+  } catch {
+    return false
+  }
+  try {
+    const info = JSON.parse(text)
+    const pid = Number(info?.pid)
+    if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+      try {
+        process.kill(pid, 0)
+      } catch (error) {
+        if (/** @type {any} */ (error)?.code === 'ESRCH') return true
+      }
+    }
+  } catch { /* 内容不是 JSON：只按 mtime 判 */ }
+  return false
+}
+
+/**
+ * 跨进程文件锁保护「读表 → 合并 → 写表」：独占创建 `<store>.lock`（open 'wx'），
+ * 已被占用就短暂重试；陈旧锁（mtime 超过 staleMs 或 pid 已不存在）清理后重试；
+ * `finally` 里关闭并只删除自己持有的锁（fn 抛错同样释放）。
+ *
+ * 同一进程内的嵌套调用可重入（进程内 Set 记录持有中的锁路径），因此
+ * `commitFpEntry` 与外层 CLI 命令包装同一把锁不会死锁；fn 必须是同步函数。
+ *
+ * @template T
+ * @param {string} root
+ * @param {() => T} fn 锁内要执行的同步函数
+ * @param {{ timeoutMs?: number, retryMs?: number, staleMs?: number, fs?: any }} [options]
+ * @returns {T}
+ */
+export function withFpLock(root, fn, options = {}) {
+  const base = asText(root)
+  if (base.length === 0) throw new FpStoreError('误报登记加锁失败：没有项目根')
+  if (typeof fn !== 'function') throw new FpStoreError('误报登记加锁失败：缺少要执行的函数')
+  const io = options.fs && typeof options.fs === 'object' ? options.fs : nodeFs
+  const retryMs = Number.isFinite(options.retryMs) ? Math.max(0, Number(options.retryMs)) : FP_LOCK_RETRY_MS
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? Math.max(0, Number(options.timeoutMs)) : FP_LOCK_TIMEOUT_MS
+  const staleMs = Number.isFinite(options.staleMs) ? Math.max(0, Number(options.staleMs)) : FP_LOCK_STALE_MS
+  const lockPath = fpLockPath(base)
+  const lockKey = resolve(lockPath)
+
+  // 可重入：本进程已持有同一把锁（外层 CLI 命令包住 commitFpEntry），直接执行。
+  if (heldLocks.has(lockKey)) return fn()
+
+  try {
+    io.mkdirSync(dirname(lockPath), { recursive: true })
+  } catch (error) {
+    throw new FpStoreError(`误报登记加锁失败（无法创建锁目录 ${dirname(lockPath)}）：${String(error?.message ?? error)}`)
+  }
+
+  const deadline = Date.now() + timeoutMs
+  let fd = null
+  let clearedStale = false
+  for (;;) {
+    try {
+      fd = io.openSync(lockPath, 'wx')
+      break
+    } catch (error) {
+      const code = /** @type {any} */ (error)?.code
+      if (code !== 'EEXIST') {
+        throw new FpStoreError(`误报登记加锁失败（${lockPath}）：${String(error?.message ?? error)}`)
+      }
+      if (!clearedStale && isStaleLock(lockPath, staleMs, io, Date.now())) {
+        try {
+          io.unlinkSync(lockPath)
+        } catch { /* 另一个进程可能抢先清掉了；继续重试 */ }
+        clearedStale = true
+        continue
+      }
+      if (Date.now() >= deadline) {
+        throw new FpStoreError(
+          `误报登记文件被占用（${lockPath}）：等待 ${timeoutMs}ms 仍拿不到锁（另一个登记/停用/转正可能正在进行，或陈旧锁仍在）——请稍后重试`,
+        )
+      }
+      sleepSync(Math.max(1, retryMs))
+    }
+  }
+
+  heldLocks.add(lockKey)
+  try {
+    try {
+      io.writeFileSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }))
+    } catch { /* 写锁信息失败不阻断持锁 */ }
+    return fn()
+  } finally {
+    heldLocks.delete(lockKey)
+    try {
+      io.closeSync(fd)
+    } catch { /* ignore */ }
+    try {
+      io.unlinkSync(lockPath)
+    } catch { /* ignore */ }
+  }
+}
+
+/**
+ * 并发写边界（#36 第二轮 review 残余风险，已由上面的 `withFpLock` 收口）：
+ * `writeFpStore` 是「唯一临时文件 + rename 原子替换 + 写后回读校验」，保证单次
+ * 落盘不半截；跨进程「读表 → 合并新增 → 写表」由 `commitFpEntry`（锁内重新
+ * loadFpStore → 防复活/预算 → 追加 → writeFpStore）与 `scripts/fp-entry.mjs`
+ * 的 add/disable/promote 共同经 `withFpLock` 串行化，避免两个进程同时登记时
+ * 后写者覆盖先写者（last-writer-wins）。
+ *
+ * 已知剩余边界：锁是进程/文件系统级协作锁，不防 NFS 等不保证 'wx' 原子性的
+ * 共享文件系统；持有锁的进程被强杀时锁文件会留下，靠 mtime 过期（默认 30s）
+ * 或 pid 不存在（ESRCH）在下次加锁时清理。
  */
 export { DAY_MS, SNIPPET_LIMIT, FP_FINGERPRINT_RE }

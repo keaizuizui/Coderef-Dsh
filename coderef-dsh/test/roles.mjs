@@ -174,7 +174,7 @@ check('角色未知 → 跳过 guard + warn，不是全拦', () => {
   assert.equal(auditorWithoutRole({ name: 'write', arguments: { file_path: join(srcDir, 'x.js') } }), undefined)
   assert.ok(quiet.warns.some(line => line.includes('角色未知，跳过角色 guard')))
 })
-const boot = async enabled => {
+const boot = async (enabled, extra = {}) => {
   const guards = []
   const cleanups = []
   const ctx = {
@@ -195,6 +195,7 @@ const boot = async enabled => {
     intentDir: join(root, 'intent'),
     kernel: false,
     roleGuards: enabled,
+    ...extra,
   })
   for (const cleanup of cleanups) cleanup()
   return guards
@@ -211,8 +212,10 @@ check('默认（confirm=auto）不挂治理人闸', () => {
   assert.equal(missing.length, 6, '未显式开启角色守卫时同样只有五道路径 + 参数判据')
 })
 
-check('显式开启角色守卫只多两道', () => {
-  assert.equal(on.length, 8, '五道路径 + 两道角色 guard + 链尾参数判据（auto 下无人闸）')
+check('显式开启角色守卫：在路径守卫、auditor/sub 之外还注册 reviewer-guard', () => {
+  // 五道路径 + auditor + sub + reviewer（reviewer-guard 已接入 index.js 角色守卫开关分支）
+  // + 链尾参数判据（auto 下无人闸）。
+  assert.equal(on.length, 9, '五道路径 + 三道角色 guard（auditor/sub/reviewer）+ 链尾参数判据（auto 下无人闸）')
   // 按行为找 role guard，不按索引：人闸的有无会让索引整体前移一位，
   // 用固定下标会让这条断言在策略变化时莫名其妙地失败。
   const reasons = on
@@ -227,6 +230,69 @@ check('显式开启角色守卫只多两道', () => {
     reasons.some(r => /SUBAGENT-PREREQUISITES/.test(r)),
     '角色守卫应拦下子 agent 直接写源码',
   )
+})
+
+check('index.js 注册的 reviewer-guard：reviewer 角色的 coderef_whitelist(action=add) 被拒，只读动作放行', () => {
+  const reviewerAdd = {
+    agent: { role: 'reviewer', session: { id: 'rev-x' } },
+    name: 'coderef_whitelist',
+    arguments: {
+      action: 'add', rule_id: 'MAT-DOC-01', file: 'src/a.js', line: 1,
+      reason: '用户确认误报，测试用', user_authorization: '用户说登记这条误报',
+    },
+  }
+  const blocked = on.map(g => g(reviewerAdd)).filter(Boolean)
+  assert.ok(
+    blocked.some(r => /REVIEWER-TOOL-SURFACE/.test(r) && /评审角色只读/.test(r)),
+    `reviewer-guard 应在 roleGuards 开启时拒绝评审角色调用 action=add：${JSON.stringify(blocked)}`,
+  )
+  const listed = on.map(g => g({
+    agent: { role: 'reviewer', session: { id: 'rev-x' } },
+    name: 'coderef_whitelist',
+    arguments: { action: 'list' },
+  })).filter(Boolean)
+  assert.equal(listed.length, 0, `评审角色只读动作不应被拒：${JSON.stringify(listed)}`)
+})
+
+const mapped = await boot(true, { roles: { 'rev-mapped': 'reviewer' } })
+check('roles 映射把会话映射为 reviewer 时，仅该会话被 reviewer-guard 命中；未映射会话不受影响', () => {
+  const addExec = sessionId => ({
+    // 不自述 role：角色只能来自 roles 映射（withMappedRole 覆写）。
+    agent: { session: { id: sessionId } },
+    name: 'coderef_whitelist',
+    arguments: {
+      action: 'add', rule_id: 'MAT-DOC-01', file: 'src/a.js', line: 1,
+      reason: '用户确认误报，测试用', user_authorization: '用户说登记这条误报',
+    },
+  })
+  const mappedVerdicts = mapped.map(g => g(addExec('rev-mapped'))).filter(Boolean)
+  assert.ok(
+    mappedVerdicts.some(r => /REVIEWER-TOOL-SURFACE/.test(r) && /评审角色只读/.test(r)),
+    `映射为 reviewer 的会话调用 action=add 应被拒：${JSON.stringify(mappedVerdicts)}`,
+  )
+  const mappedList = mapped.map(g => g({
+    agent: { session: { id: 'rev-mapped' } },
+    name: 'coderef_whitelist',
+    arguments: { action: 'list' },
+  })).filter(Boolean)
+  assert.equal(mappedList.length, 0, `映射为 reviewer 的会话只读动作应放行：${JSON.stringify(mappedList)}`)
+  const otherVerdicts = mapped.map(g => g(addExec('someone-else'))).filter(Boolean)
+  assert.ok(
+    !otherVerdicts.some(r => /REVIEWER-TOOL-SURFACE|评审角色只读/.test(r)),
+    `未映射为 reviewer 的会话不应被评审守卫命中：${JSON.stringify(otherVerdicts)}`,
+  )
+})
+
+check('roleGuards 默认关闭时不注册 reviewer-guard：评审角色自述不被拦（行为只随显式开关变化）', () => {
+  const reviewerAdd = {
+    agent: { role: 'reviewer', session: { id: 'rev-off' } },
+    name: 'coderef_whitelist',
+    arguments: { action: 'add', rule_id: 'MAT-DOC-01', file: 'src/a.js', line: 1, reason: 'x', user_authorization: 'y' },
+  }
+  for (const guard of [...off, ...missing]) {
+    const verdict = guard(reviewerAdd)
+    assert.ok(!verdict || !/评审角色只读|REVIEWER-TOOL-SURFACE/.test(String(verdict)), `未开 roleGuards 不应有评审角色守卫：${verdict}`)
+  }
 })
 
 console.log(`\n${passed} passed`)

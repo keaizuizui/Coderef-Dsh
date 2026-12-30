@@ -8,12 +8,13 @@
  *   - 提议无过滤效力，转正回执只追加。
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import {
   FP_STORE_VERSION,
+  FpStoreError,
   activeEntries,
   createFpMatcher,
   defaultExpiresAt,
@@ -23,6 +24,7 @@ import {
   fingerprintForFinding,
   fingerprintOf,
   fpForFinding,
+  fpLockPath,
   isReasonSubstantial,
   loadFpStore,
   locateSnippet,
@@ -31,6 +33,7 @@ import {
   relPathOfFinding,
   ruleIdOfFinding,
   summarizeEntries,
+  withFpLock,
   writeFpStore,
 } from '../src/report/fp-store.js'
 import { appendFpProposal, appendPromotion, readFpProposals } from '../src/report/fp-proposal.js'
@@ -404,6 +407,94 @@ check('转正回执让提议离开待办，且只追加不删记录', () => {
   assert.equal(box.pending.length, 0)
   const lines = readFileSync(join(dir, '.coderef', 'dsh', 'fp-proposals.jsonl'), 'utf8').trim().split('\n')
   assert.equal(lines.length, 2)
+})
+
+console.log('\n# 跨进程文件锁（withFpLock）')
+
+check('withFpLock：拿到锁执行 fn、返回结果、结束后锁文件被删除', () => {
+  const dir = project()
+  const lockPath = fpLockPath(dir)
+  assert.equal(lockPath.endsWith('false-positives.json.lock'), true)
+  const value = withFpLock(dir, () => {
+    assert.equal(existsSync(lockPath), true, 'fn 执行期间锁文件必须在')
+    return 'done'
+  })
+  assert.equal(value, 'done')
+  assert.equal(existsSync(lockPath), false, '释放后不得留下锁文件')
+})
+
+check('withFpLock 同进程可重入（嵌套不会把自己锁死）', () => {
+  const dir = project()
+  const value = withFpLock(dir, () => withFpLock(dir, () => 'inner'))
+  assert.equal(value, 'inner')
+  assert.equal(existsSync(fpLockPath(dir)), false)
+})
+
+check('锁被其他持有者占用：到时抛 FpStoreError（明确「被占用」），且不破坏已有 store', () => {
+  const dir = project()
+  writeFpStore({ root: dir, entries: [entry({ id: 'fp-keep' })] })
+  const before = readFileSync(join(dir, '.coderef', 'dsh', 'false-positives.json'), 'utf8')
+  const lockPath = fpLockPath(dir)
+  mkdirSync(join(dir, '.coderef', 'dsh'), { recursive: true })
+  // 以当前进程 pid 持锁（pid 活着，不会按 ESRCH 当陈旧锁清理）。
+  writeFileSync(lockPath, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }), 'utf8')
+  let error
+  try {
+    withFpLock(dir, () => 'should-not-run', { timeoutMs: 120, retryMs: 10 })
+  } catch (caught) {
+    if (!(caught instanceof FpStoreError)) throw caught
+    error = caught
+  }
+  assert.ok(error instanceof FpStoreError, `应抛 FpStoreError，实际 ${String(error)}`)
+  assert.match(error.message, /被占用/)
+  assert.match(error.message, /等待 120ms/)
+  const after = readFileSync(join(dir, '.coderef', 'dsh', 'false-positives.json'), 'utf8')
+  assert.equal(after, before, '拿不到锁不得改动 store')
+  unlinkSync(lockPath)
+  assert.equal(withFpLock(dir, () => 'freed'), 'freed')
+  assert.equal(existsSync(lockPath), false)
+})
+
+check('fn 抛错也会释放锁（关 fd + 删锁），下一次仍可正常加锁', () => {
+  const dir = project()
+  assert.throws(() => withFpLock(dir, () => { throw new Error('boom in lock') }), /boom in lock/)
+  assert.equal(existsSync(fpLockPath(dir)), false, 'fn 抛错后不得遗留锁文件')
+  assert.equal(withFpLock(dir, () => 'again'), 'again')
+  assert.equal(existsSync(fpLockPath(dir)), false)
+})
+
+check('陈旧锁（mtime 超过 staleMs）可被清理后重试一次', () => {
+  const dir = project()
+  const lockPath = fpLockPath(dir)
+  mkdirSync(join(dir, '.coderef', 'dsh'), { recursive: true })
+  writeFileSync(lockPath, JSON.stringify({ pid: process.pid, at: '2000-01-01T00:00:00.000Z' }), 'utf8')
+  const old = new Date(Date.now() - 60_000)
+  utimesSync(lockPath, old, old)
+  const value = withFpLock(dir, () => 'recovered', { staleMs: 1000, timeoutMs: 200, retryMs: 10 })
+  assert.equal(value, 'recovered')
+  assert.equal(existsSync(lockPath), false)
+})
+
+check('陈旧锁（锁里 pid 已不存在 → ESRCH）可被清理', () => {
+  const dir = project()
+  const lockPath = fpLockPath(dir)
+  mkdirSync(join(dir, '.coderef', 'dsh'), { recursive: true })
+  writeFileSync(lockPath, JSON.stringify({ pid: 999999, at: new Date().toISOString() }), 'utf8')
+  const value = withFpLock(dir, () => 'recovered-by-pid', { staleMs: 60_000, timeoutMs: 200, retryMs: 10 })
+  assert.equal(value, 'recovered-by-pid')
+  assert.equal(existsSync(lockPath), false)
+})
+
+check('锁文件存在但内容不可解析/刚创建：不凭内容误判陈旧，超时报占用', () => {
+  const dir = project()
+  const lockPath = fpLockPath(dir)
+  mkdirSync(join(dir, '.coderef', 'dsh'), { recursive: true })
+  writeFileSync(lockPath, '', 'utf8')
+  assert.throws(
+    () => withFpLock(dir, () => 'nope', { timeoutMs: 80, retryMs: 10, staleMs: 60_000 }),
+    error => error instanceof FpStoreError && /被占用/.test(error.message),
+  )
+  unlinkSync(lockPath)
 })
 
 console.log(`\n${passed} checks passed`)

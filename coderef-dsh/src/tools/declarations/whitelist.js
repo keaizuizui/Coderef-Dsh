@@ -10,17 +10,22 @@
  *                        min_files}`）
  *   - `add`           → 在**用户明确授权后**登记一处具体位置（occurrence）误报。
  *                        由插件本地处理、不经内核：必须带 `user_authorization`
- *                        （用户在本轮明确要求/同意登记的原文或准确转述，≥6 字），
- *                        缺授权/过短一律拒绝且不写盘。写入宿主 fp-store
+ *                        （用户在本会话最近消息中明确要求/同意登记的**原话片段**，≥6 字），
+ *                        宿主用 pre-step 记录的会话真实用户消息核对：不是用户原话
+ *                        片段/没有记录/缺授权/过短一律拒绝且不写盘。写入宿主 fp-store
  *                        （`.coderef/dsh/false-positives.json`），source='agent-authorized'，
  *                        审计字段（operator/authorization_source/authorization_note/
  *                        session_id）随条目落盘；指纹/定位/预算/防复活校验与
  *                        `scripts/fp-entry.mjs add` 同口径（共用 `report/fp-register.js`）。
  *                        只接受 occurrence：整条规则（rule）/整个文件（file）的宽口径登记、
  *                        内核旧白名单清除、核心模块规则修改仍必须由人工执行。
- *                        已知边界：`user_authorization` 只做「非空且 ≥6 字」的格式校验并
- *                        原样落盘做审计留痕；插件无法独立核验宿主侧用户消息是否真的授权过
- *                        （不是密码学验证，也不是宿主人工确认），不能把该字段当成可靠凭证。
+ *                        授权核对：宿主在每轮 pre-step 记录本会话真实用户消息
+ *                        （只认 role=user 且 source.kind=user 的真人消息，见
+ *                        `context/user-notice.js`），`add` 要求 `user_authorization`
+ *                        规范化空白后 ≥6 字且是最近记录里某条用户消息的子串，否则拒绝。
+ *                        已知边界：这是对宿主可见用户消息的文本核对，不是密码学签名，
+ *                        也不是宿主人工确认；只能证明「用户在本会话最近消息里说过这段
+ *                        原文」，不能证明用户理解/同意了登记带来的全部影响。
  *
  * 内核的两个只读回答形状**完全不同**（实测，非推断），所以断言要分别认，
  * 不能拿一个形状去套另一个。`add` 的返回体是第三种形状 `{ok:true, added:1, entry, total, note?}`，
@@ -28,6 +33,7 @@
  */
 import { createKernelTool } from '../factory.js'
 import { registerAgentAuthorizedFp } from '../../report/fp-register.js'
+import { checkUserAuthorization } from '../../context/user-notice.js'
 
 /** 只读动作（原样透传给内核）。 */
 export const WHITELIST_READ_ACTIONS = ['list', 'core_rules_get']
@@ -38,7 +44,7 @@ export const WHITELIST_ADD_ACTION = 'add'
 /** 模型可见的全部动作枚举：写入动作（clear / core_rules_set / core_rules_reset）刻意不在其中。 */
 export const WHITELIST_ACTIONS = [...WHITELIST_READ_ACTIONS, WHITELIST_ADD_ACTION]
 
-/** 授权说明的最短字数：一句空泛的「可以」挡不住，要求原文或准确转述。 */
+/** 授权说明的最短字数：一句空泛的「可以」挡不住，要求引用用户原话片段（≥6 字，且须经宿主会话记录核对）。 */
 export const WHITELIST_MIN_AUTHORIZATION_CHARS = 6
 
 /**
@@ -67,9 +73,10 @@ export function whitelistToolSpec({ backend, projectRoot, timeoutMs = 60_000 }) 
       'action=list 看已登记的误报条目；action=core_rules_get 看核心模块判定规则'
       + '（入口文件名、强制核心模块名、文件数阈值）。',
       'action=add 登记一处具体位置（occurrence）误报：必须给 rule_id、file、line 或 snippet、'
-      + 'reason（≥12 字）与 user_authorization（用户在本轮明确要求/同意登记的原文或准确转述，≥6 字）；'
-      + '缺 user_authorization 或过短会被拒绝，AI 不能自行豁免。注意：插件只校验该字段非空且≥6 字并落盘留痕，'
-      + '无法独立核验用户确实说过——请仅在用户本轮明确授权时填写，没有授权时不得填写。'
+      + 'reason（≥12 字）与 user_authorization（用户在本会话最近消息中明确要求/同意登记的原话片段，≥6 字，'
+      + '例如用户说「把这条误报登记掉」就原样引用这一段）；宿主会用本会话真实用户消息记录核对，'
+      + '不是用户原话片段、本会话没有用户消息记录、缺失或过短都会被拒绝，AI 不能自行编造授权文本，也不能自行豁免。'
+      + '没有用户明确授权时不得填写。'
       + '登记写入项目内 .coderef/dsh/false-positives.json'
       + '（source=agent-authorized，随条目记录授权原文与会话，默认 180 天过期，受活跃条目上限与过滤占比预算约束）。',
       '整条规则（rule）/整个文件（file）的宽口径登记、清除内核旧白名单、修改核心模块判定规则'
@@ -108,9 +115,10 @@ export function whitelistToolSpec({ backend, projectRoot, timeoutMs = 60_000 }) 
         },
         user_authorization: {
           type: 'string',
-          description: 'add 必填：用户在本轮明确要求/同意（授权）登记这条误报的通知原文或准确转述（至少 6 个字）；'
-            + '缺失或过短会被拒绝，AI 不能自行豁免。插件只做格式校验并落盘留痕，无法核验用户是否真的授权'
-            + '（不是密码学验证）；没有用户本轮明确授权时不得填写。',
+          description: 'add 必填：用户在本会话最近消息里明确要求/同意（授权）登记这条误报的原话片段（至少 6 个字，'
+            + '例如用户说「把这条误报登记掉」就引用这一段）。宿主会用本会话真实用户消息记录核对：'
+            + '不是用户原话片段、会话没有用户消息记录、缺失或过短都会被拒绝；AI 不能自行编造或改写授权文本，'
+            + '没有用户明确授权时不得填写。',
         },
         evidence: {
           type: 'string',
@@ -159,6 +167,11 @@ export function whitelistToolSpec({ backend, projectRoot, timeoutMs = 60_000 }) 
     handle: (args, exec, ctx) => {
       if (args?.action !== WHITELIST_ADD_ACTION) return null
       const sessionId = typeof exec?.agent?.session?.id === 'string' ? exec.agent.session.id : ''
+      // 授权硬门：必须在写盘前核对 user_authorization 是本会话最近记录里
+      // 真实用户消息的原话片段；没有可信会话、没有用户消息记录、文本不是
+      // 用户原话（模型自编）一律拒绝，不进入 register、不写盘。
+      const gate = checkUserAuthorization(sessionId, args?.user_authorization)
+      if (!gate.ok) return { error: gate.reason }
       const outcome = registerAgentAuthorizedFp({ root: ctx?.projectRoot, input: args, sessionId })
       if (!outcome.ok) return { error: outcome.reason }
       return { result: outcome.result }

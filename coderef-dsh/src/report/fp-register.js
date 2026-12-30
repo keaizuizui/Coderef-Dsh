@@ -5,7 +5,8 @@
  *
  * 两条入口：
  *   - `registerFpEntry(...)`          通用登记（人 / CLI；可登记 occurrence/rule/file）
- *   - `registerAgentAuthorizedFp(...)` AI 受控通道：**必须带 `user_authorization`**，
+ *   - `registerAgentAuthorizedFp(...)` AI 受控通道：**必须带 `user_authorization`**
+ *     且它必须是本会话最近真实用户消息里的原话片段（宿主 user-notice 记录核对），
  *     只接受 occurrence（具体位置），`source='agent-authorized'`，并把
  *     操作者（operator/created_by='agent'）、授权来源（authorization_source）、
  *     授权原文（authorization_note）与会话（session_id）一并写进条目审计。
@@ -31,8 +32,10 @@ import {
   loadFpStore,
   locateSnippet,
   normalizeSnippet,
+  withFpLock,
   writeFpStore,
 } from './fp-store.js'
+import { checkUserAuthorization } from '../context/user-notice.js'
 
 /** 活跃条目上限：超过就不是「登记误报」，是「让工具闭嘴」（与 fp-entry 同口径）。 */
 export const FP_MAX_ACTIVE = 200
@@ -312,12 +315,18 @@ export function resolveOccurrenceTarget({ root, ruleId, file, line, snippet } = 
 }
 
 /**
- * 把一条已经组装好的候选条目提交落盘：防复活（disabled 黏性）→ 预算闸门 → 生成 id →
- * 原子写入。不合法一律返回 `{ ok:false, reason }`，不写半截。
+ * 把一条已经组装好的候选条目提交落盘：**在跨进程锁内**重新读取最新表 →
+ * 防复活（disabled 黏性）→ 预算闸门 → 生成 id → 原子写入。不合法一律返回
+ * `{ ok:false, reason }`，不写半截。
+ *
+ * 为什么锁内重新 load 而不是用调用方传入的 entries：调用方在锁外读到的表
+ * 可能已经过期（另一个进程刚追加过条目），拿旧表合并写回会把别人的新增覆盖掉
+ * （last-writer-wins）。传进来的 `entries` 仅为兼容旧签名保留，不再作为真源。
+ * 锁由 `withFpLock` 提供（同一进程内可重入，外层 CLI 命令包装不会死锁）。
  *
  * @param {object} options
  * @param {string} options.root
- * @param {any[]} options.entries 现有全部条目
+ * @param {any[]} [options.entries] 兼容旧签名保留；锁内以磁盘最新表为准
  * @param {any} options.candidate 拟新增条目（id 为空时自动生成）
  * @param {any[] | null} [options.findings]
  * @param {number} [options.now]
@@ -326,7 +335,7 @@ export function resolveOccurrenceTarget({ root, ruleId, file, line, snippet } = 
  * @returns {{ ok: true, entry: any, total: number, note?: string } | { ok: false, reason: string }}
  */
 export function commitFpEntry({
-  root, entries, candidate, findings, now = Date.now(),
+  root, candidate, findings, now = Date.now(),
   maxActive = FP_MAX_ACTIVE, maxFilterRatio = FP_MAX_FILTER_RATIO,
 } = {}) {
   const base = asText(root)
@@ -334,28 +343,40 @@ export function commitFpEntry({
   if (candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) {
     return { ok: false, reason: '待登记的条目不是对象' }
   }
-  const list = Array.isArray(entries) ? entries : []
-  const revived = disabledRevivedBy(list, candidate)
-  if (revived !== null) {
-    return {
-      ok: false,
-      reason: `这处靶子上有一条已停用的条目 ${revived.id}`
-        + `（停用于 ${String(revived.disabled_at ?? '未知时间')}，原因：${String(revived.disabled_reason ?? '未写')}）。`
-        + '一点新登记就会把那个停用决定无声推翻——先复核那条为什么被停用，'
-        + '确认判据已变后再加一条带有新理由的记录，或改用别的规则。',
+  const run = () => {
+    let list
+    try {
+      list = loadFpStore({ root: base }).entries
+    } catch (error) {
+      return { ok: false, reason: String(error?.message ?? error) }
     }
+    const revived = disabledRevivedBy(list, candidate)
+    if (revived !== null) {
+      return {
+        ok: false,
+        reason: `这处靶子上有一条已停用的条目 ${revived.id}`
+          + `（停用于 ${String(revived.disabled_at ?? '未知时间')}，原因：${String(revived.disabled_reason ?? '未写')}）。`
+          + '一点新登记就会把那个停用决定无声推翻——先复核那条为什么被停用，'
+          + '确认判据已变后再加一条带有新理由的记录，或改用别的规则。',
+      }
+    }
+    const guard = budgetGuard({ root: base, entries: list, candidate, findings, maxActive, maxFilterRatio, now })
+    if (!guard.ok) return { ok: false, reason: guard.reason }
+    const id = asText(candidate.id).length > 0 ? asText(candidate.id) : newEntryId(list, now)
+    if (id === null) return { ok: false, reason: '生成条目 id 失败（连续撞号），请重试' }
+    const entry = { ...candidate, id }
+    try {
+      writeFpStore({ root: base, entries: [...list, entry] })
+    } catch (error) {
+      return { ok: false, reason: String(error?.message ?? error) }
+    }
+    return { ok: true, entry, total: list.length + 1, ...(guard.note ? { note: guard.note } : {}) }
   }
-  const guard = budgetGuard({ root: base, entries: list, candidate, findings, maxActive, maxFilterRatio, now })
-  if (!guard.ok) return { ok: false, reason: guard.reason }
-  const id = asText(candidate.id).length > 0 ? asText(candidate.id) : newEntryId(list, now)
-  if (id === null) return { ok: false, reason: '生成条目 id 失败（连续撞号），请重试' }
-  const entry = { ...candidate, id }
   try {
-    writeFpStore({ root: base, entries: [...list, entry] })
+    return withFpLock(base, run)
   } catch (error) {
     return { ok: false, reason: String(error?.message ?? error) }
   }
-  return { ok: true, entry, total: list.length + 1, ...(guard.note ? { note: guard.note } : {}) }
 }
 
 /**
@@ -429,13 +450,6 @@ export function registerFpEntry({
     expiresMs = now + FP_DEFAULT_TTL_DAYS * DAY_MS
   }
 
-  let entries
-  try {
-    entries = loadFpStore({ root: base }).entries
-  } catch (error) {
-    return { ok: false, reason: String(error?.message ?? error) }
-  }
-
   let fileFields
   if (kind === 'occurrence') {
     const target = resolveOccurrenceTarget({ root: base, ruleId: id, file, line, snippet })
@@ -476,24 +490,31 @@ export function registerFpEntry({
     expires_at: nowIso(expiresMs),
     status: 'active',
   }
-  return commitFpEntry({ root: base, entries, candidate: entry, findings, now })
+  // commitFpEntry 在跨进程锁内重新读取最新表再追加，避免锁外预读的旧表覆盖并发新增。
+  return commitFpEntry({ root: base, candidate: entry, findings, now })
 }
 
 /**
  * AI 受控登记通道（coderef_whitelist(action=add) 的本地实现）。
  *
  * 与人工通道的差异只有三处，其余校验/预算/防复活完全同口径：
- *   1. 必须带 `user_authorization`（用户在本轮明确授权登记的原文或准确转述，≥6 字）；
+ *   1. 必须带 `user_authorization`（本会话最近用户消息里明确授权登记的原话片段，≥6 字，
+ *      宿主用 context/user-notice.js 记录的真实用户消息核对）；
  *   2. 只登记 occurrence（具体位置）；kind=rule/file 宽口径一律拒绝并提示人工路径；
  *   3. source='agent-authorized'，并在条目上记录 operator/authorization_source/
  *      authorization_note/session_id，created_by='agent'。
  *
  * 任何拒绝都不写盘；成功返回 `{ ok:true, result:{ ok:true, added:1, entry, total, note? } }`。
  *
- * 已知边界（不夸大）：`user_authorization` 由模型转述/填写，这里只校验「非空且 ≥6 字」
- * 并原样落盘做审计留痕；插件无法独立读取宿主侧用户消息来证明用户真的授权过
- * （不构成密码学验证或宿主侧人工确认）。它挡的是「没填/随手填两个字」，
- * 挡不住恶意提示注入伪造一段 6 字以上的授权文本——这是已知的残余风险。
+ * 授权硬门（与 whitelist.handle 同一口径，所有入口一致）：`user_authorization`
+ * 必须 ≥6 字，并且是宿主记录的本会话最近真实用户消息（context/user-notice.js，
+ * 由 pre-step 每轮写入）里的原话片段；本会话没有用户消息记录、没有可信会话 id、
+ * 或文本不是用户原话（模型自编/改写）一律拒绝。这里再核一次是为了不让直接调用
+ * 本函数绕过工具层的硬门。
+ *
+ * 已知边界（不夸大）：这是对宿主可见用户消息的文本核对，不是密码学签名，也不是
+ * 宿主人工确认；能挡住「模型凭空编授权文本」，但挡不住用户自己消息里被其他内容
+ * 诱导出的字面片段被引用——最终仍由落盘的 authorization_note/session_id 供人复核。
  *
  * @param {{ root?: string, input?: any, sessionId?: string, now?: number, findings?: any[] | null }} options
  * @returns {{ ok: true, result: any } | { ok: false, reason: string }}
@@ -516,17 +537,20 @@ export function registerAgentAuthorizedFp({ root, input, sessionId = '', now = D
   if (authChars === 0) {
     return {
       ok: false,
-      reason: '缺少 user_authorization：登记误报必须带用户在本轮明确要求/同意登记的原文或准确转述；'
-        + '没有用户授权不能登记，AI 不能自行豁免。',
+      reason: '缺少 user_authorization：登记误报必须带用户在本会话最近消息中明确要求/同意登记的原话片段；'
+        + '没有用户授权不能登记，AI 不能自行编造授权文本或自行豁免。',
     }
   }
   if (authChars < FP_MIN_AUTHORIZATION_CHARS) {
     return {
       ok: false,
       reason: `user_authorization 太短（${authChars} 字，至少 ${FP_MIN_AUTHORIZATION_CHARS} 字）：`
-        + '请填写用户明确授权登记这条误报的原文或准确转述。',
+        + '请原样引用用户在本会话最近消息里明确授权登记这条误报的那一段话。',
     }
   }
+  // 硬门：核对 user_authorization 是否为本会话最近真实用户消息的原话片段。
+  const authorizationGate = checkUserAuthorization(sessionId, authorization, { minChars: FP_MIN_AUTHORIZATION_CHARS })
+  if (!authorizationGate.ok) return { ok: false, reason: authorizationGate.reason }
 
   const ruleId = typeof args.rule_id === 'string' ? args.rule_id.trim().toUpperCase() : ''
   if (!FP_RULE_ID_RE.test(ruleId)) {

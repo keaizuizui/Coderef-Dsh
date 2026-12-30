@@ -27,6 +27,9 @@ import { auditClaims, partitionClaims, renderClaimSummary } from '../dream/claim
 import { createNoteLifecycle } from '../dream/lifecycle.js'
 import { digestHash, renderDigest } from '../intent/compile.js'
 import { renderTurnChanges } from '../observation/trace.js'
+import { latestUserText, recordUserNotice } from './user-notice.js'
+
+export { latestUserText }
 
 /** Appended to a section that had to be shortened to fit. */
 const TRUNCATED_MARK = '…（已截断）'
@@ -135,38 +138,6 @@ export function wrapRepositoryData(text, options = {}) {
 
 /** 命中即视为「这一轮在问审计」的关键词；只用来追加一行指路，不做任何拦截。 */
 const AUDIT_REQUEST = /审计|漏洞|风险|注入|安全|扫描|vulnerab|security|injection|audit|scan/iu
-
-/**
- * 取最近一条用户发言的纯文本。
- *
- * 只认 role=user 且来源是真人（source.kind === 'user'）的那条：注入消息也是
- * user 角色，`coderef-intent`、`runtime-context`、`skill-catalog`、todo 提醒
- * 里本来就含「审计」「coderef_audit」等词，不排除的话，同一行提示会拿自己
- * 上一轮的注入当用户请求而自我续命。没有 source 的消息（测试里的裸消息、
- * 别的宿主）按用户发言处理，不因字段缺失丢掉真请求。
- *
- * @param {unknown} messages pre-step payload 的消息数组（可能缺省）
- * @returns {string}
- */
-export function latestUserText(messages) {
-  if (!Array.isArray(messages)) return ''
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index]
-    if (message === null || typeof message !== 'object' || message.role !== 'user') continue
-    const source = message.source
-    if (source !== null && typeof source === 'object' && source.kind !== 'user') continue
-    const content = message.content
-    if (typeof content === 'string') return content
-    if (!Array.isArray(content)) continue
-    const text = content
-      .filter(part => part !== null && typeof part === 'object' && part.type === 'text')
-      .map(part => String(part.text ?? ''))
-      .join('\n')
-      .trim()
-    if (text.length > 0) return text
-  }
-  return ''
-}
 
 /**
  * 审计类请求的指路行；不命中就返回空串（不进注入）。
@@ -570,6 +541,14 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
     // context", never to a broken turn.
     try {
       const session = String(payload.agent?.session?.id ?? 'global')
+      // 记录本会话最近的真实用户消息：授权类工具（coderef_whitelist action=add）
+      // 的硬门要拿它核对 user_authorization 是不是用户原话片段。必须放在
+      // oncePerTurn 早退之前——本轮不注入也要记录，否则模型在该轮调用 add
+      // 时就核不到用户刚说的话。只认 payload.messages 里的真人 user 消息，
+      // 不伪造；记录失败/缺会话不阻断本轮注入（recordUserNotice 内部吞掉）。
+      try {
+        recordUserNotice(session, payload.messages)
+      } catch { /* 记录失败不影响上下文注入 */ }
       const digest = renderDigest(intentSet())
       const turnKey = `${payload.turn}:${digestHash(digest)}`
       if (oncePerTurn && injected.get(session) === turnKey) return decision

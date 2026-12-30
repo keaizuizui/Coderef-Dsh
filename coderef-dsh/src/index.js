@@ -67,6 +67,7 @@ import { createTrace } from './observation/trace.js'
 import {
   assertSubagentPrerequisites,
   createAuditorGuard,
+  createReviewerGuard,
   createRoleGuard,
   createWriteScopeGuard,
   resolveEffectiveRoles,
@@ -1306,6 +1307,12 @@ export async function apply(ctx, config = {}) {
         }
       },
     })))
+    // 评审角色工具面（reviewer-guard）：只读 + 只能写自己的评审报告目录，
+    // 并在重放 coderef_whitelist(action=add) 这类「读工具里的写动作」时直接拒绝
+    // （评审只判、不改评估标尺）。与上面两道一样默认不命中：只有 roles 映射
+    // 显式把某个会话映射为 reviewer 角色时才生效，未映射会话行为不变。
+    // 注册在 sub 之后，保持既有 guard 下标（approval-credential 等按索引取闸）不动。
+    ctx.tools.guard(roleGuarded(createReviewerGuard({ projectRoot: () => projectRoot, log })))
     log.info?.('coderef-dsh: role guards enabled (fail-closed)')
   }
 

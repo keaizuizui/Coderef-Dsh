@@ -1397,13 +1397,14 @@ function collectIntent(ctx, intentDirOverride) {
   if (parseFailed > 0) meta.push({ label: '读不出的规则', value: `${parseFailed} 条（JSON 解析失败，仅列出文件名）` })
   if (outsideSkipped > 0) meta.push({ label: '越界跳过', value: `${outsideSkipped} 个条目真实路径跑出项目根，已拒绝读取` })
   const parsedBad = parseFailed > 0
+  const degraded = parsedBad || outsideSkipped > 0
   return artifact({
     id: 'intent',
     title: '意图规则',
     summary: `${dirLabel} 下共有 ${names.length} 条意图规则${parsedBad ? `（其中 ${parseFailed} 条 JSON 读不出，统计不完整）` : ''}${outsideSkipped > 0 ? `；另有 ${outsideSkipped} 个条目越界被拒绝` : ''}。`,
-    status: parsedBad ? 'partial' : 'ready',
+    status: degraded ? 'partial' : 'ready',
     source: 'human',
-    coverage: parsedBad || truncated ? 'partial' : 'full',
+    coverage: parsedBad || truncated || outsideSkipped > 0 ? 'partial' : 'full',
     updatedAt: Number.isFinite(updatedAt) ? updatedAt : null,
     ...(explicit ? {} : { relativePath: 'intent' }),
     meta,

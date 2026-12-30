@@ -76,9 +76,9 @@ const harness = {
 
 const guards = []
 await apply(mkCtx(guards), harness)
-await check('模板 opt-in 才生效：加载后注册 9 道 guard（5 路径 + auditor + 写权 + sub + 链尾参数判据）', () => {
-  // confirm=auto（默认）不挂治理人闸，比原来少一道
-  assert.equal(guards.length, 9)
+await check('模板 opt-in 才生效：加载后注册 10 道 guard（5 路径 + auditor + 写权 + sub + reviewer + 链尾参数判据）', () => {
+  // confirm=auto（默认）不挂治理人闸，比原来少一道；reviewer-guard 已接入角色守卫开关。
+  assert.equal(guards.length, 10)
 })
 
 const unconfigured = []

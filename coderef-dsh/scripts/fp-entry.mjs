@@ -12,7 +12,7 @@
  *   node scripts/fp-entry.mjs promote fpp-20261217120000-abcdef
  *
  * 为什么默认由人跑脚本：误报是**人的判定**，宽口径（整条规则 / 整个文件）、
- * 停用与提议转正都必须人显式执行。AI 侧有一条**受控**通道：用户在本轮明确
+ * 停用与提议转正都必须人显式执行。AI 侧有一条**受控**通道：用户在本会话最近消息里明确
  * 授权（user_authorization）后，模型可调用宿主工具 `coderef_whitelist(action=add)`
  * 登记具体位置（occurrence）误报；它写的是同一份 fp-store，审计字段
  * （source=agent-authorized、authorization_note、session_id 等）随条目落盘。
@@ -42,6 +42,7 @@ import {
   isReasonSubstantial,
   loadFpStore,
   summarizeEntries,
+  withFpLock,
   writeFpStore,
 } from '../src/report/fp-store.js'
 import {
@@ -104,6 +105,22 @@ const hasFlag = name => argv.includes(`--${name}`)
 const root = resolve(flag('root', process.cwd()))
 if (!existsSync(root)) fail(`项目根不存在：${root}`)
 
+/**
+ * 在误报登记的跨进程文件锁内执行读-改-写；拿不到锁用 fail(...) 非零退出（不吞）。
+ * 与 fp-register 的 commitFpEntry 共用同一把锁，同进程嵌套可重入。
+ * @template T
+ * @param {() => T} fn
+ * @returns {T}
+ */
+function withLock(fn) {
+  try {
+    return withFpLock(root, fn)
+  } catch (error) {
+    fail(`误报登记文件被占用或加锁失败：${String(error?.message ?? error)}`)
+    throw error
+  }
+}
+
 const by = flag('by', (() => {
   try {
     return userInfo().username
@@ -147,20 +164,6 @@ function buildEntry({ kind, ruleId, file, lineHint, fingerprint, snippet, reason
     expires_at: nowIso(expiresMs),
     status: 'active',
   }
-}
-
-/** 追加一条并写盘（防复活 + 预算闸门 + 原子写入共用 fp-register 的 commitFpEntry）。 */
-function commit(entries, entry, extraNote) {
-  // 不许默默复活被停用的条目：同一处靶子上有一条人停用过的记录，就拒绝新增，
-  // 让人显式处理（复核为什么停用不再成立，或换新的判据）。
-  const result = commitFpEntry({ root, entries, candidate: entry, now: Date.now() })
-  if (!result.ok) fail(`拒绝新增：${result.reason}`)
-  const written = result.entry
-  console.log(`已登记：${written.id}（${written.kind}${written.rule_id ? `｜${written.rule_id}` : ''}）`)
-  if (result.note) console.log(`预算：${result.note}`)
-  if (extraNote) console.log(extraNote)
-  console.log('查看：node scripts/fp-entry.mjs list　　校验：node scripts/fp-entry.mjs verify')
-  return written
 }
 
 function commandAdd() {
@@ -213,7 +216,9 @@ function commandAdd() {
   }
 
   if (kind === 'file' && !rel) fail('kind=file 需要 --file')
-  const registered = registerFpEntry({
+  // 跨进程锁包住登记提交：commitFpEntry 会在同一把锁内重新读最新表再追加，
+  // 与并发运行的另一个 fp-entry add / 宿主工具登记互不覆盖。
+  const registered = withLock(() => registerFpEntry({
     root,
     ruleId,
     kind,
@@ -226,7 +231,7 @@ function commandAdd() {
     expiresAtMs: expiresMs,
     confirmBroad: true,
     createdBy: by,
-  })
+  }))
   if (!registered.ok) fail(`拒绝新增：${registered.reason}`)
   const written = registered.entry
   if (kind === 'occurrence') console.log(`指纹：${written.fingerprint}（文件 ${written.file}:${written.line_hint}）`)
@@ -241,32 +246,40 @@ function commandAdd() {
   return written
 }
 
-function storeEntries() {
-  try {
-    return loadFpStore({ root }).entries
-  } catch (error) {
-    fail(String(error?.message ?? error))
-    return []
-  }
-}
-
 function commandDisable() {
   const id = argv[1]
   if (typeof id !== 'string' || id.length === 0) fail('缺少要停用的条目 id')
   const reason = flag('reason').trim()
   if (!isReasonSubstantial(reason)) fail('--reason 必填且至少 12 个字（停用也要写清为什么）')
-  const entries = storeEntries()
-  const index = entries.findIndex(entry => entry?.id === id)
-  if (index < 0) fail(`找不到条目 ${id}`, 65)
-  const next = entries.slice()
-  next[index] = {
-    ...entries[index],
-    status: 'disabled',
-    disabled_at: nowIso(),
-    disabled_by: by,
-    disabled_reason: reason,
+  // 读-改-写整体在跨进程锁内完成：锁内重新 load，避免覆盖并发新增的条目。
+  const result = withLock(() => {
+    let entries
+    try {
+      entries = loadFpStore({ root }).entries
+    } catch (error) {
+      return { ok: false, error: String(error?.message ?? error) }
+    }
+    const index = entries.findIndex(entry => entry?.id === id)
+    if (index < 0) return { ok: false, missing: true }
+    const next = entries.slice()
+    next[index] = {
+      ...entries[index],
+      status: 'disabled',
+      disabled_at: nowIso(),
+      disabled_by: by,
+      disabled_reason: reason,
+    }
+    try {
+      writeFpStore({ root, entries: next })
+    } catch (error) {
+      return { ok: false, error: String(error?.message ?? error) }
+    }
+    return { ok: true }
+  })
+  if (!result.ok) {
+    if (result.missing) fail(`找不到条目 ${id}`, 65)
+    fail(result.error)
   }
-  writeFpStore({ root, entries: next })
   console.log(`已停用：${id}（by ${by}）`)
   console.log('停用不删除记录：审计里仍能看到这条判据曾经被放过，之后不再生效。')
 }
@@ -362,26 +375,33 @@ function commandPromote() {
     fail('该提议没有指纹，转正后会压掉整个规则；确认后加 --confirm-broad')
   }
   const expiresMs = parseExpires(flag('expires'))
-  const entries = storeEntries()
-  const entry = buildEntry({
-    kind,
-    ruleId,
-    file: flag('file').replace(/\\/g, '/').replace(/^\.\//, ''),
-    lineHint: Number(flag('line', String(proposal.line_hint ?? 0))),
-    fingerprint: kind === 'occurrence' ? fingerprint : '',
-    snippet: '',
-    reason,
-    source: 'agent-proposal',
-    evidence: String(proposal.evidence ?? ''),
-    expiresMs,
+  // 读-改-写 + 转正回执整体在跨进程锁内完成；commitFpEntry 可重入复用同一把锁。
+  const result = withLock(() => {
+    // 不许默默复活被停用的条目：commitFpEntry 在锁内重新 load 最新表后做防复活/预算。
+    const entry = buildEntry({
+      kind,
+      ruleId,
+      file: flag('file').replace(/\\/g, '/').replace(/^\.\//, ''),
+      lineHint: Number(flag('line', String(proposal.line_hint ?? 0))),
+      fingerprint: kind === 'occurrence' ? fingerprint : '',
+      snippet: '',
+      reason,
+      source: 'agent-proposal',
+      evidence: String(proposal.evidence ?? ''),
+      expiresMs,
+    })
+    const committed = commitFpEntry({ root, candidate: entry, now: Date.now() })
+    if (!committed.ok) return { ok: false, error: `拒绝新增：${committed.reason}` }
+    const stamp = appendPromotion({ root, proposalId, entryId: committed.entry.id, by })
+    if (!stamp.ok) return { ok: false, error: stamp.reason ?? '转正回执写入失败' }
+    return { ok: true, written: committed.entry, note: committed.note }
   })
-  const written = commit(
-    entries,
-    entry,
-    kind === 'rule' ? `注意：该条影响整个规则 ${ruleId}` : undefined,
-  )
-  const stamp = appendPromotion({ root, proposalId, entryId: written.id, by })
-  if (!stamp.ok) fail(stamp.reason ?? '转正回执写入失败')
+  if (!result.ok) fail(result.error)
+  const written = result.written
+  console.log(`已登记：${written.id}（${written.kind}${written.rule_id ? `｜${written.rule_id}` : ''}）`)
+  if (result.note) console.log(`预算：${result.note}`)
+  if (kind === 'rule') console.log(`注意：该条影响整个规则 ${ruleId}（所有文件里的该规则命中都不再过滤）`)
+  console.log('查看：node scripts/fp-entry.mjs list　　校验：node scripts/fp-entry.mjs verify')
   console.log(`提议 ${proposalId} 已转正为 ${written.id}（source=agent-proposal）。`)
 }
 

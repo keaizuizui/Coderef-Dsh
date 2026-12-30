@@ -1,6 +1,6 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.6.31** ｜ 判定层：**CodeRef 6.6.31** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.6.32** ｜ 判定层：**CodeRef 6.6.32** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
@@ -11,6 +11,14 @@
 - **新增实测支持 `dsh 0.4.0-rc.2`**：逐条对照 rc.2 新增官方中文升级指南（POSIX 上 `write` / `apply_patch` 新建文本文件权限由 `0600` 改为 `0644`，可通过 `umask 077` 收紧）与 0.4 系列破坏性变更，确认内核不违反 `L0-0005`；在官方 npm 发行版 `@deepseek-ai/dsh@0.4.0-rc.2` 真启动 web 宿主实测安装激活、两个 fiber 无报错、66 条 `coderef_*` 工具注册、侧栏 `client.js` 下发 200、画布路由 401/200。
 - **兼容区间精确放行单个候选版**：第五段新增 `>=0.4.0-rc.2 <0.4.0-rc.3`（根 `package.json`、两个插件包、lock、两份 README 同步），只放行已实测的 `0.4.0-rc.2`，未测的 `0.4.0-alpha.2` / `alpha.3` / `0.4.0` 与 `0.4.1-alpha.1` 仍拒绝；`host-range` / `host-version` 边界断言同步。
 - **升 0.4 前请备份**：0.4 线会把工作区存储升级为版本 3，升级后旧版 0.3 会拒绝读取。
+
+## 6.6.32 更新（残余风险收口：授权硬门 + 跨进程锁 + 评审守卫接入）
+
+- **授权硬门（#36 残余）**：新增 `context/user-notice.js`，pre-step 按会话记录最近 5 条真人用户消息（LRU 64 会话；只认 role=user 且 source.kind=user/无 source；空消息不覆盖旧记录）；`coderef_whitelist(action=add)` 与 `registerAgentAuthorizedFp` 双重校验：`user_authorization` 规范化空白后必须是最近用户消息之一的子串，缺记录/自编/过短/无会话一律拒绝且不写盘；工具描述与文档同步（不再是「只校验非空」。）
+- **fp-store 跨进程锁**：新增 `withFpLock`（`.lock` 独占创建 `wx`、50ms 重试默认 2s、陈旧锁按 mtime>30s 或 pid ESRCH 清理、同进程可重入、finally 释放）；`registerFpEntry`/`commitFpEntry` 与 `fp-entry.mjs add/disable/promote` 都在锁内重新读-改-写；4 个 CLI 并发写测试全部保留条目、无锁残留。
+- **评审角色守卫接入**：`index.js` 在 `roleGuardsEnabled` 分支注册 `createReviewerGuard`（默认仍关闭，不影响日常会话；roles 映射 reviewer 的会话拒绝 `coderef_whitelist(action=add)`、list 放行）；相关 guard 计数测试同步。
+- **Windows 链接逃逸测试**：`artifacts-route-edges` 用目录 junction 真实覆盖 intent 条目越界分支（A3/A3b，19 项不再 SKIP）；`collectIntent` 有越界跳过时降为 `partial/partial`；`whitelist-agent-add` 文件逃逸分支用 junction 回退并硬断言至少一种链接方式可用。
+- 回归：`whitelist-agent-add`（52）、`context-user-notice`（11）、`fp-store`（38，含锁 7）、`fp-lock-concurrency`（4）、`reviewer-guard`（13）、`roles`（17）、`artifacts-route-edges`（19）；内核 1092 passed / 32 skipped；宿主 189 文件同基线；UI 22 文件；doctor。
 
 ## 6.6.31 更新（第二轮 review 修复：白名单安全 + 成果页口径 + 记忆缓存）
 

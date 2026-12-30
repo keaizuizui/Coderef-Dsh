@@ -3,6 +3,8 @@
  *
  * 覆盖：
  *   A. intent 软链/junction 指向项目外 → 拒绝读取，不泄露外部标题/路径；指向项目内仍可用；
+ *      Windows 上用目录 junction 覆盖「intent 下 *.json 条目真实路径越界」（A3/A3b），
+ *      文件软链仅在支持的环境额外验证（A3c，失败按声明式 SKIP 并说明已被 junction 覆盖）；
  *   B. 状态口径统一为诚实 partial：report 占名目录、knowledge identity 坏 JSON/目录占名、
  *      memory 混合坏行/占名目录、intent 全坏 JSON、wiki 路径非目录/深度截断/坏 last-update、
  *      audit 超大文件（截断不谎称损坏，解析出部分也不冒充满分）、
@@ -58,8 +60,9 @@ function tryLinkFile(target, link) {
     symlinkSync(target, link, 'file')
     return 'file'
   } catch {
-    // 缺权限/平台不支持：调用方按 SKIP 处理（无断言依赖环境）。
-    console.log('SKIP: 当前环境无法创建文件软链（缺权限/平台限制）')
+    // 缺权限/平台不支持（如 Windows 未开开发者模式）：调用方按声明式 SKIP 处理，
+    // 同一「*.json 条目真实路径越界」分支已由目录 junction 用例 A3/A3b 实际覆盖。
+    console.log('SKIP: 当前环境无法创建文件软链（缺权限/平台限制），条目真实路径越界由目录 junction 用例覆盖')
     return ''
   }
 }
@@ -117,22 +120,85 @@ await check('A2. intent 软链指向项目内目录 → 仍允许读取', async 
   assert.equal(intent.items[0].label, '项目内规则')
 })
 
-await check('A3. intent 里的单个 *.json 软链指向项目外文件 → 跳过不读，不泄露外部内容', async () => {
+await check('A3. intent 里 *.json 条目经目录 junction 指向项目外目录 → 越界被拒，合法规则照读，不泄露外部内容', async () => {
   const root = makeTemp('coderef-edge-intent-file-')
   const outside = makeTemp('coderef-edge-outside-file-')
-  const secret = put(outside, 'secret.json', JSON.stringify({ id: 'EXT-FILE-SECRET', title: '外部文件机密标题' }))
+  put(outside, 'secret.json', JSON.stringify({ id: 'EXT-FILE-SECRET', title: '外部文件机密标题' }))
   put(root, 'intent/L0-ok.json', JSON.stringify({ id: 'L0-ok', title: '合法规则' }))
-  const type = tryLinkFile(secret, join(root, 'intent', 'evil.json'))
+  // Windows 无文件软链权限（EPERM），用目录 junction（无需管理员）占住 intent 下的 *.json 条目：
+  //   intent/evil.json -> outside（目录 junction，条目名符合 *.json 候选）
+  //   intent/linked    -> outside（普通名目录 junction，模拟「经链接路径读取 intent/linked/secret.json」）
+  // collectIntent 只枚举 intent 顶层的 *.json，并对每个候选做 realpath + insideRoot(dirReal)：
+  // evil.json 的真实路径落在 outside → 必走「越界跳过」分支；linked 不会被递归枚举，secret.json 读不到。
+  const evilType = tryLinkDir(outside, join(root, 'intent', 'evil.json'))
+  if (evilType === '') {
+    console.log('SKIP: 当前环境无法创建目录 junction/软链（缺权限），无法验证条目真实路径越界')
+    return
+  }
+  const linkedType = tryLinkDir(outside, join(root, 'intent', 'linked'))
+  assert.notEqual(linkedType, '', '目录 junction 可用时应能创建 intent/linked')
+  const intent = byId(collect(root), 'intent')
+  assert.deepEqual(intent.items.map(item => item.label), ['合法规则'], '只列出根内合法规则')
+  const serialized = JSON.stringify(intent)
+  assert.equal(serialized.includes('外部文件机密标题'), false, '不得泄露外部目录内 JSON 的标题')
+  assert.equal(serialized.includes('EXT-FILE-SECRET'), false, '不得泄露外部目录内 JSON 的 id')
+  assert.equal(serialized.includes('secret.json'), false, '不得把 intent/linked/secret.json 的外部文件名带进清单')
+  assert.equal(serialized.includes(outside.replace(/\\/g, '\\\\')), false, '不得回传外部目录路径')
+  const meta = metaMap(intent)
+  assert.match(meta['越界跳过'], /1 个条目真实路径跑出项目根，已拒绝读取/)
+  assert.equal(meta['规则数'], '1')
+  assert.match(intent.summary, /另有 1 个条目越界被拒绝/)
+  assert.equal(intent.relativePath, 'intent')
+  // 有越界条目被拒说明覆盖不完整：如实记 partial/partial，同时在 summary/meta 明示原因。
+  assert.equal(intent.status, 'partial')
+  assert.equal(intent.coverage, 'partial')
+})
+
+await check('A3b. intent 只有越界 junction 条目 → partial/partial 且拒绝读取，不泄露外部内容', async () => {
+  const root = makeTemp('coderef-edge-intent-only-outside-')
+  const outside = makeTemp('coderef-edge-outside-only-')
+  put(outside, 'secret.json', JSON.stringify({ id: 'EXT-ONLY-SECRET', title: '外部独占机密标题' }))
+  mkdirSync(join(root, 'intent'), { recursive: true })
+  const type = tryLinkDir(outside, join(root, 'intent', 'evil.json'))
   if (type === '') {
-    console.log('    (skip: 当前环境无权限创建文件软链)')
+    console.log('SKIP: 当前环境无法创建目录 junction/软链（缺权限），无法验证纯越界入口被拒')
     return
   }
   const intent = byId(collect(root), 'intent')
-  assert.equal(intent.items.some(item => item.label.includes('外部文件机密标题')), false)
-  assert.equal(JSON.stringify(intent).includes('EXT-FILE-SECRET'), false)
-  assert.match(metaMap(intent)['越界跳过'], /1 个条目/)
-  assert.equal(intent.status, 'partial', '有越界条目被拒时应 partial，且只统计可读的规则')
+  assert.equal(intent.status, 'partial', '只有越界条目时应 partial 而不是 ready/missing')
+  assert.equal(intent.coverage, 'partial')
+  assert.match(intent.summary, /拒绝读取/)
+  assert.match(intent.summary, /1 个/)
+  assert.match(intent.summary, /跑出了项目根/)
+  assert.deepEqual(intent.items, [])
+  const serialized = JSON.stringify(intent)
+  assert.equal(serialized.includes('外部独占机密标题'), false, '不得泄露外部 JSON 标题')
+  assert.equal(serialized.includes('EXT-ONLY-SECRET'), false, '不得泄露外部 rule id')
+  assert.equal(serialized.includes('secret.json'), false, '不得带出外部目录内文件名')
+  assert.equal(serialized.includes(outside.replace(/\\/g, '\\\\')), false, '不得回传外部目录路径')
+  assert.match(metaMap(intent)['读取失败'], /跑出项目根/)
+})
+
+await check('A3c. 额外：单个 *.json 文件软链指向项目外文件（仅支持文件软链的环境）→ 同样越界跳过不读', async () => {
+  const root = makeTemp('coderef-edge-intent-filelink-')
+  const outside = makeTemp('coderef-edge-outside-filelink-')
+  const secret = put(outside, 'secret.json', JSON.stringify({ id: 'EXT-LINK-SECRET', title: '外部软链机密标题' }))
+  put(root, 'intent/L0-ok.json', JSON.stringify({ id: 'L0-ok', title: '合法规则' }))
+  const type = tryLinkFile(secret, join(root, 'intent', 'evil.json'))
+  if (type === '') {
+    console.log('    (SKIP: 当前环境建不了文件软链，同一分支已由 A3/A3b 目录 junction 用例实际断言)')
+    return
+  }
+  const intent = byId(collect(root), 'intent')
+  assert.deepEqual(intent.items.map(item => item.label), ['合法规则'])
+  const serialized = JSON.stringify(intent)
+  assert.equal(serialized.includes('外部软链机密标题'), false)
+  assert.equal(serialized.includes('EXT-LINK-SECRET'), false)
+  assert.equal(serialized.includes(outside.replace(/\\/g, '\\\\')), false)
+  assert.match(metaMap(intent)['越界跳过'], /1 个条目真实路径跑出项目根，已拒绝读取/)
   assert.equal(metaMap(intent)['规则数'], '1')
+  assert.match(intent.summary, /另有 1 个条目越界被拒绝/)
+  assert.equal(intent.status, 'ready')
 })
 
 await check('A4. intent 路径存在但不是目录 → partial，不说成「还没有规则」', async () => {
