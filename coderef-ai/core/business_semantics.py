@@ -461,6 +461,9 @@ def analyze(project_path: str, use_llm: bool = True) -> dict:
             "handoffs": handoff_count,
             "value_nodes": sum(1 for r in rows if r["value_node"]),
             "excluded_non_business": excluded_count,
+            # 新内核的通用 basename 归类已按父目录上下文判定（_rule_haystack），
+            # 插件不需要再按 basename 一刀切降级（issue #35 复查）。
+            "ambiguous_basename_policy": "parent_context",
             "has_kg": bool(db),
         },
         "unknowns": unknowns,

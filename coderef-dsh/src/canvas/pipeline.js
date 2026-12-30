@@ -271,6 +271,11 @@ export async function generateBoard({ projectRoot, backend, args = {}, timeoutMs
   let semanticsForModel = semantics.semantics
   const excludedModules = []
   const ambiguousModules = []
+  // 新内核在 summary.ambiguous_basename_policy='parent_context' 里声明：通用
+  // basename（data/client）已按父目录上下文归类，父目录有业务语义时（如
+  // src/web/client → user_ui、src/storage/client → storage）不应再按 basename
+  // 一刀切降级；只有旧内核/无此标记时才走 JS 兜底（issue #35 复查）。
+  const kernelHandlesAmbiguous = semantics.semantics?.summary?.ambiguous_basename_policy === 'parent_context'
   if (mode === 'heuristic') {
     const nodes = (Array.isArray(semantics.semantics.nodes) ? semantics.semantics.nodes : []).map(node => {
       if (!isObject(node) || !nonEmpty(node.module)) return node
@@ -278,7 +283,8 @@ export async function generateBoard({ projectRoot, backend, args = {}, timeoutMs
         excludedModules.push(node.module)
         return { ...node, actor: 'unlabeled', stage: 'unlabeled', value_node: false }
       }
-      if (hasAmbiguousBasename(node.module) && (node.actor === 'user_ui' || node.actor === 'storage')) {
+      if (!kernelHandlesAmbiguous && hasAmbiguousBasename(node.module)
+          && (node.actor === 'user_ui' || node.actor === 'storage')) {
         ambiguousModules.push(node.module)
         return { ...node, actor: 'unlabeled', stage: 'unlabeled', value_node: false }
       }

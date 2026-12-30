@@ -296,4 +296,30 @@ await check('8. 直接渲染启发式模型（有回放）也保留横幅与草�
   assert.match(html, /id="play"/)
 })
 
+await check('9. 新内核声明 parent_context 后：有父目录上下文的 src/web/client 与 src/storage/client 不再被按 basename 降级', async () => {
+  const root = tempRoot()
+  writeSemantics(root, {
+    stages: [{ id: 'execute', name: '执行' }, { id: 'unlabeled', name: '未归类阶段' }],
+    actors: [
+      { id: 'user_ui', name: '用户界面' },
+      { id: 'storage', name: '数据存储' },
+      { id: 'unlabeled', name: '未归类' },
+    ],
+    nodes: [
+      { module: 'src/web/client', title: 'client', actor: 'user_ui', stage: 'execute', anchor: 'src/web/client.ts#L1', value_node: false },
+      { module: 'src/storage/client', title: 'client', actor: 'storage', stage: 'execute', anchor: 'src/storage/client.ts#L1', value_node: false },
+    ],
+    edges: [{ from: 'src/web/client', to: 'src/storage/client', handoff: true, cross_actor: true, cross_stage: false }],
+    summary: { ambiguous_basename_policy: 'parent_context' },
+    unknowns: [],
+  })
+  const result = await generateBoard({ projectRoot: root, backend: makeFakeBackend(), args: {} })
+  assert.equal(result.ok, true, result.error)
+  const model = JSON.parse(readFileSync(result.json_path, 'utf8'))
+  const cardsIn = id => model.cards.filter(card => card.board === id).map(card => card.module)
+  assert.ok(cardsIn('actor:user_ui').includes('src/web/client'), '父目录 web 提供业务上下文，用户界面的 client 不应被降级')
+  assert.ok(cardsIn('actor:storage').includes('src/storage/client'), '父目录 storage 提供业务上下文，数据存储的 client 不应被降级')
+  assert.doesNotMatch((result.notes || []).join('\n'), /只叫 data\/client/)
+})
+
 console.log(`\n${passed} checks passed`)

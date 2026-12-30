@@ -1,6 +1,6 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.6.27** ｜ 判定层：**CodeRef 6.6.27** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.6.28** ｜ 判定层：**CodeRef 6.6.28** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
@@ -11,6 +11,10 @@
 - **新增实测支持 `dsh 0.4.0-rc.2`**：逐条对照 rc.2 新增官方中文升级指南（POSIX 上 `write` / `apply_patch` 新建文本文件权限由 `0600` 改为 `0644`，可通过 `umask 077` 收紧）与 0.4 系列破坏性变更，确认内核不违反 `L0-0005`；在官方 npm 发行版 `@deepseek-ai/dsh@0.4.0-rc.2` 真启动 web 宿主实测安装激活、两个 fiber 无报错、66 条 `coderef_*` 工具注册、侧栏 `client.js` 下发 200、画布路由 401/200。
 - **兼容区间精确放行单个候选版**：第五段新增 `>=0.4.0-rc.2 <0.4.0-rc.3`（根 `package.json`、两个插件包、lock、两份 README 同步），只放行已实测的 `0.4.0-rc.2`，未测的 `0.4.0-alpha.2` / `alpha.3` / `0.4.0` 与 `0.4.1-alpha.1` 仍拒绝；`host-range` / `host-version` 边界断言同步。
 - **升 0.4 前请备份**：0.4 线会把工作区存储升级为版本 3，升级后旧版 0.3 会拒绝读取。
+
+## 6.6.28 更新（#35 复查：新内核 parent_context 声明不被 JS 兜底降级覆盖）
+
+- **启发式 basename 降级修正**：`business_semantics.py` 在 summary 声明 `ambiguous_basename_policy: "parent_context"`（新内核已按父目录上下文归类通用 basename）；`canvas/pipeline.js` 在此声明下不再按 basename 一刀切把 `src/web/client`（用户界面）、`src/storage/client`（数据存储）降为未标注；旧内核/无声明时仍走 JS 兜底。`canvas-heuristic-draft.mjs` 增至 9 项（新增父目录上下文保留用例）。
 
 ## 6.6.27 更新（review 修复 + 展示口径纠正）
 
