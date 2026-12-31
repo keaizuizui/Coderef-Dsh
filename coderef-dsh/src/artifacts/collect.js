@@ -20,6 +20,8 @@ import { closeSync, openSync, readSync, readdirSync, realpathSync, statSync } fr
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { listCanvases } from '../canvas/manifest.js'
+import { fingerprintFile } from '../report/evidence-fingerprint.js'
+import { shortSha } from '../report/claim-evidence.js'
 
 /** 固定的产物顺序（前端按这个顺序渲染，不依赖后端对象键顺序）。 */
 export const ARTIFACT_ORDER = Object.freeze([
@@ -1577,6 +1579,167 @@ function collectGovernance(ctx) {
   })
 }
 
+/* ------------------------------------------------------------------ *
+ * 成果血统（provenance，6.6.39 / 对标 RAGFlow 知识编译的「血缘 + 版本 + 新鲜度」）
+ *
+ * 纪律：
+ *   - 只写真实事实：生成方是固定标签（哪类产物由谁产出）；生成时间取产物文件
+ *     mtime，拿不到才退回 item.updatedAt，再没有就 null；
+ *   - `files` 最多 3 个，只登记真实存在且在项目根内的产物文件，指纹一律用
+ *     evidence-fingerprint 的 sha256（短 8 位），读不到就不写 fingerprint，不编；
+ *   - `stale` 只在有确定依据时才给 true/false；没有记录来源指纹就如实写
+ *     `'unknown'` 并给 note（与「结论—证据成对」同一口径：不知道就说不知道）；
+ *   - 缺失（missing）的成果不附 provenance（没有产物就没有血统）。
+ * ------------------------------------------------------------------ */
+
+/** 每类成果的生成方标签（固定可读）。 */
+const PROVENANCE_GENERATOR = {
+  'report-plain': 'report/plain-page（人话报告页生成器）',
+  audit: '内核审计 · audit_findings_*.json',
+  wiki: '内核 docs 任务（wiki_generator）',
+  canvas: '画布管线（.coderef/canvas）',
+  knowledge: '内核图谱/架构产物（arch identity / overview）',
+  memory: '梦与操作记忆（memory-episodes / DREAM / MEMORY）',
+  intent: '人写意图规则（intent/）',
+  governance: '治理台账与看板（governance）',
+}
+
+const PROVENANCE_MAX_FILES = 3
+
+/**
+ * 把一个探测结果/文件项归一成 provenance.files 里的一项；不存在/越界/目录 → null。
+ * 接受 probeFile 结果（rel/mtime/size/exists/isFile）或 walkMarkdown 项（abs/mtime/size）。
+ */
+function provenanceFile(ctx, entry) {
+  if (!entry || typeof entry !== 'object') return null
+  if (entry.exists === false || entry.isFile === false) return null
+  let rel = typeof entry.rel === 'string' && entry.rel.length > 0 ? entry.rel : ''
+  if (rel.length === 0 && typeof entry.abs === 'string' && entry.abs.length > 0) {
+    rel = relative(ctx.root, entry.abs).split(sep).join('/')
+  }
+  if (rel.length === 0 || rel.startsWith('..') || isAbsolute(rel)) return null
+  let fingerprint = null
+  let bytes = Number.isFinite(entry.size) ? entry.size : null
+  try {
+    const fp = fingerprintFile(ctx.root, rel)
+    if (fp.status === 'hashed') {
+      fingerprint = shortSha(fp.sha256)
+      if (bytes === null && Number.isFinite(fp.bytes)) bytes = fp.bytes
+    }
+  } catch { /* 读不到指纹就不写 fingerprint，不猜 */ }
+  return {
+    path: rel,
+    ...(fingerprint !== null ? { fingerprint } : {}),
+    ...(bytes !== null ? { bytes } : {}),
+    ...(Number.isFinite(entry.mtime) ? { mtime: entry.mtime } : {}),
+  }
+}
+
+/** 每类成果的「构成文件」候选（只做轻量探测，不读内容）。 */
+function provenanceFilesOf(ctx, id) {
+  try {
+    switch (id) {
+      case 'report-plain':
+        return [probeFile(ctx, ['.coderef', 'report', 'plain', 'index.html']), probeFile(ctx, ['.coderef', 'report', 'plain', 'index.md'])]
+      case 'audit': {
+        const newest = newestMatching(ctx, ['.coderef'], /^audit_findings_.*\.json$/)
+        return [newest.found, probeFile(ctx, ['.coderef', 'scorecard.json'])]
+      }
+      case 'wiki': {
+        const walk = walkMarkdown(ctx, ['docs', 'wiki'], { maxDepth: 2, maxFiles: 2 })
+        const update = probeFile(ctx, ['docs', 'wiki', '.last-update.json'])
+        return [...walk.files.slice(0, 2).map(f => ({ abs: f.abs, mtime: f.mtime, size: f.size })), update]
+      }
+      case 'canvas': {
+        const result = listCanvases({ projectRoot: ctx.root })
+        const files = Array.isArray(result?.files) ? result.files.slice(0, PROVENANCE_MAX_FILES) : []
+        return files.map(f => ({
+          rel: `.coderef/canvas/${f.file}`,
+          mtime: f.mtime,
+          size: f.size,
+        }))
+      }
+      case 'knowledge':
+        return [
+          probeFile(ctx, ['.coderef', 'arch', 'identity.json']),
+          probeFile(ctx, ['.coderef', 'project_overview.html']),
+          newestMatching(ctx, ['.coderef'], /^arch_.*\.html$/).found,
+        ]
+      case 'memory':
+        return [
+          probeFile(ctx, ['.coderef', 'dream', 'DREAM.md']),
+          probeFile(ctx, ['.coderef', 'dream', 'MEMORY.md']),
+          probeFile(ctx, ['.coderef', 'dsh', 'memory-episodes.jsonl']),
+        ]
+      case 'intent':
+        return [probeFile(ctx, ['intent', 'INTENT.md']), probeFile(ctx, ['intent', 'index.json'])]
+      case 'governance':
+        return [
+          probeFile(ctx, ['.coderef', 'governance.db']),
+          probeFile(ctx, ['.coderef', 'gov_board.html']),
+          probeFile(ctx, ['.coderef', 'retrofit', 'journal.json']),
+        ]
+      default:
+        return []
+    }
+  } catch {
+    return []
+  }
+}
+
+/**
+ * 过期判定：只在有确定依据时才给 true/false，否则 'unknown'。
+ * 当前唯一确定信号：人话报告页比「最新的审计结果」还旧 → 报告页已过期（true）。
+ */
+function provenanceStale(ctx, id) {
+  if (id === 'report-plain') {
+    try {
+      const html = probeFile(ctx, ['.coderef', 'report', 'plain', 'index.html'])
+      const audit = newestMatching(ctx, ['.coderef'], /^audit_findings_.*\.json$/)
+      if (html.exists === true && Number.isFinite(html.mtime) && audit.found && Number.isFinite(audit.found.mtime)
+        && audit.found.mtime > html.mtime) {
+        return { stale: true, note: '有比人话报告更新的审计结果（audit_findings 晚于报告页），报告页可能已过期' }
+      }
+    } catch { /* 判不了就按 unknown */ }
+  }
+  return {
+    stale: 'unknown',
+    note: '产物未记录来源指纹，无法自动判断是否过期；可用文件指纹复核产物是否被改动',
+  }
+}
+
+/** 给一组成果附上 provenance（不改原对象；缺失项不附）。 */
+function attachProvenance(ctx, artifacts) {
+  return artifacts.map(item => {
+    if (!item || typeof item !== 'object' || item.status === 'missing') return item
+    const id = typeof item.id === 'string' ? item.id : ''
+    const seen = new Set()
+    const files = []
+    for (const raw of provenanceFilesOf(ctx, id)) {
+      const f = provenanceFile(ctx, raw)
+      if (f === null || seen.has(f.path)) continue
+      seen.add(f.path)
+      files.push(f)
+      if (files.length >= PROVENANCE_MAX_FILES) break
+    }
+    const times = files.map(f => f.mtime).filter(value => Number.isFinite(value))
+    const generatedAt = times.length > 0
+      ? Math.max(...times)
+      : (Number.isFinite(item.updatedAt) ? item.updatedAt : null)
+    const { stale, note } = provenanceStale(ctx, id)
+    return {
+      ...item,
+      provenance: {
+        generator: PROVENANCE_GENERATOR[id] ?? '（未知生成方）',
+        generatedAt,
+        files,
+        stale,
+        note,
+      },
+    }
+  })
+}
+
 /**
  * 收集一个项目根下的 8 条成果记录。
  *
@@ -1619,7 +1782,7 @@ export function collectArtifacts({ projectRoot, intentDir = '' } = {}) {
     ['intent', '意图规则', 'human', () => collectIntent(ctx, intentDir)],
     ['governance', '治理台账', 'deterministic', () => collectGovernance(ctx)],
   ]
-  const artifacts = specs.map(([id, title, source, run]) => {
+  const collected = specs.map(([id, title, source, run]) => {
     try {
       return run()
     } catch (error) {
@@ -1637,6 +1800,8 @@ export function collectArtifacts({ projectRoot, intentDir = '' } = {}) {
       })
     }
   })
+  // 成果血统（6.6.39）：给有产物的条目附 provenance（生成方 / 产物文件指纹 / 是否过期）。
+  const artifacts = attachProvenance(ctx, collected)
   const counts = { ready: 0, partial: 0, draft: 0, missing: 0, total: artifacts.length }
   for (const item of artifacts) {
     if (item.status === 'ready') counts.ready += 1

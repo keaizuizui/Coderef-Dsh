@@ -1,10 +1,18 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.6.38** ｜ 判定层：**CodeRef 6.6.38** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.6.39** ｜ 判定层：**CodeRef 6.6.39** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
+
+## 6.6.39 更新（成果血统 provenance：生成方 / 产物指纹 / 是否过期）
+
+- **后端 `artifacts/collect.js`**：8 类成果中非 missing 的条目新增 `provenance`——`generator`（固定可读的生成方标签）、`generatedAt`（最新产物文件 mtime，拿不到退回 updatedAt）、`files`（最多 3 个真实存在的产物文件：`path` + `fingerprint`（复用证据指纹的 sha256 短 8 位）+ `bytes`/`mtime`）、`stale` 与 `note`。
+- **过期口径（不猜）**：只有「人话报告页比最新 `audit_findings_*.json` 更旧」才判 `stale: true`；其余一律 `'unknown'` 并写明「产物未记录来源指纹，无法自动判断是否过期」——不把「不知道」说成「未过期」。缺失（missing）的成果不附血统。
+- **侧栏「成果」页**：卡片新增血统块（生成方 / 来源指纹 / 是否过期；stale=true 用琥珀色提示「可能已过期」，unknown 如实写未知）；`normalizeProvenance` 只做白名单归一，缺失/畸形不画块、不编造；`lib/client.js` 重建。
+- 新增 `test/artifacts-provenance.mjs`（11 项：空项目不编血统 / 形状与指纹校验 / 报告旧于审计 → stale=true / 无记录 → unknown / 无审计可比 → unknown / 上限与自洽）与 UI `test/artifacts-provenance.mjs`（4 项：归一化 / 有血统渲染 / 无血统不画 / stale 与 unknown 口径）。
+- 回归：宿主 195 个测试文件、3191 项断言通过（4 项 Windows 既有失败与基线一致）；UI 23 个测试文件全过；内核未改；doctor 通过。
 
 ## 6.6.38 更新（工具按需暴露：toolPolicy full / core / auto）
 

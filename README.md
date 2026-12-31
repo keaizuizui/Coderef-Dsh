@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/banner.svg" alt="CodeRef 6.6.38 — 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单" width="100%">
+<img src="assets/banner.svg" alt="CodeRef 6.6.39 — 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单" width="100%">
 
 # CodeRef
 
@@ -8,7 +8,7 @@
 
 DeepSeek Harness（dsh）的常驻代码治理插件：回合结束它自己跑，结论在下一轮注入里等着。
 
-<a href="CHANGELOG.md"><img alt="version" src="https://img.shields.io/badge/version-6.6.38-1d4ed8"></a>
+<a href="CHANGELOG.md"><img alt="version" src="https://img.shields.io/badge/version-6.6.39-1d4ed8"></a>
 <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-LicenseRef--CodeRef--DSH-64748b"></a>
 <img alt="dsh engines" src="https://img.shields.io/badge/dsh_engines-0.2.3_~_0.4.0--rc.2-7c3aed">
 <img alt="node" src="https://img.shields.io/badge/Node-24-339933">
@@ -43,6 +43,7 @@ DeepSeek Harness（dsh）的常驻代码治理插件：回合结束它自己跑�
 ![右侧常驻栏「项目审计官」总览：四态卡 + 体检单指标 + 来源卡](assets/screenshot-1.png)
 
 - **顶部页签**：「总览 / 报告 / 成果 / 观察 / 画布」——总览看四态与指标，报告看四态明细与流程进度，成果看 8 类真实产物清单（已生成 / 部分可用 / 草稿 / 未生成，带口径、覆盖与边界说明），观察看对话观察与环境事实，画布看已生成画布列表。
+- **成果血统**（6.6.39）：成果卡片上列出生成方、产物文件的短指纹（sha256 前 8 位）与是否过期——能判才判（例如报告页比最新审计旧 → 「可能已过期」），判不了就写「未知」，不猜「未过期」。
 - **四态卡片**：常驻审计 / 人话报告 / 屎山治理 / 创新传播；每张卡片带状态词，点击展开来源与明细。创新传播来自真实 `inn` 检测器（0 缺口显示「扫描了 N 个文件，没发现传播缺口（0 处）」）。
 - **体检单与来源**：规范遵守率 / 跑偏率 / 返工率 / 验一次通过率做成指标 tile（不可算会明确标注）；「这些数字从哪来」列出四态注入、注入时间、统计范围与最近更新。
 - **提问栏**：输入框下方是 **「项目审计官」** 入口按钮，点一下打开 / 收起右侧面板。
@@ -312,11 +313,11 @@ node scripts/install-skills.mjs --force      # 覆盖本地改动，先备份成
 ## 可靠性
 
 - **工具面**：模型可见 **66 条**工具 = 60 条内核声明（`KERNEL_TOOL_SPECS` 实测）+ 6 条宿主侧工具；开启治理阶段门后 67 条。可选 `toolPolicy`：`full`（默认，全部工具不变）/ `core`（只暴露核心 14 条）/ `auto`（开了治理闭环或配了角色 → full，否则 core）；`writing` 方向仍为 0 条（6.6.38）。
-- **测试基线（6.6.38）**：内核 `pytest` **1097 项通过 / 32 项跳过**（1 项 Windows 本机路径分隔符既有失败）；宿主侧 **194 个测试文件、3174 项断言通过**（4 项 Windows 本机既有失败与基线一致）；UI 侧 **22 个测试文件**；发布前全链路自检（doctor）通过。数字随版本变化，以当次输出为准。
+- **测试基线（6.6.39）**：内核 `pytest` **1097 项通过 / 32 项跳过**（1 项 Windows 本机路径分隔符既有失败）；宿主侧 **195 个测试文件、3191 项断言通过**（4 项 Windows 本机既有失败与基线一致）；UI 侧 **23 个测试文件**；发布前全链路自检（doctor）通过。数字随版本变化，以当次输出为准。
 - **诚实门**：两类情况判 **FAIL 而非警告**——① 空跑（0 条发现却说「项目健康」）② 假绿（断言形同虚设）。缺基线时打 `SKIP` 并写明缺什么，不伪装 `PASS`。
 - **失败可追溯**：
   - 守卫拒绝全部落 `.coderef/audit_log/dsh-guard.jsonl`（规则号、标的、判据、出路）；
-  - 论断带**证据指纹**（被引用文件的 `sha256`，三态：current / stale / unproven），文件一改旧结论自动标过期；人话报告与架构身份证据引用按「结论—证据成对」渲染：定位附 8 位短指纹 + 新鲜度（`fresh` / `stale` / `missing` / `unproven`），无定位的标「未定位，只作线索」（6.6.36）；
+  - 论断带**证据指纹**（被引用文件的 `sha256`，三态：current / stale / unproven），文件一改旧结论自动标过期；人话报告与架构身份证据引用按「结论—证据成对」渲染：定位附 8 位短指纹 + 新鲜度（`fresh` / `stale` / `missing` / `unproven`），无定位的标「未定位，只作线索」（6.6.36）；成果清单每项附 `provenance`（生成方 / 产物文件短指纹 / 是否过期，判不了写 `unknown`，6.6.39）；
   - **证据门槛与熔断（6.6.37）**：审计没跑过 / 数据过期 / 发现全无定位时注入一行 `[证据不足]`（缺什么 + 下一步 `coderef_audit`，不编结论、不沉默），其余状态不打扰；门槛数据源连续失败 3 次熔断跳过 60 秒（冷却到期放 1 个探针），失败保旧行为、不丢证据；
   - 评分卡带**口径指纹**（`criteria_digest`），口径变了旧分数标「按旧口径、需重算」；
   - 人的签字必须来自确认门记录的 `answeredBy`，未接入确认门明确拒绝；
@@ -345,7 +346,7 @@ node scripts/install-skills.mjs --force      # 覆盖本地改动，先备份成
 
 ## 为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.38。** 5.X 已于 2026-11-16 封板，最终版 5.21.22；5.X 的公开仓在 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
+> **当前版本 6.6.39。** 5.X 已于 2026-11-16 封板，最终版 5.21.22；5.X 的公开仓在 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
 
 5.X 对真实大型遗留工程做了完整实测，暴露出三条**交付形态本身**的限制——修代码修不掉：
 

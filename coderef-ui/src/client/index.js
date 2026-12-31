@@ -247,6 +247,8 @@ export const ASSISTANT_CSS = `
 .coderef-artifacts__time[data-has-time="false"]{font-style:italic}
 .coderef-artifacts__card-summary{font-size:12px;line-height:1.55;color:var(--cr-text);word-break:break-word}
 .coderef-artifacts__path{font-size:10.5px;line-height:1.45;color:var(--cr-faint);word-break:break-all}
+.coderef-artifacts__provenance{font-size:10.5px;line-height:1.55;color:#64748b;border-left:2px solid var(--cr-line);padding-left:8px;display:flex;flex-direction:column;gap:1px;min-width:0;word-break:break-word}
+.coderef-artifacts__provenance[data-stale="true"]{border-left-color:#d97706;color:#92400e}
 .coderef-artifacts__meta{display:flex;flex-wrap:wrap;gap:4px;min-width:0}
 .coderef-artifacts__meta-item{font-size:10.5px;line-height:1.5;padding:1px 6px;border-radius:6px;background:var(--cr-soft);border:1px solid var(--cr-line);color:#475569;word-break:break-word;max-width:100%}
 .coderef-artifacts__meta-item b{font-weight:600;color:var(--cr-muted);margin-right:4px}

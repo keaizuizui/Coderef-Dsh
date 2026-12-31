@@ -66,6 +66,11 @@ const COPY = {
   'artifacts.generatedAt': '清单时间：{at}',
   'artifacts.updatedAt': '更新时间：{at}',
   'artifacts.noTime': '还没有时间',
+  'artifacts.provGenerator': '生成方：{name}',
+  'artifacts.provFingerprint': '来源指纹：{file} · {fp}',
+  'artifacts.provStaleTrue': '是否过期：可能已过期（{note}）',
+  'artifacts.provStaleFalse': '是否过期：未过期',
+  'artifacts.provStaleUnknown': '是否过期：未知（{note}）',
   'artifacts.statusReady': '已生成',
   'artifacts.statusPartial': '部分可用',
   'artifacts.statusDraft': '草稿·待确认',
@@ -189,6 +194,34 @@ function normalizeActions(raw) {
 }
 
 /**
+ * 规范化成果血统（provenance，6.6.39 / 后端 `collect.js` 给出）：
+ *   - generator / generatedAt / files[{path,fingerprint}] / stale('true'|'false'|'unknown') / note；
+ *   - 缺失或不合法 → null（界面不画血统块，也不编造）；未知的 stale 不往好里猜成「未过期」。
+ * @param {unknown} raw
+ */
+export function normalizeProvenance(raw) {
+  if (!isObject(raw)) return null
+  const generator = nonEmpty(raw.generator) ? raw.generator.trim() : ''
+  const generatedAt = typeof raw.generatedAt === 'number' && Number.isFinite(raw.generatedAt) && raw.generatedAt > 0
+    ? raw.generatedAt
+    : null
+  const stale = raw.stale === true ? 'true' : raw.stale === false ? 'false' : 'unknown'
+  const note = nonEmpty(raw.note) ? raw.note.trim() : ''
+  const files = []
+  if (Array.isArray(raw.files)) {
+    for (const item of raw.files) {
+      if (!isObject(item) || files.length >= 3) continue
+      const path = nonEmpty(item.path) ? item.path.trim() : ''
+      if (path.length === 0) continue
+      const fingerprint = nonEmpty(item.fingerprint) ? item.fingerprint.trim() : ''
+      files.push({ path, fingerprint })
+    }
+  }
+  if (generator.length === 0 && files.length === 0) return null
+  return { generator, generatedAt, files, stale, note }
+}
+
+/**
  * 规范化成果清单：只保留真实条目，保持接口返回顺序（不重排、不补条目）。
  * 缺 id/title 的对象丢弃；状态/口径不在白名单里就标「未标明」，不往好里猜。
  * @param {unknown} raw
@@ -220,6 +253,7 @@ export function normalizeArtifacts(raw) {
       meta: normalizeMeta(item.meta),
       items: normalizeItems(item.items),
       actions: normalizeActions(item.actions),
+      provenance: normalizeProvenance(item.provenance),
     })
   }
   return out
@@ -417,6 +451,27 @@ function renderCard(artifact, { t, onOpen, onAsk, onSwitchTab }) {
       'data-has-time': when.length > 0 ? 'true' : 'false',
     }, when.length > 0 ? t('artifacts.updatedAt', { at: when }) : t('artifacts.noTime')),
   ]
+  if (artifact.provenance !== null && artifact.provenance !== undefined) {
+    const prov = artifact.provenance
+    const lines = []
+    if (prov.generator.length > 0) lines.push(t('artifacts.provGenerator', { name: prov.generator }))
+    for (const file of prov.files) {
+      if (file.fingerprint.length > 0) lines.push(t('artifacts.provFingerprint', { file: file.path, fp: file.fingerprint }))
+    }
+    lines.push(
+      prov.stale === 'true'
+        ? t('artifacts.provStaleTrue', { note: prov.note })
+        : prov.stale === 'false'
+          ? t('artifacts.provStaleFalse')
+          : t('artifacts.provStaleUnknown', { note: prov.note }),
+    )
+    children.push(
+      h('div', {
+        className: 'coderef-artifacts__provenance',
+        'data-stale': prov.stale,
+      }, ...lines.map((line, index) => h('div', { key: `prov:${index}` }, line))),
+    )
+  }
   if (artifact.summary.length > 0) {
     children.push(h('div', { className: 'coderef-artifacts__card-summary' }, artifact.summary))
   }
