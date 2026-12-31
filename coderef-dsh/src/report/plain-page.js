@@ -29,6 +29,7 @@ import * as nodeFs from 'node:fs'
 import { join } from 'node:path'
 
 import { assemblePlainReports } from './assemble.js'
+import { attachClaimEvidence } from './claim-evidence.js'
 import { createFpMatcher } from './fp-store.js'
 
 /** 报告页相对于项目根的位置（侧栏要指它，所以路径是契约）。 */
@@ -221,7 +222,9 @@ export function createPlainReportWriter({ projectRoot, probe, chains, archData, 
     }
     try {
       assembled = assemblePlainReports({
-        findings,
+        // 结论—证据成对（6.6.36）：报告生成时按当前生效根给每条 finding 配证据指针
+        // （文件指纹 + 新鲜度），渲染器只读不算；没有可定位文件的标「未定位，只作线索」。
+        findings: attachClaimEvidence(base, findings),
         // confirm 策略：auto 下报告不写「需要你拍板」，改说「我按判定处理」。
         // 这一句必须传进去，否则报告页会一边说「不用你管」一边说「等你拍板」。
         askHuman: arch.askHuman !== false,

@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/banner.svg" alt="CodeRef 6.6.35 — 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单" width="100%">
+<img src="assets/banner.svg" alt="CodeRef 6.6.36 — 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单" width="100%">
 
 # CodeRef
 
@@ -8,7 +8,7 @@
 
 DeepSeek Harness（dsh）的常驻代码治理插件：回合结束它自己跑，结论在下一轮注入里等着。
 
-<a href="CHANGELOG.md"><img alt="version" src="https://img.shields.io/badge/version-6.6.35-1d4ed8"></a>
+<a href="CHANGELOG.md"><img alt="version" src="https://img.shields.io/badge/version-6.6.36-1d4ed8"></a>
 <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-LicenseRef--CodeRef--DSH-64748b"></a>
 <img alt="dsh engines" src="https://img.shields.io/badge/dsh_engines-0.2.3_~_0.4.0--rc.2-7c3aed">
 <img alt="node" src="https://img.shields.io/badge/Node-24-339933">
@@ -118,7 +118,7 @@ DeepSeek Harness（dsh）的常驻代码治理插件：回合结束它自己跑�
 
 - **三级自动降噪**：白名单精准抑制已知误报 → 规则过滤常见噪声（哈希、配置 URL）→ 邻行去重 + 爆发式合并。5.X 在真实项目实测：一次审计从 873 条噪声收敛到 79 条（约 91% 降幅），6.X 沿用同一套规则。
 - **已知误报单独列**：默认摘要首行是「共 N 条发现（可行动 X + 已知误报 Y）」，明细一条不删；误报登记可由人用脚本登记，也可由 AI 在用户明确授权后经 `coderef_whitelist(action=add)` 登记（`user_authorization` 必须是用户本会话最近消息中的原话片段，宿主核对；同时写授权原文/操作者/会话审计，无授权或编造拒绝）；按期失效，回归门守住预算。
-- **人话报告四类**：架构 / 技术 / 流程 / 创新，规则→人话靠确定性映射，不靠模型编；侧栏四态卡片是摘要入口，完整报告在 `.coderef/report/plain/index.html`。
+- **人话报告四类**：架构 / 技术 / 流程 / 创新，规则→人话靠确定性映射，不靠模型编；侧栏四态卡片是摘要入口，完整报告在 `.coderef/report/plain/index.html`。每条问题的「定位」附**证据指纹**（sha256 前 8 位）与新鲜度（fresh / stale / missing / unproven）；没有可定位文件的明确写「未定位，只作线索」，不当作已核实的结论（6.6.36）。
 
 ### 3. 意图守卫：把「说过的规矩」变成会拒绝的闸
 
@@ -311,11 +311,11 @@ node scripts/install-skills.mjs --force      # 覆盖本地改动，先备份成
 ## 可靠性
 
 - **工具面**：模型可见 **66 条**工具 = 60 条内核声明（`KERNEL_TOOL_SPECS` 实测）+ 6 条宿主侧工具；开启治理阶段门后 67 条。
-- **测试基线（6.6.35）**：内核 `pytest` **1097 项通过 / 32 项跳过**（1 项 Windows 本机路径分隔符既有失败）；宿主侧 **191 个测试文件、3127 项断言通过**（4 项 Windows 本机既有失败与基线一致）；UI 侧 **22 个测试文件**；发布前全链路自检（doctor）通过。数字随版本变化，以当次输出为准。
+- **测试基线（6.6.36）**：内核 `pytest` **1097 项通过 / 32 项跳过**（1 项 Windows 本机路径分隔符既有失败）；宿主侧 **192 个测试文件、3145 项断言通过**（4 项 Windows 本机既有失败与基线一致）；UI 侧 **22 个测试文件**；发布前全链路自检（doctor）通过。数字随版本变化，以当次输出为准。
 - **诚实门**：两类情况判 **FAIL 而非警告**——① 空跑（0 条发现却说「项目健康」）② 假绿（断言形同虚设）。缺基线时打 `SKIP` 并写明缺什么，不伪装 `PASS`。
 - **失败可追溯**：
   - 守卫拒绝全部落 `.coderef/audit_log/dsh-guard.jsonl`（规则号、标的、判据、出路）；
-  - 论断带**证据指纹**（被引用文件的 `sha256`，三态：current / stale / unproven），文件一改旧结论自动标过期；
+  - 论断带**证据指纹**（被引用文件的 `sha256`，三态：current / stale / unproven），文件一改旧结论自动标过期；人话报告与架构身份证据引用按「结论—证据成对」渲染：定位附 8 位短指纹 + 新鲜度（`fresh` / `stale` / `missing` / `unproven`），无定位的标「未定位，只作线索」（6.6.36）；
   - 评分卡带**口径指纹**（`criteria_digest`），口径变了旧分数标「按旧口径、需重算」；
   - 人的签字必须来自确认门记录的 `answeredBy`，未接入确认门明确拒绝；
   - `docs-claims.json` 里每条「已做到」都挂了证据文件 + 必须包含的字符串，对不上测试直接判「不可信声明」；
@@ -343,7 +343,7 @@ node scripts/install-skills.mjs --force      # 覆盖本地改动，先备份成
 
 ## 为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.35。** 5.X 已于 2026-11-16 封板，最终版 5.21.22；5.X 的公开仓在 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
+> **当前版本 6.6.36。** 5.X 已于 2026-11-16 封板，最终版 5.21.22；5.X 的公开仓在 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
 
 5.X 对真实大型遗留工程做了完整实测，暴露出三条**交付形态本身**的限制——修代码修不掉：
 

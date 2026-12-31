@@ -1,10 +1,17 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.6.35** ｜ 判定层：**CodeRef 6.6.35** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.6.36** ｜ 判定层：**CodeRef 6.6.36** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
+
+## 6.6.36 更新（结论—证据成对：claim + 证据指针）
+
+- **人话报告每条问题补证据指针**：`plain-page.js` 生成报告时按当前生效根给每条 finding 附带 `claimEvidence`（新模块 `report/claim-evidence.js`，复用 `evidence-fingerprint.js` 的 sha256 指纹，不另造哈希）：有文件 → 「定位」行追加 `证据 sha256:xxxxxxxx · fresh`；文件没了/越界/读不到 → `missing` / `unproven`；没有可定位文件的写一行「证据：未定位（只作线索，不当作已核实的结论）」。渲染器（`tech-plain.js`）只读不算、保持纯函数；旧调用方（没有 `claimEvidence` 字段）输出逐字不变。
+- **注入里的可定位结论补指纹**：架构身份证据引用（`renderArchitectureIdentity`，注入里少数自带 file:line 的结论）在 `projectRoot` 可用时附 `［sha256:xxxxxxxx · fresh］`；读不到时保持原样或标 `missing`，不编造。其余注入内容继续遵守既有口径「只报类别与件数，要细节回工具」，不新列文件名。
+- 新增 `test/claim-evidence.mjs`（17 项：短指纹与定位解析、`evidenceOf` 四态、记录指纹比对出 stale、项目根外 unproven、预算裁剪、报告与注入真实接线、无字段时输出不变）。
+- 回归：宿主 192 个测试文件、3145 项断言通过（4 项 Windows 既有失败与基线一致）；内核 / UI 未改；doctor 通过。
 
 ## 6.6.35 更新（适配 dsh-skill-center 工作方向开关：#38）
 

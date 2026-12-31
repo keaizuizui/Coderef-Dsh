@@ -31,6 +31,7 @@ import {
   isKnownFalsePositiveRule,
   ruleIdOfTitle,
 } from './known-false-positives.js'
+import { evidenceTag } from './claim-evidence.js'
 
 export { KNOWN_FALSE_POSITIVES } from './known-false-positives.js'
 
@@ -589,9 +590,21 @@ function renderFindingBlock(finding, index, matcher = null) {
   if (info.ruleId) meta.push(`规则 ${info.ruleId}`)
   const loc = locationOf(finding)
   if (loc) meta.push(`位置 \`${loc}\``)
+  // 结论—证据成对（6.6.36）：调用方在生成报告时把证据指针挂在 finding.claimEvidence
+  // 上（有文件=对象，无文件=null，未计算=字段不存在）。渲染器只读不算，保持纯函数。
+  // 没有 claimEvidence 字段（旧调用方/纯文本测试）时输出与之前逐字一致。
+  const claimEvidence = Object.prototype.hasOwnProperty.call(finding, 'claimEvidence')
+    ? finding.claimEvidence
+    : undefined
+  if (claimEvidence !== null && claimEvidence !== undefined && typeof claimEvidence === 'object') {
+    meta.push(`证据 ${evidenceTag(claimEvidence)}`)
+  }
   const count = Number(finding.count)
   if (Number.isFinite(count) && count > 1) meta.push(`共 ${Math.trunc(count)} 处`)
   if (meta.length > 0) lines.push(`- **定位**：${meta.join(' · ')}`)
+  if (claimEvidence === null) {
+    lines.push('- **证据**：未定位（没有可定位的文件，只作线索，不当作已核实的结论）')
+  }
   if (info.detail) lines.push(`- **实际触发**：${ensureStop(info.detail)}`)
   lines.push(`- **风险**：${info.risk}`)
   lines.push(`- **建议动作**：${info.action}`)

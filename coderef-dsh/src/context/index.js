@@ -26,6 +26,7 @@ import { join } from 'node:path'
 import { auditClaims, partitionClaims, renderClaimSummary } from '../dream/claims.js'
 import { createNoteLifecycle } from '../dream/lifecycle.js'
 import { digestHash, renderDigest } from '../intent/compile.js'
+import { evidenceOf, evidenceTag } from '../report/claim-evidence.js'
 import { renderTurnChanges } from '../observation/trace.js'
 import { latestUserText, recordUserNotice } from './user-notice.js'
 import { isProjectRelated, normalizeInjectMode } from './relevance.js'
@@ -270,7 +271,8 @@ function oneLine(value) {
  * @param {unknown} identity
  * @returns {string}
  */
-export function renderArchitectureIdentity(identity) {
+export function renderArchitectureIdentity(identity, options = {}) {
+  const projectRoot = typeof options?.projectRoot === 'string' ? options.projectRoot : ''
   const items = Array.isArray(identity)
     ? identity.filter(item => item !== null && typeof item === 'object' && !Array.isArray(item))
     : []
@@ -300,8 +302,16 @@ export function renderArchitectureIdentity(identity) {
         })
       }
     }
+    // 结论—证据成对（6.6.36）：架构身份是注入里少数自带定位的结论，给每条证据引用
+    // 补短指纹 + 新鲜度（数据与报告共用 claim-evidence 的 evidenceOf）。
+    // 没传 projectRoot（旧调用/测试）时输出与之前逐字一致。
     const shown = refs.slice(0, 3)
-      .map(ref => `${ref.file}:${ref.line} ${ref.sym}`.trim())
+      .map(ref => {
+        const base = `${ref.file}:${ref.line} ${ref.sym}`.trim()
+        if (base.length <= 1 || projectRoot.length === 0) return base
+        const evidence = evidenceOf(projectRoot, { file: ref.file, line: ref.line })
+        return evidence === null ? base : `${base}［${evidenceTag(evidence)}］`
+      })
       .filter(text => text.length > 1)
       .join('；')
     const name = oneLine(item.class_name ?? item.name) || '(未命名副本组)'
@@ -675,7 +685,13 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
       let architectureLine = ''
       if (readArchitecture !== undefined) {
         try {
-          architectureLine = renderArchitectureIdentity(await readArchitecture(session))
+          let archRoot = ''
+          try {
+            archRoot = typeof projectRoot === 'function' ? projectRoot() : ''
+          } catch {
+            archRoot = ''
+          }
+          architectureLine = renderArchitectureIdentity(await readArchitecture(session), { projectRoot: archRoot })
         } catch {
           architectureLine = '[架构身份] 读取失败'
         }
