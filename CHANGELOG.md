@@ -1,16 +1,19 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.6.34** ｜ 判定层：**CodeRef 6.6.34** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.6.35** ｜ 判定层：**CodeRef 6.6.35** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
 
-## 6.6.25 更新（真宿主实测适配 dsh 0.4.0-rc.2）
+## 6.6.35 更新（适配 dsh-skill-center 工作方向开关：#38）
 
-- **新增实测支持 `dsh 0.4.0-rc.2`**：逐条对照 rc.2 新增官方中文升级指南（POSIX 上 `write` / `apply_patch` 新建文本文件权限由 `0600` 改为 `0644`，可通过 `umask 077` 收紧）与 0.4 系列破坏性变更，确认内核不违反 `L0-0005`；在官方 npm 发行版 `@deepseek-ai/dsh@0.4.0-rc.2` 真启动 web 宿主实测安装激活、两个 fiber 无报错、66 条 `coderef_*` 工具注册、侧栏 `client.js` 下发 200、画布路由 401/200。
-- **兼容区间精确放行单个候选版**：第五段新增 `>=0.4.0-rc.2 <0.4.0-rc.3`（根 `package.json`、两个插件包、lock、两份 README 同步），只放行已实测的 `0.4.0-rc.2`，未测的 `0.4.0-alpha.2` / `alpha.3` / `0.4.0` 与 `0.4.1-alpha.1` 仍拒绝；`host-range` / `host-version` 边界断言同步。
-- **升 0.4 前请备份**：0.4 线会把工作区存储升级为版本 3，升级后旧版 0.3 会拒绝读取。
+- **可选服务 `workDirection`（#38）**：新增 `src/work-direction.js`。宿主（如 `dsh-skill-center`）可通过 Cordis 服务 `workDirection`（`get()` 返回 `coding` / `writing` / `all`；可选 `isProgramming()` 返回布尔值，给了就以它为准；可选 `onChange(listener)` 订阅）或事件 `work-direction/change` 告知当前工作方向；也可在插件配置里写静态 `workDirection` 兜底（不设=按 `coding` 处理，非法值告警并回退）。
+- **非编程方向（`writing`）下整体停用**：经网关登记的全部模型可见工具（8 类注册点）与守卫（13 处：写守卫/角色守卫/人闸/参数判据）逐个调用宿主 disposer 注销，停用期间的新注册只缓存；`agent/pre-step` 整段跳过（0 字节注入，不调用任何 reader、不消费 trace 本轮变更、不占 oncePerTurn）；`autoAuditOn` 同时关闭。`recordUserNotice` 仍在门之前记录用户消息。
+- **切回即恢复**：`coding` / `all`（或 `isProgramming()===true`）时按原注册顺序重新登记，工具集合/顺序与守卫数量与初始一致；服务缺失、未知方向或读取失败保持现状（active）并只提醒一次，向后兼容旧宿主；无服务时行为与 6.6.34 完全一致。
+- **边界（如实说明）**：运行时撤销依赖 DSH 0.4 `ctx.tools.register/guard` 返回的 disposer；本机只在 mock 宿主验证了注销/重挂与 pre-step 0 字节，尚未在真实 DSH 0.4 活跃会话里验证「下一轮模型请求的工具 schema 是否实时消失」；`writing` 期间 resident/graph/dream 后台循环与三条只读 HTTP 路由未额外关闭（非模型可见）。
+- **仓库治理**：新增 `.github/workflows/pr-policy.yml`——外部 PR（非 OWNER/MEMBER/COLLABORATOR）自动评论「只接受 issue」并关闭，引导改开 issue；不检出 PR 代码。
+- 新增 `test/work-direction.mjs`（22 项：无服务/各方向/`isProgramming` 优先/onChange/事件/静态兜底/非法与未知方向/异常隔离/迟到服务/pre-step 0 字节/真实 `apply()` 下工具=0、守卫=0 与切回恢复）。回归：宿主 191 个测试文件、3127 项断言通过（4 项 Windows 既有失败与基线一致）；内核 1097 passed / 32 skipped（1 项 Windows 既有路径分隔符失败）；UI 22 文件全过；doctor。
 
 ## 6.6.34 更新（上下文注入按回合相关性克制，实测反馈）
 
@@ -71,6 +74,12 @@
 - **#34 创新传播改用真实 `inn` 检测器**：四态 innovation 来自 `coderef_scan(tool="inn")`（支持后台任务轮询与限频），0 缺口显示 0 项正常、未运行/失败显示无法判断，不再拿 audit findings.suggestion 数量冒充；`stateDetail.innovation` 带 `at/scope/gaps/items/tool` 明细。新增 `innovation-real-source`（11 项）。
 - **#35 业务画布启发式收口**：无 `target_arch`、0 候选、0 箭头、无回放时直接拒绝生成（返回原因与下一步）而不伪装正常画布；仍可出图的启发式场景强制标注「草稿 · 不可用」并禁用路径回放；`business_semantics` 启发式排除 `skills/**/assets/**`、docs、tests、templates、playwright 等非业务模块，卡片不再把模块名当业务动作。保留现有业务画布视觉风格。新增 `canvas-heuristic-draft`（8 项）与内核 `test_business_semantics_heuristic`（4 项）。
 - **门面整理**：README 重写为面向用户的 443 行结构（banner/徽章/亮点表/真实截图/快速上手/适合与不适合/可靠性/FAQ）；历史更新全部拆到本 `CHANGELOG.md`；新增 `assets/banner.svg`、`assets/architecture.svg`。
+
+## 6.6.25 更新（真宿主实测适配 dsh 0.4.0-rc.2）
+
+- **新增实测支持 `dsh 0.4.0-rc.2`**：逐条对照 rc.2 新增官方中文升级指南（POSIX 上 `write` / `apply_patch` 新建文本文件权限由 `0600` 改为 `0644`，可通过 `umask 077` 收紧）与 0.4 系列破坏性变更，确认内核不违反 `L0-0005`；在官方 npm 发行版 `@deepseek-ai/dsh@0.4.0-rc.2` 真启动 web 宿主实测安装激活、两个 fiber 无报错、66 条 `coderef_*` 工具注册、侧栏 `client.js` 下发 200、画布路由 401/200。
+- **兼容区间精确放行单个候选版**：第五段新增 `>=0.4.0-rc.2 <0.4.0-rc.3`（根 `package.json`、两个插件包、lock、两份 README 同步），只放行已实测的 `0.4.0-rc.2`，未测的 `0.4.0-alpha.2` / `alpha.3` / `0.4.0` 与 `0.4.1-alpha.1` 仍拒绝；`host-range` / `host-version` 边界断言同步。
+- **升 0.4 前请备份**：0.4 线会把工作区存储升级为版本 3，升级后旧版 0.3 会拒绝读取。
 
 ---
 

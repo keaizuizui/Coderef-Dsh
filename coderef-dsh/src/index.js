@@ -21,6 +21,7 @@ import { createBackend } from './backend/client.js'
 import { createMissingKernelBackend, resolveKernelHome } from './backend/kernel-home.js'
 import { sessionKey } from './guards/deny.js'
 import { createPreStepHandler, renderBansFromIntentSet } from './context/index.js'
+import { createWorkDirectionGate } from './work-direction.js'
 import { readDream } from './dream/read.js'
 import { createDreamProducer, producerGates } from './resident/dream-producer.js'
 import { createCapabilityProbe } from './health/capability.js'
@@ -336,7 +337,14 @@ export async function apply(ctx, config = {}) {
   /** 运行时策略：左侧配置页保存后原地更新，下面所有判断都读这个对象（动态生效）。 */
   const runtime = { confirm: cfg.confirm, auditAuto: cfg.auditAuto }
   const askHuman = () => needsHumanConfirm(runtime.confirm)
-  const autoAuditOn = () => shouldAutoAudit(runtime.auditAuto)
+  /**
+   * 工作方向网关（issue #38）：在下面 `log` 就绪且插件未被禁用时创建。
+   * 声明在这里是为了让 autoAuditOn 能读到它（调用点都在创建之后）。
+   * @type {ReturnType<typeof createWorkDirectionGate> | null}
+   */
+  let directionGate = null
+  // 方向为非编程（writing）时自动审计一并停掉：停用期间不该还在后台替用户扫代码。
+  const autoAuditOn = () => shouldAutoAudit(runtime.auditAuto) && (directionGate === null || directionGate.active())
 
   /** @type {ReturnType<typeof createTaskQueue> | null} 默认不启用，opt-in 才创建 */
   let taskQueue = null
@@ -503,6 +511,17 @@ export async function apply(ctx, config = {}) {
     if (typeof ctx.get === 'function') return
     return { taskQueue: null, taskQueueEnabled: false, assertClaimed: undefined }
   }
+
+  // 工作方向（issue #38）：宿主 dsh-skill-center 通过可选服务 `workDirection` 告知当前方向。
+  // 非编程方向（writing）下 CodeRef 整体停用——工具与守卫都经网关登记，停用时逐个调用宿主
+  // 返回的 disposer 注销、停用期间的新登记只缓存；切回 coding/all 时按原注册顺序重挂。
+  // 服务缺失时退回 options.workDirection（默认 coding），行为与接入前完全一致。
+  // 必须建在下面第一处守卫登记之前：所有 ctx.tools.register / ctx.tools.guard 都走它。
+  directionGate = createWorkDirectionGate({ ctx, options, log })
+  /** 经工作方向网关登记工具（返回是否已真正注册到宿主）。 */
+  const registerTool = definition => directionGate.registerTool(definition)
+  /** 经工作方向网关登记守卫（返回是否已真正注册到宿主）。 */
+  const registerGuard = guard => directionGate.registerGuard(guard)
 
   /** The live set. Guards are synchronous, so this must never await. */
   let current = { dir: intentDir, missing: true, records: [], active: [], byId: new Map(), proposals: 0 }
@@ -730,10 +749,10 @@ export async function apply(ctx, config = {}) {
     return result
   }
 
-  ctx.tools.guard(guarded(createIntentAssetGuard({ patterns: () => protectedPatterns, allow: () => proposalPatterns, projectRoot: () => projectRoot, trace })))
-  ctx.tools.guard(guarded(createIntentGuard({ intentSet: () => current, projectRoot: () => projectRoot, trace })))
-  ctx.tools.guard(guarded(createImportGuard({ intentSet: () => current, projectRoot: () => projectRoot, trace })))
-  ctx.tools.guard(guarded(createChangeGuard({
+  registerGuard(guarded(createIntentAssetGuard({ patterns: () => protectedPatterns, allow: () => proposalPatterns, projectRoot: () => projectRoot, trace })))
+  registerGuard(guarded(createIntentGuard({ intentSet: () => current, projectRoot: () => projectRoot, trace })))
+  registerGuard(guarded(createImportGuard({ intentSet: () => current, projectRoot: () => projectRoot, trace })))
+  registerGuard(guarded(createChangeGuard({
     projectRoot: () => projectRoot,
     mode: options.changeGuard ?? 'all',
     trace,
@@ -741,7 +760,7 @@ export async function apply(ctx, config = {}) {
     // CHANGE-01～05 这些启发式软门不拦；未配角色体系时恒为 false，行为不变。
     isHuman: exec => mappedRoleFor(exec) === 'human',
   })))
-  if (options.shellGuard !== false) ctx.tools.guard(guarded(createShellGuard({ intentSet: () => current, trace })))
+  if (options.shellGuard !== false) registerGuard(guarded(createShellGuard({ intentSet: () => current, trace })))
 
   // Kernel bridge. Constructing it never spawns anything; the first call does.
   // A missing runtime therefore costs one unavailable tool, not a failed boot.
@@ -1163,8 +1182,10 @@ export async function apply(ctx, config = {}) {
         timeoutMs: Number(options.auditTimeoutMs ?? 600_000),
       })) {
         try {
-          ctx.tools.register(scopedDefinition(definition))
-          log.info?.(`coderef-dsh: ${definition.name} registered (kernel on demand)`)
+          // 经工作方向网关：writing 下只缓存不注册；恢复时按原顺序重挂。
+          if (registerTool(scopedDefinition(definition))) {
+            log.info?.(`coderef-dsh: ${definition.name} registered (kernel on demand)`)
+          }
         } catch (error) {
           const reason = String(error?.message ?? error)
           log.warn?.(`coderef-dsh: ${definition.name} registration failed: ${reason}`)
@@ -1238,8 +1259,9 @@ export async function apply(ctx, config = {}) {
   if (options.metricsTool !== false) {
     try {
       const definition = createMetricsToolDefinition({ root: activeRoot })
-      ctx.tools.register(scopedDefinition(definition))
-      log.info?.(`coderef-dsh: ${definition.name} registered (read-only metrics)`)
+      if (registerTool(scopedDefinition(definition))) {
+        log.info?.(`coderef-dsh: ${definition.name} registered (read-only metrics)`)
+      }
     } catch (error) {
       const reason = String(error?.message ?? error)
       log.warn?.(`coderef-dsh: metrics report registration failed: ${reason}`)
@@ -1252,8 +1274,9 @@ export async function apply(ctx, config = {}) {
   if (options.metricsSnapshotTool !== false) {
     try {
       const definition = createSnapshotToolDefinition({ root: activeRoot, log })
-      ctx.tools.register(scopedDefinition(definition))
-      log.info?.(`coderef-dsh: ${definition.name} registered (metrics snapshot)`)
+      if (registerTool(scopedDefinition(definition))) {
+        log.info?.(`coderef-dsh: ${definition.name} registered (metrics snapshot)`)
+      }
     } catch (error) {
       const reason = String(error?.message ?? error)
       log.warn?.(`coderef-dsh: metrics snapshot registration failed: ${reason}`)
@@ -1276,10 +1299,10 @@ export async function apply(ctx, config = {}) {
   // 角色 guard 一律 fail-closed，角色来源只能是上面的 roles 映射。
   // 默认不注册——没有配置映射时不能把日常调用全拦死。
   if (roleGuardsEnabled) {
-    ctx.tools.guard(roleGuarded(createAuditorGuard({ projectRoot: () => projectRoot, log })))
+    registerGuard(roleGuarded(createAuditorGuard({ projectRoot: () => projectRoot, log })))
     if (writeScopes !== null) {
       // fail-closed by construction; do not route through `guarded()` (fail-open).
-      ctx.tools.guard(roleGuarded(createWriteScopeGuard({
+      registerGuard(roleGuarded(createWriteScopeGuard({
         projectRoot: () => projectRoot,
         roles: roleMap,
         scopes: writeScopes,
@@ -1288,7 +1311,7 @@ export async function apply(ctx, config = {}) {
     }
     // sub 不是默认角色：只有显式映射到 SUB_ROLE 的会话才会被这道守卫命中；
     // 未映射会话的自述 role 会被 withMappedRole 剥掉，日常调用不被冻结。
-    ctx.tools.guard(roleGuarded(createRoleGuard({
+    registerGuard(roleGuarded(createRoleGuard({
       role: SUB_ROLE,
       rule: 'SUBAGENT-PREREQUISITES',
       log,
@@ -1312,7 +1335,7 @@ export async function apply(ctx, config = {}) {
     // （评审只判、不改评估标尺）。与上面两道一样默认不命中：只有 roles 映射
     // 显式把某个会话映射为 reviewer 角色时才生效，未映射会话行为不变。
     // 注册在 sub 之后，保持既有 guard 下标（approval-credential 等按索引取闸）不动。
-    ctx.tools.guard(roleGuarded(createReviewerGuard({ projectRoot: () => projectRoot, log })))
+    registerGuard(roleGuarded(createReviewerGuard({ projectRoot: () => projectRoot, log })))
     log.info?.('coderef-dsh: role guards enabled (fail-closed)')
   }
 
@@ -1325,7 +1348,7 @@ export async function apply(ctx, config = {}) {
     : []
   if (taskQueue !== null && guardedToolNames.length > 0) {
     const guardedTools = new Set(guardedToolNames)
-    ctx.tools.guard(guarded(exec => {
+    registerGuard(guarded(exec => {
       if (!guardedTools.has(String(exec?.name ?? ''))) return undefined
       const workItemId = exec?.arguments?.work_item_id ?? exec?.work_item_id
       return taskQueue.assertClaimed(exec, workItemId)
@@ -1355,7 +1378,7 @@ export async function apply(ctx, config = {}) {
     : gateByOption === false ? false
     : askHuman()
   if (gateOn) {
-    ctx.tools.guard(guarded(createGovConfirmGuard({
+    registerGuard(guarded(createGovConfirmGuard({
       mappedRoleFor: exec => mappedRoleFor(exec),
       humanRoles: ['human'],
       // strict 下 AI 连「代签」都不许；review 下允许带人签字的路径。
@@ -1369,7 +1392,7 @@ export async function apply(ctx, config = {}) {
     })))
     // 画布标注写回的人闸（R8）：apply 会落 savedBy=human，等同人签字。
     // 与治理人闸同一套策略、同一个角色来源；只认 action=apply，propose 放行。
-    ctx.tools.guard(guarded(createCanvasConfirmGuard({
+    registerGuard(guarded(createCanvasConfirmGuard({
       mappedRoleFor: exec => mappedRoleFor(exec),
       humanRoles: ['human'],
       forbidSelfSign: () => forbidsSelfSign(runtime.confirm),
@@ -1399,7 +1422,7 @@ export async function apply(ctx, config = {}) {
       log,
       readDenials: () => denialLog.read(),
     })
-    ctx.tools.guard(guarded(createParamRuleGuard({
+    registerGuard(guarded(createParamRuleGuard({
       pack: paramRules,
       trace,
       ledger: ruleLedger,
@@ -1430,8 +1453,9 @@ export async function apply(ctx, config = {}) {
     log,
   })
   if (governance) {
-    ctx.tools.register(scopedDefinition(createStageToolDefinition({ stageMachine, confirmation })))
-    log.info?.('coderef-dsh: governance stage gate enabled')
+    if (registerTool(scopedDefinition(createStageToolDefinition({ stageMachine, confirmation })))) {
+      log.info?.('coderef-dsh: governance stage gate enabled')
+    }
   }
 
   // L1/L3 编排链的常驻可见：只把状态投影进 pre-step，不注册工具、不接 guard。
@@ -1551,8 +1575,9 @@ export async function apply(ctx, config = {}) {
   // 它是宿主侧工具（不走内核）：签字是人做的动作，不该混进「模型能调」的内核工具表。
   try {
     if (typeof ctx.tools?.register === 'function') {
-      ctx.tools.register(scopedDefinition(buildRetrofitSignTool({ retrofitChain, journal: retrofitJournal, confirmation })))
-      log.info?.('coderef-dsh: coderef_retrofit_sign registered')
+      if (registerTool(scopedDefinition(buildRetrofitSignTool({ retrofitChain, journal: retrofitJournal, confirmation })))) {
+        log.info?.('coderef-dsh: coderef_retrofit_sign registered')
+      }
     }
   } catch (error) {
     const reason = String(error?.message ?? error)
@@ -1563,8 +1588,9 @@ export async function apply(ctx, config = {}) {
   // 治理那边的签字入口。缺了它，同一句「等你拿主意」就一半能办、一半办不了。
   try {
     if (typeof ctx.tools?.register === 'function') {
-      ctx.tools.register(scopedDefinition(buildGovConfirmTool({ backend, projectRoot: activeRoot, confirmation })))
-      log.info?.('coderef-dsh: coderef_gov_confirm registered')
+      if (registerTool(scopedDefinition(buildGovConfirmTool({ backend, projectRoot: activeRoot, confirmation })))) {
+        log.info?.('coderef-dsh: coderef_gov_confirm registered')
+      }
     }
   } catch (error) {
     const reason = String(error?.message ?? error)
@@ -1576,8 +1602,9 @@ export async function apply(ctx, config = {}) {
   // 所以它必须是独立入口，不能混在「生成画布」里顺手改配置。
   try {
     if (typeof ctx.tools?.register === 'function') {
-      ctx.tools.register(scopedDefinition(createCanvasAnnotateTool({ projectRoot: activeRoot, confirmation })))
-      log.info?.('coderef-dsh: coderef_canvas_annotate registered (host-side)')
+      if (registerTool(scopedDefinition(createCanvasAnnotateTool({ projectRoot: activeRoot, confirmation })))) {
+        log.info?.('coderef-dsh: coderef_canvas_annotate registered (host-side)')
+      }
     }
   } catch (error) {
     const reason = String(error?.message ?? error)
@@ -1589,8 +1616,9 @@ export async function apply(ctx, config = {}) {
   // 但原来没有工具能登记——话说得对，路是断的。
   try {
     if (typeof ctx.tools?.register === 'function') {
-      ctx.tools.register(scopedDefinition(buildAssetChainTool({ assetChain, projectRoot: activeRoot })))
-      log.info?.('coderef-dsh: coderef_asset_chain registered')
+      if (registerTool(scopedDefinition(buildAssetChainTool({ assetChain, projectRoot: activeRoot })))) {
+        log.info?.('coderef-dsh: coderef_asset_chain registered')
+      }
     }
   } catch (error) {
     const reason = String(error?.message ?? error)
@@ -1991,6 +2019,8 @@ export async function apply(ctx, config = {}) {
       maxBytes: maxDigestBytes,
       oncePerTurn: options.oncePerTurn !== false,
       injectMode: options.injectMode,
+      // 工作方向门（issue #38）：writing 等非编程方向下整段跳过注入（0 字节、不调用 reader）。
+      isActive: () => directionGate.active(),
       trace,
       // 梦的引用核验与生命周期账本按当前会话工作区定位（无会话时退回配置根）。
       projectRoot: activeRoot,
@@ -2346,9 +2376,14 @@ export async function apply(ctx, config = {}) {
   })
   // 每次 pre-step 绑定当前会话工作区：作用域内四态/报告页/梦/常驻探针都按该会话解析，
   // 解析不到（无会话 / 无 cwd / 目录失效）退回配置根。监听器签名仍是 (payload, next)。
+  // 入口先同步一次工作方向（issue #38）：服务可能在 apply 之后才出现/改值，且没发通知事件；
+  // 每轮入口重算一次，保证本轮的工具/守卫可见性与注入都按最新方向执行。
   ctx.on(
     'agent/pre-step',
-    (payload, next) => workspaces.run(payload, () => preStepHandler(payload, next)),
+    (payload, next) => {
+      try { directionGate.sync() } catch { /* 同步失败保持上一状态，不影响本轮 */ }
+      return workspaces.run(payload, () => preStepHandler(payload, next))
+    },
     { prepend: true },
   )
 

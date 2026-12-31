@@ -478,9 +478,10 @@ export function createContextMessage(text) {
  * @param {(sessionId: string) => unknown} [options.readArchitecture] kernel arch_audit.identity signal (inject only, never a guard)
  * @param {() => { roleGuards: unknown, governance: unknown, confirm?: unknown, roleSystem?: unknown, bans?: { ok: boolean, entries?: string[] } }} [options.governanceStatus] live switch/ban snapshot
  * @param {() => string} [options.projectRoot] 梦的引用核验与被压住的论断都按当前会话工作区定位（无会话时由调用方退回配置根）
+ * @param {() => boolean} [options.isActive] 工作方向门（issue #38）：返回 false 时整段跳过注入（不读 reader、不消费 trace、不占 oncePerTurn）；缺省恒为 true
  * @returns {(payload: any, next: () => Promise<any>) => Promise<any>}
  */
-export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, readDream, readMemory, readResident, readHealth, readSkill, readExtra, readArchitecture, governanceStatus, projectRoot, injectMode }) {
+export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, readDream, readMemory, readResident, readHealth, readSkill, readExtra, readArchitecture, governanceStatus, projectRoot, injectMode, isActive }) {
   /** @type {Map<string, string>} session -> turn key already injected */
   const injected = new Map()
   // 注入模式：auto（默认，仅项目/代码相关回合注入）、always（旧行为每轮注入）、off（不注入）。
@@ -552,6 +553,21 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
       try {
         recordUserNotice(session, payload.messages)
       } catch { /* 记录失败不影响上下文注入 */ }
+
+      // 工作方向门（issue #38）：宿主方向是非编程（writing）时 CodeRef 整体停用——
+      // 不注入任何内容、不调用任何 reader（常驻/梦/记忆/健康/技能/额外/架构）、
+      // 不消费 trace 的本轮变更（恢复后仍能看到），也不占 oncePerTurn 的 turnKey。
+      // recordUserNotice 已在门之前执行：授权硬门核对的是用户原话，与方向无关。
+      // 判定本身抛错时保持旧行为（照常注入），不把宿主异常变成静默停用。
+      if (typeof isActive === 'function') {
+        let active = true
+        try {
+          active = isActive() !== false
+        } catch {
+          active = true
+        }
+        if (!active) return decision
+      }
 
       // 回合相关性门：默认 auto 下，纯讨论/闲聊、与项目无关的回合不注入整段
       // CodeRef 上下文——避免每轮把规则/状态/能力硬塞进无关对话。守卫在工具
