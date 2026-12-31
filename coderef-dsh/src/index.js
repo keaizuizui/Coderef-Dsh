@@ -23,6 +23,7 @@ import { sessionKey } from './guards/deny.js'
 import { createPreStepHandler, renderBansFromIntentSet } from './context/index.js'
 import { gateInputFromStatus } from './context/evidence-gate.js'
 import { createWorkDirectionGate } from './work-direction.js'
+import { resolveToolPolicy } from './tools/tool-policy.js'
 import { readDream } from './dream/read.js'
 import { createDreamProducer, producerGates } from './resident/dream-producer.js'
 import { createCapabilityProbe } from './health/capability.js'
@@ -523,6 +524,21 @@ export async function apply(ctx, config = {}) {
   const registerTool = definition => directionGate.registerTool(definition)
   /** 经工作方向网关登记守卫（返回是否已真正注册到宿主）。 */
   const registerGuard = guard => directionGate.registerGuard(guard)
+
+  // 工具按需暴露（6.6.38）：full（默认，全部工具，与之前一致）/ core（核心 14 条）/
+  // auto（开了治理闭环或配了角色体系 → full，否则 core）。只作用于工具，不改守卫；
+  // writing 方向仍由方向网关把工具数变 0（优先级更高）。
+  const toolPolicy = resolveToolPolicy({
+    policy: options.toolPolicy,
+    governance: governanceEnabled,
+    hasRoles: options.roles !== null && typeof options.roles === 'object' && !Array.isArray(options.roles)
+      && Object.keys(options.roles).length > 0,
+  })
+  if (toolPolicy.warning.length > 0) log.warn?.(`coderef-dsh: ${toolPolicy.warning}`)
+  if (toolPolicy.requested !== 'full') {
+    log.info?.(`coderef-dsh: ${toolPolicy.reason}`)
+    directionGate.setToolFilter(name => toolPolicy.allows(name))
+  }
 
   /** The live set. Guards are synchronous, so this must never await. */
   let current = { dir: intentDir, missing: true, records: [], active: [], byId: new Map(), proposals: 0 }

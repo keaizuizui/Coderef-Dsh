@@ -1,10 +1,18 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.6.37** ｜ 判定层：**CodeRef 6.6.37** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.6.38** ｜ 判定层：**CodeRef 6.6.38** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
+
+## 6.6.38 更新（工具按需暴露：toolPolicy full / core / auto）
+
+- **新增 `tools/tool-policy.js`**：`toolPolicy` 三档——`full`（默认，66 条工具全部不变，与 6.6.37 行为逐字一致）；`core`（固定 14 条核心工具：audit / scan / scan_list / report / interpret / scope / arch_identity / verify_findings / whitelist / operation_memory / memory / intent_card / task_status / task_cancel）；`auto`（开了治理闭环 `governance: true` 或配了 `roles` → `full`，否则 `core`）；非法值回退 `full` 并告警。
+- **工作方向网关扩展 `setToolFilter(fn)`**：策略未选中的工具只入表、不注册到宿主（`registerTool` 返回 false）；策略放宽时补挂被隐藏的、收紧时注销已挂的；工具策略函数抛错 fail-open（照常暴露）；守卫不受策略影响；`status().tools.hidden` 可观测。与 #38 组合：`writing` 方向仍优先（0 工具），切回 `coding` 时只恢复策略允许的工具。
+- **接线**：`index.js` 在创建网关后按 `options.toolPolicy` / `governance` / `roles` 解析并调用 `setToolFilter`；不传 `toolPolicy` 时行为不变。
+- 新增 `test/tool-policy.mjs`（12 项：取值归一 / 核心清单锁定 / full·core·auto 解析 / 网关过滤与放宽·收紧 / 守卫不受影响 / 抛错 fail-open / 与 writing 组合 / 真实 apply 级 smoke 4 组）。
+- 回归：宿主 194 个测试文件、3174 项断言通过（4 项 Windows 既有失败与基线一致）；内核 / UI 未改；doctor 通过。
 
 ## 6.6.37 更新（证据门槛 + 熔断：证据不足要明说，门坏了保旧行为）
 

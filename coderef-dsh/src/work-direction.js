@@ -97,6 +97,10 @@ export function createWorkDirectionGate({ ctx, options = {}, log } = {}) {
   let boundService
   /** @type {Function|null} */
   let boundServiceUnsub = null
+  /**
+   * 工具暴露策略：`(name) => boolean`；null=全部工具（默认，旧行为）。只作用于工具，不改守卫。
+   */
+  let toolFilter = null
 
   /** 最近一次解析出的方向状态。 */
   let state = /** @type {{ active: boolean, direction: string, source: string }} */ ({
@@ -239,6 +243,51 @@ export function createWorkDirectionGate({ ctx, options = {}, log } = {}) {
       : { active: true, direction: fallback, source: 'config' }
   }
 
+  /**
+   * 这条工具是否被策略允许暴露；策略缺失/抛错一律放行（fail-open：不掉工具）。
+   * @param {any} definition
+   * @returns {boolean}
+   */
+  function allowedByToolPolicy(definition) {
+    if (toolFilter === null) return true
+    try {
+      return toolFilter(toolNameOf(definition)) !== false
+    } catch {
+      return true
+    }
+  }
+
+  /** 策略变更后，把当前 active 状态下的工具暴露面对齐（隐藏已挂的、补挂被允许的）。 */
+  function applyToolPolicyNow() {
+    if (closed || appliedActive !== true) return
+    for (const entry of entries) {
+      if (entry.kind !== 'tool') continue
+      const allow = allowedByToolPolicy(entry.payload)
+      if (allow && entry.registered !== true) {
+        registerEntry(entry)
+      } else if (!allow && entry.registered === true) {
+        entry.registered = false
+        const dispose = entry.dispose
+        entry.dispose = null
+        if (typeof dispose === 'function') {
+          try { dispose() } catch (error) {
+            log?.warn?.(`coderef-dsh: 按策略隐藏 ${entry.label} 时注销失败（已忽略）：${String(error?.message ?? error)}`)
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * 设置工具暴露策略（6.6.38）；传非函数 = 取消策略（全部暴露）。
+   * 幂等：重复设置同一判定会按当前注册状态对齐，不重复注册。
+   * @param {Function|null} fn `(toolName) => boolean`
+   */
+  function setToolFilter(fn) {
+    toolFilter = typeof fn === 'function' ? fn : null
+    applyToolPolicyNow()
+  }
+
   /** @returns {{ tools: number, guards: number }} 当前仍注册在宿主上的条目数。 */
   function registeredCounts() {
     let tools = 0
@@ -318,6 +367,8 @@ export function createWorkDirectionGate({ ctx, options = {}, log } = {}) {
     let guards = 0
     for (const entry of entries) {
       if (entry.registered === true) continue
+      // 工具策略（6.6.38）：被策略隐藏的工具在恢复时也不挂（等策略放开再挂）。
+      if (entry.kind === 'tool' && !allowedByToolPolicy(entry.payload)) continue
       if (registerEntry(entry) !== true) continue
       if (entry.kind === 'tool') tools += 1
       else guards += 1
@@ -382,6 +433,11 @@ export function createWorkDirectionGate({ ctx, options = {}, log } = {}) {
     entries.push(entry)
     if (appliedActive !== true) {
       log?.debug?.(`coderef-dsh: ${entry.label} 暂缓注册（工作方向非编程，待恢复）`)
+      return false
+    }
+    // 工具策略（6.6.38）：策略未选中的工具只入表、不注册到宿主（等 setToolFilter 放开时再挂）。
+    if (!allowedByToolPolicy(definition)) {
+      log?.debug?.(`coderef-dsh: ${entry.label} 未暴露（工具策略未选中）`)
       return false
     }
     try {
@@ -461,7 +517,11 @@ export function createWorkDirectionGate({ ctx, options = {}, log } = {}) {
       source: state.source,
       fallback,
       closed,
-      tools: { total: entries.filter(entry => entry.kind === 'tool').length, registered: counts.tools },
+      tools: {
+        total: entries.filter(entry => entry.kind === 'tool').length,
+        registered: counts.tools,
+        hidden: entries.filter(entry => entry.kind === 'tool' && entry.registered !== true && !allowedByToolPolicy(entry.payload)).length,
+      },
       guards: { total: entries.filter(entry => entry.kind === 'guard').length, registered: counts.guards },
     }
   }
@@ -532,5 +592,7 @@ export function createWorkDirectionGate({ ctx, options = {}, log } = {}) {
     onChange,
     registerTool,
     registerGuard,
+    setToolFilter,
+    applyToolPolicy: applyToolPolicyNow,
   }
 }

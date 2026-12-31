@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/banner.svg" alt="CodeRef 6.6.37 — 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单" width="100%">
+<img src="assets/banner.svg" alt="CodeRef 6.6.38 — 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单" width="100%">
 
 # CodeRef
 
@@ -8,7 +8,7 @@
 
 DeepSeek Harness（dsh）的常驻代码治理插件：回合结束它自己跑，结论在下一轮注入里等着。
 
-<a href="CHANGELOG.md"><img alt="version" src="https://img.shields.io/badge/version-6.6.37-1d4ed8"></a>
+<a href="CHANGELOG.md"><img alt="version" src="https://img.shields.io/badge/version-6.6.38-1d4ed8"></a>
 <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-LicenseRef--CodeRef--DSH-64748b"></a>
 <img alt="dsh engines" src="https://img.shields.io/badge/dsh_engines-0.2.3_~_0.4.0--rc.2-7c3aed">
 <img alt="node" src="https://img.shields.io/badge/Node-24-339933">
@@ -278,11 +278,12 @@ node scripts/install-skills.mjs --force      # 覆盖本地改动，先备份成
 | `dreamAutoRun` | 默认关 | 梦的总开关；开了才可能调用 LLM。草稿（`dreamAutoDraft`）默认关，开了受四条预算约束 |
 | `injectMode` | `auto`（默认） | 注入模式：`auto` 仅与项目/代码/审计/治理等相关的回合注入；`always` 每轮都注入；`off` 关闭注入 |
 | `workDirection` | `coding`（默认/不设） | 静态兜底方向：`coding` / `writing` / `all`。宿主（如 `dsh-skill-center`）提供 `workDirection` 服务时以服务为准；`writing` 下 CodeRef 整体停用（不注册工具、不注入、不拦写文件），切回 `coding` / `all` 自动恢复 |
+| `toolPolicy` | `full`（默认） | 工具按需暴露：`full` 全部 66 条不变；`core` 只暴露核心 14 条；`auto` 开了治理闭环或配了角色 → `full`，否则 `core`。非法值回退 `full` 并告警 |
 
 - 也接受 `true`/`false`、`on`/`off`；启动日志会写明实际生效值，例如 `coderef-dsh: confirm=auto（不用你点头，AI 自己往下走（记录照留））`。
 - **为什么默认是「不用你看」**：默认要求人确认，实际结果是没人确认——头两次看，后来划过去，最后关掉。默认放行 + 留下记录，比默认攒一堆待确认更可靠。
 - **判定层模型接入（可选，只有合成类任务才用）**：`CODEREF_API_KEY` / `CODEREF_BASE_URL` / `CODEREF_MODEL` / `CODEREF_PROVIDER`；无 key 时合成任务诚实 `SKIP`。Ark Coding Plan 需用 `/api/coding/v3` 路径与模型别名 `deepseek-v4.1-flash`，不要用带日期后缀的模型 ID（口径详见 [coderef-dsh/README.md](coderef-dsh/README.md)）。
-- 完整配置字段（`kernelCommand`、`changeGuard`、`shellGuard`、`maxDigestBytes`、`injectMode`、`workDirection`、事件出口与外部触发等）见 [coderef-dsh/README.md](coderef-dsh/README.md) 的「配置」「事件出口与外部触发」。
+- 完整配置字段（`kernelCommand`、`changeGuard`、`shellGuard`、`maxDigestBytes`、`injectMode`、`workDirection`、`toolPolicy`、事件出口与外部触发等）见 [coderef-dsh/README.md](coderef-dsh/README.md) 的「配置」「事件出口与外部触发」。
 
 ---
 
@@ -310,8 +311,8 @@ node scripts/install-skills.mjs --force      # 覆盖本地改动，先备份成
 
 ## 可靠性
 
-- **工具面**：模型可见 **66 条**工具 = 60 条内核声明（`KERNEL_TOOL_SPECS` 实测）+ 6 条宿主侧工具；开启治理阶段门后 67 条。
-- **测试基线（6.6.37）**：内核 `pytest` **1097 项通过 / 32 项跳过**（1 项 Windows 本机路径分隔符既有失败）；宿主侧 **193 个测试文件、3162 项断言通过**（4 项 Windows 本机既有失败与基线一致）；UI 侧 **22 个测试文件**；发布前全链路自检（doctor）通过。数字随版本变化，以当次输出为准。
+- **工具面**：模型可见 **66 条**工具 = 60 条内核声明（`KERNEL_TOOL_SPECS` 实测）+ 6 条宿主侧工具；开启治理阶段门后 67 条。可选 `toolPolicy`：`full`（默认，全部工具不变）/ `core`（只暴露核心 14 条）/ `auto`（开了治理闭环或配了角色 → full，否则 core）；`writing` 方向仍为 0 条（6.6.38）。
+- **测试基线（6.6.38）**：内核 `pytest` **1097 项通过 / 32 项跳过**（1 项 Windows 本机路径分隔符既有失败）；宿主侧 **194 个测试文件、3174 项断言通过**（4 项 Windows 本机既有失败与基线一致）；UI 侧 **22 个测试文件**；发布前全链路自检（doctor）通过。数字随版本变化，以当次输出为准。
 - **诚实门**：两类情况判 **FAIL 而非警告**——① 空跑（0 条发现却说「项目健康」）② 假绿（断言形同虚设）。缺基线时打 `SKIP` 并写明缺什么，不伪装 `PASS`。
 - **失败可追溯**：
   - 守卫拒绝全部落 `.coderef/audit_log/dsh-guard.jsonl`（规则号、标的、判据、出路）；
@@ -344,7 +345,7 @@ node scripts/install-skills.mjs --force      # 覆盖本地改动，先备份成
 
 ## 为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.37。** 5.X 已于 2026-11-16 封板，最终版 5.21.22；5.X 的公开仓在 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
+> **当前版本 6.6.38。** 5.X 已于 2026-11-16 封板，最终版 5.21.22；5.X 的公开仓在 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
 
 5.X 对真实大型遗留工程做了完整实测，暴露出三条**交付形态本身**的限制——修代码修不掉：
 
