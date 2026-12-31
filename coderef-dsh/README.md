@@ -14,7 +14,7 @@ dsh 插件（JS 薄壳，不 import 任何 @deepseek-ai/dsh-*）
   ├── agent/pre-step    每轮注入意图与梦   ← 5.x 靠模型自觉
   ├── tools/execute     观测真实执行       ← 5.x 完全看不见
   ├── resident          回合结束后自己跑     ← 5.x 要模型调用
-  └── 内嵌 stdio client ──▶ CodeRef 6.6.41（判定层）
+  └── 内嵌 stdio client ──▶ CodeRef 6.7.0（判定层）
                              audit / scan / architecture / flow_verify
                              dream（job 契约、五种证据核验、DREAM.md 六节）
                              memory_index / operation_memory
@@ -182,6 +182,7 @@ MCP 形态的根本缺陷是**拉取式**：模型不调用，什么都不会发
 - 成果血统（6.6.39）：`artifacts/collect.js` 给 8 类成果中非 missing 的条目附 `provenance`（生成方固定标签 / `generatedAt` / 最多 3 个产物文件短指纹（sha256 前 8 位）/ `stale: true|false|'unknown'` / `note`）；过期只在有依据时判 true（报告页比最新审计旧），否则如实 `unknown`；侧栏成果卡片展示生成方、来源指纹与过期口径。
 - 上下文经济学（6.6.40）：`scripts/context-econ.mjs <项目根>` 量「A 注入 / B 工具返回 / C 直接读原文」三路上下文成本（字符数 + token 粗估），可 `--json`；实测记录见 `docs/experiments/context-economics-6.6.40.md`（答对率一臂需真实模型，未测且如实写明）。
 - 事件溯源与回放（6.6.41）：pre-step 的 `inject_relevance` / `evidence_gate` 判定（输入快照 + 结果）只追加写入 `.coderef/audit_log/events-YYYYMMDD.jsonl`（`src/replay/event-log.js`，按天 + 大小滚动，坏行跳过计数）；`src/replay/replay.js` 用当前代码重算并 diff（`evidence_gate` 比 state/line，`inject_relevance` 比 related），`scripts/replay-events.mjs <项目根> [--json]` 无漂移退出 0、有漂移退出 1、无日志退出 2。
+- 上下文供给层契约（6.7.0）：对外口径统一收口在 `docs/context-supply.md`（ClaimBundle / 成果血统 / 门槛·熔断 / toolPolicy / 事件回放），本 README 保留宿主侧实现细节。
 
 生产侧（`src/resident/dream-producer.js`）只决定**跑哪个 job、什么时候跑**：
 
@@ -258,7 +259,7 @@ config:
 
 ## 内核补丁
 
-内核按 6.6.41 **原样使用**，例外是 5 个内核补丁（`coderef-dsh/patches/` 4 个 + `mods/patches/` 1 个）：
+内核按 6.7.0 **原样使用**，例外是 5 个内核补丁（`coderef-dsh/patches/` 4 个 + `mods/patches/` 1 个）：
 
 | 补丁 | 内容 | 为什么必须改 |
 |---|---|---|
@@ -581,7 +582,7 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 
 宿主接缝的实测版本是 `0.3.0-rc.2` / `0.3.0-rc.3`（实测时的 npm latest；截至 2026-12-25 latest 为 rc.4、next 为 rc.5，尚无 0.3.0 正式版；rc.4 / rc.5 未逐版复跑，按区间语义放行）；该记录出自 6.3.0，6.4.0–6.4.4 未改宿主接缝与 `engines.dsh` 区间，沿用同一支持范围。下表保留 `0.3.0-rc.1` 的首次详细接缝记录，作为同一条接缝的基线；rc.2 / rc.3 复跑同一套判定。
 
-环境：`@deepseek-ai/dsh@0.3.0-rc.1`（npm 发行，非检出）+ Node 24.22.3；两个插件以 `file:` 装进 profile；判定层用当时的 CodeRef 5.21 内核（`core.mcp_server` stdio 入口，默认 `lite` 工具面；当前随插件发布的是 6.6.41 快照，入口不变）。宿主本身没有可用的离线模型，所以用一个进程内**替身 adapter**（按剧本产 chunk、不发网络请求）把真实回合跑起来——验证的是宿主接缝，不是模型质量。
+环境：`@deepseek-ai/dsh@0.3.0-rc.1`（npm 发行，非检出）+ Node 24.22.3；两个插件以 `file:` 装进 profile；判定层用当时的 CodeRef 5.21 内核（`core.mcp_server` stdio 入口，默认 `lite` 工具面；当前随插件发布的是 6.7.0 快照，入口不变）。宿主本身没有可用的离线模型，所以用一个进程内**替身 adapter**（按剧本产 chunk、不发网络请求）把真实回合跑起来——验证的是宿主接缝，不是模型质量。
 
 | 接缝 | 怎么验的 | 结果 |
 |---|---|---|

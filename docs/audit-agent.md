@@ -452,3 +452,18 @@ Issue 场景请手动发起本流程，不要指望 Issue 事件自动触发。
 - **最低版本建议**：artifacts 路由 6.6.29+；fp-store 跨进程锁 / 白名单授权硬门 / 评审守卫 6.6.32+；6.6.24 缺 artifacts 路由、#32–#35 修复、#36 授权通道及之后加固，不建议作为团队接入基线。
 - **稳定 vs 易变**：尽量稳定——工具名与输入 schema（以 `tools_manifest.py` 为准）、`evidence-fingerprint` 前缀与语义、`.coderef/` 主要产物路径、artifacts 路由结构、`coderef_version` 字段；可能变化——HTML 版式、`detail/suggestion` 文案、缓存/spill 路径与阈值、内部 JS 模块导出（`evidence-fingerprint.js` 不是公开 npm export）。
 - 相对原 6.6.1 文档的主要变化：engines 区间更新；仍为 66 条模型可见工具（治理阶段门开启 67）；新增 artifacts 只读路由与成果页、受控 AI 误报登记（用户消息原话硬门 + 审计 + fp-store 文件锁）、reviewer-guard 接入角色守卫开关；本文件已按 6.6.33 更新。
+
+---
+
+## 10. 6.7.0 口径：上下文供给层契约（结论—证据、血统、门槛、策略、回放）
+
+（6.7.0 核对；对外契约全文见 `docs/context-supply.md`。）
+
+- **定位**：CodeRef 是面向 AI 的「确定性代码上下文供给层」——三层分工：模型理解与表达、harness（DSH）编排、CodeRef 供给编译过且可核验的事实。
+- **ClaimBundle**：结论 = 论断 + 证据指针（`file[:line]` + `sha256` 前 8 位短指纹 + `freshness` ∈ `fresh` / `stale` / `missing` / `unproven`）；没有可定位出处的 `located=false`，只当线索。人话报告「定位」行与注入里的架构身份证据引用按此渲染（6.6.36）。
+- **成果血统**：artifacts 路由的 8 类产物非 missing 条目带 `provenance`：`generator`、`generatedAt`、`files[≤3]{path,fingerprint,bytes,mtime}`、`stale: true|false|'unknown'`、`note`；过期只在有依据时判 true（报告页旧于最新 audit findings），否则 `unknown`（6.6.39）。
+- **门槛与降级**：相关性门 `injectMode`（`auto` / `always` / `off`）；证据门槛四态 `none` / `insufficient` / `partial` / `sufficient`，只有前两态注入 `[证据不足] 原因 → 下一步：coderef_audit`；数据源连败 3 次熔断 60s、冷却后单探针、失败保旧行为（6.6.37）；工具策略 `toolPolicy`：`full`（默认，66 条不变）/ `core`（核心 14 条）/ `auto`（开治理或配角色 → full，否则 core）（6.6.38）。
+- **可回放**：`.coderef/audit_log/events-YYYYMMDD.jsonl` 只追加 `inject_relevance` / `evidence_gate` 事件（seq/ts/payload）；`scripts/replay-events.mjs [项目根] [--json]` 用当前代码重算并 diff（退出码 0 无漂移 / 1 有漂移 / 2 无日志）（6.6.41）。
+- **成本口径**：`scripts/context-econ.mjs <项目根>` 量「注入 / 工具返回 / 直接读原文」三路上下文成本（`docs/experiments/context-economics-6.6.40.md`；答对率一臂需真实模型、未测）。
+- **机器接入基线建议**：≥6.6.33（§9 机器接口）之上，建议 ≥6.7.0 以获得上述契约与字段；artifacts 路由结构向后兼容（新增字段不改旧字段语义）。
+- **6.6.34–6.6.41 相对 §9（6.6.33 核对）的主要变化**：默认 `injectMode: 'auto'`；`workDirection` 工作方向门（`writing` → 0 工具、0 注入、0 守卫）；claim–evidence 证据指针；证据门槛 + 熔断；`toolPolicy`；artifacts `provenance`；`context-econ` 与 `replay-events` 脚本；只追加事件日志与回放。

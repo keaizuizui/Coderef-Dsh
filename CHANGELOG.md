@@ -1,10 +1,18 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.6.41** ｜ 判定层：**CodeRef 6.6.41** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.7.0** ｜ 判定层：**CodeRef 6.7.0** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
+
+## 6.7.0 更新（收口：确定性上下文供给层对外契约）
+
+- **对外契约 `docs/context-supply.md`**：三层分工（模型 / harness / 上下文供给层）；**ClaimBundle**（`claim + evidence{file,line,fp,freshness} + located`，无定位只作线索）；三种交付面（常驻注入 / artifacts 只读路由与成果页 / 机器接口 #37）；门槛·熔断·工具策略·事件回放速查表；可复跑验证命令；明确不做六条；与 6.6.x 的对应表。
+- **`docs/audit-agent.md` 增 §10（6.7.0 口径）**：ClaimBundle、artifacts provenance、证据门槛与熔断、toolPolicy、事件回放、context-econ、建议接入基线 ≥6.7.0、6.6.34–6.6.41 相对 §9 的变化；`docs-claims.json` 增第 17 条声明（证据挂 `docs/context-supply.md`）。
+- **本版不带新代码行为**：纯文档契约收口 + 版本号 6.6.41 → 6.7.0 + README 门面（定位补「确定性上下文供给层」、亮点表加一行、更多文档加入口）+ 测试基线更新。
+- 6.6.36–6.6.41 回看：结论—证据成对（6.6.36）→ 证据门槛 + 熔断（6.6.37）→ 工具按需暴露 toolPolicy（6.6.38）→ 成果血统 provenance（6.6.39）→ 上下文经济学度量（6.6.40）→ 事件溯源 + 回放（6.6.41）。
+- 回归：宿主 197 个测试文件、3212 项断言通过（4 项 Windows 既有失败与基线一致）；UI 23 个测试文件；内核 1097 passed / 32 skipped 未变；doctor 本地通过。
 
 ## 6.6.41 更新（事件溯源 + 回放：只追加判定流水，重放 diff 抓行为漂移）
 

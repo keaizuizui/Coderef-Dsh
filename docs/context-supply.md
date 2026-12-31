@@ -1,0 +1,111 @@
+# 确定性上下文供给层契约（6.7.0）
+
+> 一句话：**CodeRef 不止是审计报告插件，而是面向 AI 的「确定性代码上下文供给层」**——
+> 把编译好、可核验、带证据的代码事实供给模型；判定不靠模型猜，不知道就写不知道。
+>
+> 本文件是 6.7.0 的对外口径（承接 `docs/audit-agent.md` §9 的机器接口与 §10 的 6.7.0 核对）。
+> 前因与吸纳来源见工作区调研报告（RAGFlow agent-native database 对标）。
+
+## 1. 三层分工
+
+| 层 | 谁 | 负责什么 | 不做什么 |
+|---|---|---|---|
+| 模型层 | 大语言模型 | 理解、解释、合成人话 | 不判定代码事实、不编造证据 |
+| harness 层 | 宿主 DSH（`dsh` / `dsh-skill-center` 等） | 编排：决定何时调工具、何时注入、何时停、人闸与角色 | 不生产事实、不改判定口径 |
+| 供给层 | **CodeRef（插件 + 内核）** | 供给编译过、受治理、可追溯的代码事实（结论 + 证据 + 血统 + 门槛） | 不替模型下结论、不改被测源码 |
+
+一句话：**harness 编排，CodeRef 供给事实，模型只负责理解与表达**。
+
+## 2. 交付单位：ClaimBundle（结论—证据成对）
+
+没有可定位出处的说法不是结论，只是**线索**。带出处的结论一律成对交付：
+
+```jsonc
+{
+  "claim": "命令注入（AGENT-SEC-01）",          // 一句结论
+  "evidence": {
+    "file": "src/server/files.js",               // 相对项目根
+    "line": 42,                                   // 可缺省（文件级结论）
+    "fp": "sha256:1a2b3c4d",                      // 文件内容指纹：sha256 前 8 位（复用 evidence-fingerprint，不另造哈希）
+    "freshness": "fresh"                          // fresh | stale | missing | unproven
+  },
+  "located": true                                 // false = 未定位（只能当线索，不当作已核实的结论）
+}
+```
+
+- **`freshness` 语义**：`fresh`（文件指纹与记录一致，或本次现算快照）；`stale`（记录的指纹与现在不一致 → 旧结论需复检）；`missing`（文件不在了）；`unproven`（根外/读不到/没有记录指纹，无法证明）。
+- **无定位**（没有文件路径）：`located=false`、`evidence=null`，报告里写「证据：未定位（只作线索，不当作已核实的结论）」，**不冒充结论**。
+- 渲染规则：人话报告「定位」行附 `证据 sha256:xxxxxxxx · fresh`；注入里的架构身份证据引用附 `［sha256:xxxxxxxx · fresh］`。其余注入遵守既有口径「只报类别与件数，细节回工具取」。
+
+## 3. 三种交付面
+
+| 交付面 | 形态 | 契约位置 |
+|---|---|---|
+| ① 常驻注入 | `agent/pre-step` 每轮（相关回合）注入四段摘要 + 证据门槛提示 + 结构证据；预算 `maxDigestBytes=4000` | `coderef-dsh/src/context/index.js` |
+| ② 成果清单 / 只读路由 | `GET /plugin/coderef/artifacts?session=<id>`：8 类成果（report-plain / audit / wiki / canvas / knowledge / memory / intent / governance），带 `status`、`source`、`coverage`、`provenance` | `docs/audit-agent.md` §9.1、`coderef-dsh/src/artifacts/` |
+| ③ 机器接口（团队接入） | 内核 MCP stdio（`python -m core.mcp_server`）→ `tools/list`/`tools/call`；只读 HTTP；落盘产物（`.coderef/`、`docs/wiki/`） | `docs/audit-agent.md` §9、§10 |
+
+### 3.1 成果血统（provenance，6.6.39）
+
+`artifacts[]` 的非 missing 条目带 `provenance`：
+
+```jsonc
+{
+  "generator": "report/plain-page（人话报告页生成器）", // 固定可读的生成方
+  "generatedAt": 1798604437394,                        // 最新产物文件 mtime；拿不到退回 updatedAt，再没有 null
+  "files": [                                           // 最多 3 个真实产物文件
+    { "path": ".coderef/report/plain/index.html", "fingerprint": "sha256:5930259b", "bytes": 681, "mtime": 1798604437393 }
+  ],
+  "stale": "unknown",                                  // true | false | "unknown"
+  "note": "产物未记录来源指纹，无法自动判断是否过期；可用文件指纹复核产物是否被改动"
+}
+```
+
+- `stale` 只在有确定依据时给 `true`：**人话报告页比最新 `audit_findings_*.json` 更旧 → true**（提示可能已过期）。
+- 没有记录来源指纹的成果如实写 `unknown`，**不把「不知道」说成「未过期」**。
+- 侧栏「成果」页展示：生成方 / 来源指纹 / 是否过期（`true` 琥珀提示，`unknown` 写未知）。
+
+## 4. 门槛、策略与回放（6.6.37–6.6.41）
+
+| 机制 | 值 / 行为 | 备注 |
+|---|---|---|
+| 相关性门 `injectMode` | `auto`（默认：仅与项目/代码/审计/治理/白名单等相关回合注入）/ `always` / `off` | 缺 `messages` 的旧宿主保持旧行为 |
+| 工作方向门 `workDirection` | 宿主服务/事件或静态 `options.workDirection`；`writing` → 工具 0、守卫 0、注入 0 字节、自动审计关 | 切回 `coding`/`all` 自动恢复；服务缺失向后兼容 |
+| 证据门槛 `evidence-gate` | 四态 `none`（没审计过）/ `insufficient`（过期或全无定位）/ `partial` / `sufficient`；只有前两态注入一行 `[证据不足] 原因 → 下一步：\`coderef_audit\`` | 不编结论、不沉默 |
+| 熔断 `circuit-breaker` | 连续失败 3 次 → 跳过 60 秒；冷却到期只放 1 个探针；成功关闭、失败重开 | 熔断期间 = 不做这道门（保持旧行为、不丢证据） |
+| 工具策略 `toolPolicy` | `full`（默认 66 条不变）/ `core`（核心 14 条）/ `auto`（开治理闭环或配角色 → full，否则 core） | 默认不变；`writing` 仍最优先 0 工具 |
+| 事件日志与回放（6.6.41） | `.coderef/audit_log/events-YYYYMMDD.jsonl` 只追加（`seq`/`ts`/`kind`/`payload`）；`scripts/replay-events.mjs` 重算 `evidence_gate` 与 `inject_relevance` 并 diff | 退出码 0 无漂移 / 1 有漂移 / 2 无日志；当前只覆盖 pre-step 两门，守卫事件与 fork 留 6.7.x |
+
+## 5. 可复跑验证（不用信我们的话）
+
+| 你能验什么 | 命令 |
+|---|---|
+| 宿主侧全量测试 | `cd coderef-dsh && node test/run-all.mjs` |
+| 内核测试 | `cd coderef-ai && python -m pytest -q` |
+| 结论—证据 / 证据门槛 / 工具策略 / 血统 / 回放 | `node test/claim-evidence.mjs` · `evidence-gate.mjs` · `tool-policy.mjs` · `artifacts-provenance.mjs` · `replay-events.mjs` |
+| 注入 / 成果三路成本 | `node scripts/context-econ.mjs <项目根> [--json]` |
+| 判定回放 diff | `node scripts/replay-events.mjs <项目根> [--json]` |
+| 文档声明—证据 | `node test/docs-claims.mjs` |
+| 版本一致性 / UI 产物新鲜度 | `node test/version-consistency.mjs` · `cd coderef-ui && node test/bundle-fresh.mjs` |
+| 插件体检 | `dsh-plugin-toolkit doctor <仓库根>`（或 `--remote keaizuizui/Coderef-Dsh`） |
+
+## 6. 明确不做（边界）
+
+1. **不默认向量检索**：确定性静态分析 + 图谱 + grep 是主路；不为了「智能」引入 embedding 召回作结论。
+2. **不让模型做判定**：不用 LLM 抽取结论/claim 来替代确定性检测；LLM 只做翻人话、合成 Wiki、梦等合成位。
+3. **不伪装不知道**：指纹读不到、文件缺失、新鲜度未知 → 写 `missing` / `unproven` / `unknown`，不编数字、不说「没问题」。
+4. **不替人决定、不改被测源码**：旁路观察，唯一例外是被测项目无 git 时本地 `git init`；规则/意图只能人改，AI 只能提议案。
+5. **不造假授权**：`coderef_whitelist(action=add)` 需用户本会话原话片段（宿主记录核对）+ 审计留痕。
+6. **不接收外部 PR**：只接受 issue；外部 PR 由 `pr-policy.yml` 自动评论并关闭（见 README「关于协作」）。
+
+## 7. 与 6.6.x 的对应关系（一张表）
+
+| 6.7.0 概念 | 引入版本 | 落点 |
+|---|---|---|
+| 结论—证据成对（claim–evidence） | 6.6.36 | `report/claim-evidence.js`、`tech-plain.js`、`context/index.js` |
+| 证据门槛 + 熔断 | 6.6.37 | `context/evidence-gate.js`、`context/circuit-breaker.js` |
+| 工具按需暴露（toolPolicy） | 6.6.38 | `tools/tool-policy.js`、`work-direction.js` |
+| 成果血统（provenance） | 6.6.39 | `artifacts/collect.js`、`artifacts-tab.js` |
+| 上下文经济学度量 | 6.6.40 | `report/context-econ.js`、`scripts/context-econ.mjs`、`docs/experiments/context-economics-6.6.40.md` |
+| 事件溯源 + 回放 | 6.6.41 | `replay/event-log.js`、`replay/replay.js`、`scripts/replay-events.mjs` |
+| **确定性上下文供给层契约** | **6.7.0** | **本文件** + `docs/audit-agent.md` §10 |

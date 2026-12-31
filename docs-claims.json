@@ -87,7 +87,9 @@
     "claim": "P2 interpret 坏路径已修：patch 0005 应用后 REPRO=NO（修复前后同一脚本可复跑）",
     "evidence": {
       "test": "coderef-dsh/test/interpret-repro.mjs",
-      "args": ["--assert-clean"],
+      "args": [
+        "--assert-clean"
+      ],
       "label": "坏路径返回结构化错误",
       "requiresKernel": true
     }
@@ -111,6 +113,13 @@
     "evidence": {
       "test": "coderef-dsh/test/agent-tool-contract.mjs",
       "label": "agent tool contract: 14 checklist items, 7 triggers 4/1/2, 3 outbox outcomes"
+    }
+  },
+  {
+    "claim": "6.7.0 上下文供给层契约已落文档：ClaimBundle（结论—证据成对）/ 成果血统 provenance / 证据门槛与熔断 / toolPolicy / 事件回放",
+    "evidence": {
+      "file": "docs/context-supply.md",
+      "contains": "确定性上下文供给层契约（6.7.0）"
     }
   }
 ]
