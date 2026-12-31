@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/banner.svg" alt="CodeRef 6.6.39 — 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单" width="100%">
+<img src="assets/banner.svg" alt="CodeRef 6.6.40 — 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单" width="100%">
 
 # CodeRef
 
@@ -8,7 +8,7 @@
 
 DeepSeek Harness（dsh）的常驻代码治理插件：回合结束它自己跑，结论在下一轮注入里等着。
 
-<a href="CHANGELOG.md"><img alt="version" src="https://img.shields.io/badge/version-6.6.39-1d4ed8"></a>
+<a href="CHANGELOG.md"><img alt="version" src="https://img.shields.io/badge/version-6.6.40-1d4ed8"></a>
 <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-LicenseRef--CodeRef--DSH-64748b"></a>
 <img alt="dsh engines" src="https://img.shields.io/badge/dsh_engines-0.2.3_~_0.4.0--rc.2-7c3aed">
 <img alt="node" src="https://img.shields.io/badge/Node-24-339933">
@@ -313,7 +313,7 @@ node scripts/install-skills.mjs --force      # 覆盖本地改动，先备份成
 ## 可靠性
 
 - **工具面**：模型可见 **66 条**工具 = 60 条内核声明（`KERNEL_TOOL_SPECS` 实测）+ 6 条宿主侧工具；开启治理阶段门后 67 条。可选 `toolPolicy`：`full`（默认，全部工具不变）/ `core`（只暴露核心 14 条）/ `auto`（开了治理闭环或配了角色 → full，否则 core）；`writing` 方向仍为 0 条（6.6.38）。
-- **测试基线（6.6.39）**：内核 `pytest` **1097 项通过 / 32 项跳过**（1 项 Windows 本机路径分隔符既有失败）；宿主侧 **195 个测试文件、3191 项断言通过**（4 项 Windows 本机既有失败与基线一致）；UI 侧 **23 个测试文件**；发布前全链路自检（doctor）通过。数字随版本变化，以当次输出为准。
+- **测试基线（6.6.40）**：内核 `pytest` **1097 项通过 / 32 项跳过**（1 项 Windows 本机路径分隔符既有失败）；宿主侧 **196 个测试文件、3200 项断言通过**（4 项 Windows 本机既有失败与基线一致）；UI 侧 **23 个测试文件**；发布前全链路自检（doctor）通过。数字随版本变化，以当次输出为准。
 - **诚实门**：两类情况判 **FAIL 而非警告**——① 空跑（0 条发现却说「项目健康」）② 假绿（断言形同虚设）。缺基线时打 `SKIP` 并写明缺什么，不伪装 `PASS`。
 - **失败可追溯**：
   - 守卫拒绝全部落 `.coderef/audit_log/dsh-guard.jsonl`（规则号、标的、判据、出路）；
@@ -346,7 +346,7 @@ node scripts/install-skills.mjs --force      # 覆盖本地改动，先备份成
 
 ## 为什么从 MCP 换到常驻插件
 
-> **当前版本 6.6.39。** 5.X 已于 2026-11-16 封板，最终版 5.21.22；5.X 的公开仓在 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
+> **当前版本 6.6.40。** 5.X 已于 2026-11-16 封板，最终版 5.21.22；5.X 的公开仓在 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
 
 5.X 对真实大型遗留工程做了完整实测，暴露出三条**交付形态本身**的限制——修代码修不掉：
 
@@ -442,6 +442,7 @@ This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repos
 | 宿主侧架构、守卫细则、注入优先级、事件与触发契约、内核补丁、实测记录 | [coderef-dsh/README.md](coderef-dsh/README.md) |
 | 逐版更新、实测数字与项目历史（1.0 → 6.6.x） | [CHANGELOG.md](CHANGELOG.md) |
 | 多 Agent 分段审计配方（审计员 → 盲复核 → 协调器 → 人工确认，全程只读） | [docs/audit-agent.md](docs/audit-agent.md) |
+| 上下文经济学实测（6.6.40）：注入 / 工具返回 / 直接读原文三路成本 | [docs/experiments/context-economics-6.6.40.md](docs/experiments/context-economics-6.6.40.md) |
 | Agent 工具设计契约（三条模型公理、状态词表、硬门 / 软门） | [docs/agent-tool-contract.md](docs/agent-tool-contract.md) |
 | A/B 对照实验预注册模板 | [docs/experiment-preregistration-template.md](docs/experiment-preregistration-template.md) |
 | 公开自审反馈（6.5.0 实测记录，脱敏） | [docs/self-review-20261218.md](docs/self-review-20261218.md) |

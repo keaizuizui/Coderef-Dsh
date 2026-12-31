@@ -1,10 +1,17 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.6.39** ｜ 判定层：**CodeRef 6.6.39** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.6.40** ｜ 判定层：**CodeRef 6.6.40** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
+
+## 6.6.40 更新（上下文经济学：注入 / 工具返回 / 直接读原文三路成本可量、可复跑）
+
+- **新增 `report/context-econ.js` + `scripts/context-econ.mjs`**：量三路上下文成本——A 注入（跑真实 `createPreStepHandler` 装配出的样例 digest 字符数）、B 工具返回（最新 `audit_findings_*.json` 原始字节）、C 直接读原文（findings 引用的源文件合计字节）；token 只给 4 字符 ≈ 1 的粗估。支持 `--json`；没有审计数据时退出码 2 并说明原因，不打印假数字。
+- **实测记录 `docs/experiments/context-economics-6.6.40.md`**：方法、复跑命令、示例夹具（`ui-demo`：4 条 findings，A=364 字符 / B=420 字节 / C=470 字节，仅演示量级）、以及**未测的一臂如实说明**——「有注入 vs 没注入」的答对率需要真实对话模型，本机没有，给出后续 A/B 设计与判读规则（不预注册结论、不引用 RAGFlow 的自报数字当自己的）。
+- 新增 `test/context-econ.mjs`（8 项：token 粗估 / 比值与除零 / findings 两种形状 / 根外与缺失文件不计 / 取最新 findings / CLI `--json` / 无数据退出码 2）。
+- 回归：宿主 196 个测试文件、3200 项断言通过（4 项 Windows 既有失败与基线一致）；UI 23 个测试文件未变；内核未改；doctor 通过。
 
 ## 6.6.39 更新（成果血统 provenance：生成方 / 产物指纹 / 是否过期）
 
