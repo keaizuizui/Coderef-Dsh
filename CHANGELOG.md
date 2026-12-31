@@ -1,10 +1,19 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.6.40** ｜ 判定层：**CodeRef 6.6.40** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.6.41** ｜ 判定层：**CodeRef 6.6.41** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
+
+## 6.6.41 更新（事件溯源 + 回放：只追加判定流水，重放 diff 抓行为漂移）
+
+- **新增 `replay/event-log.js`**：只追加 JSONL 事件日志 `.coderef/audit_log/events-YYYYMMDD.jsonl`——每条带 `seq`（文件内从 1 递增）与 `ts`；按天分文件、单文件超过 1MB 自动滚到 `-2`/`-3`；读取时坏行跳过并计数（`readEventFile` / `readEventFiles`）；目录不存在自动创建。
+- **新增 `replay/replay.js`**：只重放纯确定性判定并与记录比对——`evidence_gate` 重算 `evaluateEvidenceGate` + `renderEvidenceGateLine`（比 `state` 与 `line`）；`inject_relevance` 在 `mode=auto` 且 `latest` 非空时重算 `isProjectRelated`（比 `related`）；其它 kind / 畸形事件计入 `skipped`（不认识就跳过、不假装通过）；不一致给出 `diffs`（字段 / 记录值 / 重放值）。
+- **接线**：`context/index.js` 的 `createPreStepHandler` 新增可选 `onEvent`（记录失败吞掉、不影响本轮注入）；`index.js` 把它接到 `appendEvent` 写 `.coderef/audit_log/`。本轮只覆盖 pre-step 两门（证据门槛 / 相关性门），守卫事件与 fork/多后端留 6.7.x。
+- **新增 `scripts/replay-events.mjs [项目根] [--json]`**：读日志 → 回放 → 打印/输出漂移摘要；退出码 0 无漂移 / 1 有漂移 / 2 没有事件日志。
+- 新增 `test/replay-events.mjs`（10 项：追加与 seq / 坏行跳过 / 滚动 / 回放一致 / 篡改抓 diff / 相关性三态 / skipped / pre-step 接线零漂移 / onEvent 抛错不影响注入 / CLI 0·1·2）。
+- 回归：宿主 197 个测试文件、3211 项断言通过（4 项 Windows 既有失败与基线一致）；UI 23 个测试文件未变；内核未改；doctor 通过。
 
 ## 6.6.40 更新（上下文经济学：注入 / 工具返回 / 直接读原文三路成本可量、可复跑）
 

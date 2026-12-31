@@ -492,9 +492,10 @@ export function createContextMessage(text) {
  * @param {() => string} [options.projectRoot] 梦的引用核验与被压住的论断都按当前会话工作区定位（无会话时由调用方退回配置根）
  * @param {() => boolean} [options.isActive] 工作方向门（issue #38）：返回 false 时整段跳过注入（不读 reader、不消费 trace、不占 oncePerTurn）；缺省恒为 true
  * @param {(sessionId: string) => Promise<any>} [options.readEvidenceGate] 证据门槛数据源（6.6.37）：返回 EvidenceSnapshot（见 evidence-gate.js）；只有 none/insufficient 才注入一行 `[证据不足]`；读取失败会被熔断兜底（连续失败跳过冷却期，保持旧行为）
+ * @param {(event: any) => void} [options.onEvent] 事件回调（6.6.41 事件溯源）：记录可回放的判定事件（`inject_relevance` / `evidence_gate`），写下失败也不影响本轮
  * @returns {(payload: any, next: () => Promise<any>) => Promise<any>}
  */
-export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, readDream, readMemory, readResident, readHealth, readSkill, readExtra, readArchitecture, governanceStatus, projectRoot, injectMode, isActive, readEvidenceGate }) {
+export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, readDream, readMemory, readResident, readHealth, readSkill, readExtra, readArchitecture, governanceStatus, projectRoot, injectMode, isActive, readEvidenceGate, onEvent }) {
   // 证据门槛数据源的熔断（6.6.37）：读取它失败到阈值就跳过冷却期（= 不做这道门、保持旧行为）。
   const evidenceGateBreaker = createCircuitBreaker()
   /** @type {Map<string, string>} session -> turn key already injected */
@@ -591,7 +592,12 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
       if (mode === 'off') return decision
       if (mode === 'auto') {
         const latest = latestUserText(payload.messages)
-        if (latest.length > 0 && !isProjectRelated(latest)) return decision
+        const related = latest.length > 0 ? isProjectRelated(latest) : null
+        // 事件溯源（6.6.41）：记下相关性门的输入与判定，供 replay 复核（写事件失败不影响本轮）。
+        if (typeof onEvent === 'function') {
+          try { onEvent({ kind: 'inject_relevance', session, payload: { mode, latest, related } }) } catch { /* 记录失败忽略 */ }
+        }
+        if (related === false) return decision
       }
 
       const digest = renderDigest(intentSet())
@@ -728,7 +734,12 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
         try {
           const snapshot = await readEvidenceGate(session)
           evidenceGateBreaker.recordSuccess()
-          evidenceGateLine = renderEvidenceGateLine(evaluateEvidenceGate(snapshot))
+          const gateResult = evaluateEvidenceGate(snapshot)
+          evidenceGateLine = renderEvidenceGateLine(gateResult)
+          // 事件溯源（6.6.41）：记下证据门槛的输入快照与判定结果，供 replay 复核。
+          if (typeof onEvent === 'function') {
+            try { onEvent({ kind: 'evidence_gate', session, payload: { snapshot, state: gateResult.state, line: evidenceGateLine } }) } catch { /* 记录失败忽略 */ }
+          }
         } catch {
           evidenceGateBreaker.recordFailure()
           evidenceGateLine = ''

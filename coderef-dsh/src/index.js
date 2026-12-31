@@ -24,6 +24,7 @@ import { createPreStepHandler, renderBansFromIntentSet } from './context/index.j
 import { gateInputFromStatus } from './context/evidence-gate.js'
 import { createWorkDirectionGate } from './work-direction.js'
 import { resolveToolPolicy } from './tools/tool-policy.js'
+import { appendEvent } from './replay/event-log.js'
 import { readDream } from './dream/read.js'
 import { createDreamProducer, producerGates } from './resident/dream-producer.js'
 import { createCapabilityProbe } from './health/capability.js'
@@ -2192,6 +2193,13 @@ export async function apply(ctx, config = {}) {
         const { context } = contextOf(sessionId)
         const status = typeof context.probe?.status === 'function' ? context.probe.status() : null
         return gateInputFromStatus(status)
+      },
+      // 事件溯源（6.6.41）：把可回放的判定事件追加到 .coderef/audit_log/events-YYYYMMDD.jsonl；
+      // 写失败绝不打断 pre-step（try/catch 吞掉）。
+      onEvent: event => {
+        try {
+          appendEvent({ dir: join(projectRoot, '.coderef', 'audit_log'), event })
+        } catch { /* 事件写不下也不影响本轮注入 */ }
       },
       readSkill: async sessionId => {
         // 本会话工作区对应的报告探针/治理探针/根路径（切会话时随之切换）。
