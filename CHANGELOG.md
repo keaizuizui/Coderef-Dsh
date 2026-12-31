@@ -1,10 +1,18 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.6.36** ｜ 判定层：**CodeRef 6.6.36** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.6.37** ｜ 判定层：**CodeRef 6.6.37** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
+
+## 6.6.37 更新（证据门槛 + 熔断：证据不足要明说，门坏了保旧行为）
+
+- **证据门槛（`context/evidence-gate.js`，纯确定性）**：把「手头证据够不够当现状用」判成四态——`none`（没审计过/读不到）、`insufficient`（过期；或所有发现都无可定位文件）、`partial`（新鲜度/定位完整度未知）、`sufficient`（有数据、不过期、都有定位）。只有 `none` / `insufficient` 才在注入里加一行 `[证据不足] 原因 → 下一步：coderef_audit`，不拿过期数据冒充结论、也不沉默。
+- **熔断（`context/circuit-breaker.js`）**：门槛数据源（及将来任何可失败判断）连续失败 3 次就跳过 60 秒、冷却到期只放 1 个探针；成功恢复、失败重新计时；熔断期间等于不做这道门＝保持旧行为（不丢证据、不拖慢每轮）。pre-step 接线的 `readEvidenceGate` 读取抛错即计数。
+- **接线**：`createPreStepHandler` 新增可选 `readEvidenceGate`；`index.js` 用当前会话工作区 `report-probe.status()` 的 `available / fresh / high / medium / low` 映射快照（`located` 无此信息保持 null，不冒充「全部有定位」）。门槛在相关性门与方向门之后：无关回合、`injectMode: 'off'`、`writing` 方向都不读取也不注入。
+- 新增 `test/evidence-gate.mjs`（16 项：四态判定 / 探针映射 / 提示行 / 熔断状态机 / 读取失败 3 次熔断 / pre-step 顺序）。
+- 回归：宿主 193 个测试文件、3162 项断言通过（4 项 Windows 既有失败与基线一致）；内核 / UI 未改；doctor 通过。
 
 ## 6.6.36 更新（结论—证据成对：claim + 证据指针）
 

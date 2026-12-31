@@ -30,6 +30,8 @@ import { evidenceOf, evidenceTag } from '../report/claim-evidence.js'
 import { renderTurnChanges } from '../observation/trace.js'
 import { latestUserText, recordUserNotice } from './user-notice.js'
 import { isProjectRelated, normalizeInjectMode } from './relevance.js'
+import { createCircuitBreaker } from './circuit-breaker.js'
+import { evaluateEvidenceGate, renderEvidenceGateLine } from './evidence-gate.js'
 
 export { latestUserText }
 
@@ -489,9 +491,12 @@ export function createContextMessage(text) {
  * @param {() => { roleGuards: unknown, governance: unknown, confirm?: unknown, roleSystem?: unknown, bans?: { ok: boolean, entries?: string[] } }} [options.governanceStatus] live switch/ban snapshot
  * @param {() => string} [options.projectRoot] 梦的引用核验与被压住的论断都按当前会话工作区定位（无会话时由调用方退回配置根）
  * @param {() => boolean} [options.isActive] 工作方向门（issue #38）：返回 false 时整段跳过注入（不读 reader、不消费 trace、不占 oncePerTurn）；缺省恒为 true
+ * @param {(sessionId: string) => Promise<any>} [options.readEvidenceGate] 证据门槛数据源（6.6.37）：返回 EvidenceSnapshot（见 evidence-gate.js）；只有 none/insufficient 才注入一行 `[证据不足]`；读取失败会被熔断兜底（连续失败跳过冷却期，保持旧行为）
  * @returns {(payload: any, next: () => Promise<any>) => Promise<any>}
  */
-export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, readDream, readMemory, readResident, readHealth, readSkill, readExtra, readArchitecture, governanceStatus, projectRoot, injectMode, isActive }) {
+export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, readDream, readMemory, readResident, readHealth, readSkill, readExtra, readArchitecture, governanceStatus, projectRoot, injectMode, isActive, readEvidenceGate }) {
+  // 证据门槛数据源的熔断（6.6.37）：读取它失败到阈值就跳过冷却期（= 不做这道门、保持旧行为）。
+  const evidenceGateBreaker = createCircuitBreaker()
   /** @type {Map<string, string>} session -> turn key already injected */
   const injected = new Map()
   // 注入模式：auto（默认，仅项目/代码相关回合注入）、always（旧行为每轮注入）、off（不注入）。
@@ -715,6 +720,21 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
         }
       }
 
+      // 证据门槛（6.6.37）：只回答「手头证据够不够当现状用」，不够就明说。
+      // 数据源可失败（读探针状态报错等）→ 失败计数进熔断：连败 3 次跳过 60s，
+      // 跳过期间等于不做这道门（保持旧行为、不丢证据、不拖慢每轮）。
+      let evidenceGateLine = ''
+      if (typeof readEvidenceGate === 'function' && evidenceGateBreaker.allow()) {
+        try {
+          const snapshot = await readEvidenceGate(session)
+          evidenceGateBreaker.recordSuccess()
+          evidenceGateLine = renderEvidenceGateLine(evaluateEvidenceGate(snapshot))
+        } catch {
+          evidenceGateBreaker.recordFailure()
+          evidenceGateLine = ''
+        }
+      }
+
       const { text } = assembleSections({
         maxBytes,
         sections: [
@@ -725,6 +745,7 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
           { name: 'resident', text: residentLine, priority: 1, atomic: true },
           { name: 'governance', text: governanceLine, priority: GOVERNANCE_STATUS_PRIORITY },
           { name: 'architecture', text: architectureLine, priority: ARCHITECTURE_IDENTITY_PRIORITY },
+          { name: 'evidence-gate', text: evidenceGateLine, priority: 2 },
           {
             name: 'intent',
             text: `${changeLine.length > 0 ? `${digest}${SEPARATOR}${changeLine}` : digest}${SEPARATOR}${PATH_RULE}`,

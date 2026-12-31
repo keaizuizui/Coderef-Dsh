@@ -21,6 +21,7 @@ import { createBackend } from './backend/client.js'
 import { createMissingKernelBackend, resolveKernelHome } from './backend/kernel-home.js'
 import { sessionKey } from './guards/deny.js'
 import { createPreStepHandler, renderBansFromIntentSet } from './context/index.js'
+import { gateInputFromStatus } from './context/evidence-gate.js'
 import { createWorkDirectionGate } from './work-direction.js'
 import { readDream } from './dream/read.js'
 import { createDreamProducer, producerGates } from './resident/dream-producer.js'
@@ -2167,6 +2168,14 @@ export async function apply(ctx, config = {}) {
           if (line.length > 0) lines.push(line)
         }
         return lines.join('\n')
+      },
+      // 证据门槛（6.6.37）：用当前会话工作区的报告探针状态喂给门槛判定；
+      // 探针没刷新/读不到都不猜——auditRan=false 或字段 null 会如实判成「证据不足/部分」。
+      // 这里抛错由 context 侧的熔断兜底（连续失败就跳过，不拖慢每轮）。
+      readEvidenceGate: async sessionId => {
+        const { context } = contextOf(sessionId)
+        const status = typeof context.probe?.status === 'function' ? context.probe.status() : null
+        return gateInputFromStatus(status)
       },
       readSkill: async sessionId => {
         // 本会话工作区对应的报告探针/治理探针/根路径（切会话时随之切换）。
