@@ -7,19 +7,24 @@
  * could not ask the memory layer anything — neither a semantic search nor a
  * quality check.
  *
- * This declaration restores exactly the two read actions the review asked for:
+ * This declaration restores exactly the read actions the review asked for:
  *   - `query`: semantic retrieval (falls back to keyword search when Ollama is
  *     absent) plus the structural query family the graph supports.
  *   - `quality`: the memory quality check (reference integrity, semantic
  *     coverage, bias), forced to read-only — `auto_fix` is never forwarded, so a
  *     model cannot silently rewrite memory as a side effect of a "check".
+ *   - `status` (R11): cognition coverage / module confidence / blind spots
+ *     (core/memory_layer.py:852 `status()`). It also renders a cognitive-map
+ *     HTML into the kernel's report dir and returns its path; that whole HTML is
+ *     deliberately NOT forwarded to the model (only the path + the structured
+ *     coverage/blindspots are), so the context does not get a full page dump.
  *
  * `sync` stays out: it is the resident layer's job, not a decision the model
  * should make mid-turn. The existing `[记忆]` digest injection is untouched.
  */
 
-/** Read actions exposed to the model. */
-export const MEMORY_ACTIONS = Object.freeze(['query', 'quality'])
+/** Read actions exposed to the model (status = R11 回植：认知覆盖度 + 盲区地图). */
+export const MEMORY_ACTIONS = Object.freeze(['query', 'quality', 'status'])
 
 /** Query types the kernel's memory layer dispatches (core/memory_layer.py:720-745). */
 export const MEMORY_QUERY_TYPES = Object.freeze([
@@ -70,6 +75,22 @@ export function isMemoryStatsAnswer(result) {
 }
 
 /**
+ * 内核 `action=status` 的返回体（core/memory_layer.py:852-901）：
+ * `{status:'ok', project_path, coverage:number(0-100), confidence_map:{模块:'high'|'medium'|'low'},
+ *   blindspots:[{category,category_label,item,detail,file_path,risk_level,user_should_know}],
+ *   dashboard_path, html}`。按形状识别，不依赖 action 回显（内核不回显 action）。
+ * @param {any} result
+ * @returns {boolean}
+ */
+export function isMemoryStatusAnswer(result) {
+  if (result === null || typeof result !== 'object' || Array.isArray(result)) return false
+  if (result.status !== 'ok') return false
+  if (typeof result.coverage !== 'number' || !Number.isFinite(result.coverage)) return false
+  if (!Array.isArray(result.blindspots)) return false
+  return result.confidence_map === undefined || (typeof result.confidence_map === 'object' && result.confidence_map !== null && !Array.isArray(result.confidence_map))
+}
+
+/**
  * @param {object} options
  * @param {{ call: (name: string, args?: any, options?: any) => Promise<any> }} options.backend
  * @param {() => string} options.projectRoot
@@ -83,8 +104,9 @@ export function memoryToolSpec({ backend, projectRoot, timeoutMs = 120_000 }) {
     description: [
       '只读查询项目记忆层：action=query 做语义检索（关键词/自然语言，Ollama 缺失时自动降级关键词匹配）',
       '或结构查询（stats/entity/callers/callees/impact/relations/file_entities/search/call_graph）；',
-      'action=quality 做记忆质量体检（引用完整性/语义覆盖/偏差），只报告不自动修复。',
-      '想确认「AI 到底记住了什么、记得准不准」时用它；环境事实的每轮摘要仍会自动注入，不必重复查询。',
+      'action=quality 做记忆质量体检（引用完整性/语义覆盖/偏差），只报告不自动修复；',
+      'action=status 看认知覆盖度（已索引/已语义化的代码比例）、各模块置信度与认知盲区地图（只读报告，不修改记忆）。',
+      '想确认「AI 到底记住了什么、记得准不准、哪里还没看见」时用它；环境事实的每轮摘要仍会自动注入，不必重复查询。',
       '记忆库/图谱不存在时会明确报错，请先跑 coderef_audit / coderef_scan，不要读成「没有记忆」。',
     ].join(''),
     parameters: {
@@ -93,7 +115,7 @@ export function memoryToolSpec({ backend, projectRoot, timeoutMs = 120_000 }) {
         action: {
           type: 'string',
           enum: [...MEMORY_ACTIONS],
-          description: 'query=检索记忆；quality=记忆质量体检（只读）。默认 query。',
+          description: 'query=检索记忆；quality=记忆质量体检（只读）；status=认知覆盖度/置信度/盲区地图（只读报告）。默认 query。',
         },
         query_type: {
           type: 'string',
@@ -122,6 +144,11 @@ export function memoryToolSpec({ backend, projectRoot, timeoutMs = 120_000 }) {
         // 只读体检：auto_fix 一律不转发，模型不能借"检查"顺手改记忆。
         // background:false 必须显式给：内核默认把重型工具后台化，否则拿到的是 task_id。
         return { project_path: ctx.projectRoot, action: 'quality', auto_fix: false, background: false }
+      }
+      if (action === 'status') {
+        // 只读报告：内核会重扫项目算覆盖度，并生成认知地图 HTML 到报告目录；
+        // 不传任何改写参数，background:false 强制同步拿终态。
+        return { project_path: ctx.projectRoot, action: 'status', background: false }
       }
 
       const queryType = typeof args?.query_type === 'string' ? args.query_type : 'semantic'
@@ -177,6 +204,19 @@ export function assertMemoryResult(result) {
     return { ok: true, summary: `记忆图谱 ${result.node_count} 节点 / ${result.edge_count} 边` }
   }
 
+  if (isMemoryStatusAnswer(result)) {
+    if (typeof result.coverage !== 'number' || !Number.isFinite(result.coverage)) {
+      return { ok: false, reason: '记忆状态报告缺少 coverage 覆盖度数值' }
+    }
+    if (!Array.isArray(result.blindspots)) {
+      return { ok: false, reason: '记忆状态报告缺少 blindspots 盲区数组' }
+    }
+    return {
+      ok: true,
+      summary: `记忆认知覆盖度 ${result.coverage}%，认知盲区 ${result.blindspots.length} 条`,
+    }
+  }
+
   if (result.action === 'quality' || (Array.isArray(result.findings) && result.coverage !== undefined)) {
     if (!Array.isArray(result.findings)) {
       return { ok: false, reason: '记忆质量体检缺少 findings 数组' }
@@ -222,6 +262,37 @@ export function shapeMemoryResult(result) {
     if (typeof result.built_at === 'string' && result.built_at.length > 0) {
       lines.push(`图谱构建于 ${result.built_at}，代码改动后需重新同步再查询。`)
     }
+    return lines.join('\n')
+  }
+
+  if (isMemoryStatusAnswer(result)) {
+    const confidence = result.confidence_map && typeof result.confidence_map === 'object'
+      ? result.confidence_map : {}
+    const levels = { high: 0, medium: 0, low: 0, other: 0 }
+    for (const value of Object.values(confidence)) {
+      if (value === 'high' || value === 'medium' || value === 'low') levels[value] += 1
+      else levels.other += 1
+    }
+    const blindspots = result.blindspots
+    const lines = [
+      `记忆认知状态：认知覆盖度 ${result.coverage}%（已索引/已语义化的代码比例）。`,
+      `模块置信度：高 ${levels.high} / 中 ${levels.medium} / 低 ${levels.low}${levels.other > 0 ? ` / 其他 ${levels.other}` : ''}（共 ${Object.keys(confidence).length} 个模块）。`,
+      `认知盲区：${blindspots.length} 条。`,
+    ]
+    const shown = blindspots.slice(0, 12)
+    for (const spot of shown) {
+      if (spot === null || typeof spot !== 'object') continue
+      const label = String(spot.category_label ?? spot.category ?? '盲区')
+      const item = String(spot.item ?? spot.file_path ?? '').trim()
+      const detail = String(spot.detail ?? '').trim()
+      const risk = String(spot.risk_level ?? '').trim()
+      lines.push(`- [${label}${risk ? `/${risk}` : ''}] ${item || '（未指明）'}${detail ? `：${detail}` : ''}`)
+    }
+    if (blindspots.length > shown.length) lines.push(`…另有 ${blindspots.length - shown.length} 条盲区未展开`)
+    if (typeof result.dashboard_path === 'string' && result.dashboard_path.length > 0) {
+      lines.push(`认知地图 HTML 已由内核生成：${result.dashboard_path}（整页 HTML 未放进上下文，可用浏览器打开）`)
+    }
+    lines.push('这是认知状态的只读报告：覆盖度低/有盲区只说明记忆尚未覆盖，不等于代码里没有问题；本工具不改写记忆。')
     return lines.join('\n')
   }
 

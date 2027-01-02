@@ -195,6 +195,13 @@ export function effectiveOutcome(finding, span) {
 const FINDING_KEYS = Object.freeze(['title', 'detail', 'file', 'line', 'rule', 'severity', 'symbols'])
 
 /**
+ * 内核 `coderef_verify_findings` 真实支持的 out_format（core/tools_manifest.py:783 +
+ * core/handlers_misc.py:331-338）：json=结构化（默认）；html=额外带 report_html
+ * （自包含人话 HTML 报告）；text=额外带 report_text（终端可读文本）。
+ */
+export const VERIFY_FINDINGS_FORMATS = Object.freeze(['json', 'html', 'text'])
+
+/**
  * @param {object} options
  * @param {{ call: (name: string, args?: any, options?: any) => Promise<any>, available: boolean }} options.backend
  * @param {() => string} options.projectRoot
@@ -229,6 +236,8 @@ export function verifyFindingsToolSpec({ backend, projectRoot, timeoutMs = 300_0
       '「无法核验」（部分符号命中、仅文件存在、无确定性证据）不等于引用成立，也不等于语义成立。',
       '与 grep/read 的差别：grep 只能看到字符串出现过，read 只能看到原文，两者都回答不了「这条论断引用的文件与符号真的存在吗」；',
       '本工具用知识图谱 + 静态原语逐条给 verdict 与证据链。即使上下文里已有结论，也要调我核验当次引用——注入不是证据。',
+      '可选 out_format（内核真实支持）：json（默认，只回结构化结果）/ text（额外附终端可读文本版 report_text）/ html（额外附自包含人话 HTML 报告 report_html，可供非编程人员阅读）。',
+      '无论哪种格式，verdict 的含义与口径都不变；报告格式不改变核验结论。',
     ].join(''),
     parameters: {
       type: 'object',
@@ -259,6 +268,11 @@ export function verifyFindingsToolSpec({ backend, projectRoot, timeoutMs = 300_0
           type: 'string',
           description: '可选入口符号（如 module.func），用于核验符号是否在该入口的静态调用管线内。',
         },
+        out_format: {
+          type: 'string',
+          enum: [...VERIFY_FINDINGS_FORMATS],
+          description: '输出格式（默认 json）：json=结构化结果；text=额外附终端可读文本版报告；html=额外附自包含人话 HTML 报告。',
+        },
       },
       required: ['findings'],
       additionalProperties: false,
@@ -276,6 +290,12 @@ export function verifyFindingsToolSpec({ backend, projectRoot, timeoutMs = 300_0
         background: false,
       }
       if (typeof args?.entry === 'string' && args.entry.length > 0) mapped.entry = args.entry
+      if (args?.out_format !== undefined) {
+        if (typeof args.out_format !== 'string' || !VERIFY_FINDINGS_FORMATS.includes(args.out_format)) {
+          throw new Error(`out_format 非法：只支持 ${VERIFY_FINDINGS_FORMATS.join(' / ')}（收到 ${JSON.stringify(args.out_format)}）`)
+        }
+        mapped.out_format = args.out_format
+      }
       return mapped
     },
     assert: assertVerifyFindingsResult,
@@ -533,7 +553,31 @@ export function shapeVerifyFindings(result, options = {}) {
   headline.push('提示：reference_confirmed=yes 只代表引用目标真实存在；logic_confirmed 仍为 unknown，'
     + '论断的语义结论要另读源码判断。')
   headline.push('静态图谱对动态调用与反射天然不完整，未命中不代表一定不存在。')
+  appendReportFormats(headline, result)
   return headline.join('\n')
+}
+
+/**
+ * `out_format=text|html` 时内核会在同一返回体上追加 report_text / report_html
+ * （handlers_misc.py:335-338）。原样附给模型——报告只是同一结论的另一种排版，
+ * 不改变 verdict；没请求就不出现。
+ * @param {string[]} lines
+ * @param {any} result
+ */
+function appendReportFormats(lines, result) {
+  const reportText = result?.report_text
+  if (typeof reportText === 'string' && reportText.trim().length > 0) {
+    lines.push('')
+    lines.push('—— 终端文本版报告（内核 report_text，out_format=text）——')
+    lines.push(reportText.trim())
+  }
+  const reportHtml = result?.report_html
+  if (typeof reportHtml === 'string' && reportHtml.trim().length > 0) {
+    const html = reportHtml.trim()
+    lines.push('')
+    lines.push(`—— 自包含人话 HTML 报告（内核 report_html，out_format=html，${html.length} 字符；可另存为 .html 用浏览器打开）——`)
+    lines.push(html)
+  }
 }
 
 /**

@@ -1,16 +1,21 @@
 /**
- * `coderef_frontend` 声明的 4 条真断言。
+ * `coderef_frontend` 声明的 4 条真断言 + R8「categories 不再空转」。
  *
  * 关键不是"内核有没有报错"，而是渲染出来的话有没有越界：
  *   - 正常结论必须带"静态审查，不替代运行时验证"；
  *   - 零命中只能降级成"没发现线索，不等于无问题"；
- *   - 非法 category / 串台回显必须被挡在四道闸之外；
+ *   - 非法返回值 / 串台回显必须被挡在断言里；
  *   - running 是进度，永远不能被当结论。
+ *
+ * R8：内核 handlers_misc._frontend 不读 categories（FrontendInspector.inspect 没有
+ * 这个参数），声明不再收 `categories`（收而不用 = 不实承诺）；findings 按内核真实
+ * 形状 { category, finding, severity, suggestion } 断言与渲染（类别是中文六类 + 待确认/未分类）。
  */
 import assert from 'node:assert/strict'
 
 import { createKernelTool } from '../src/tools/factory.js'
 import {
+  FRONTEND_FINDING_CATEGORIES,
   assertFrontend,
   frontendToolSpec,
   shapeFrontend,
@@ -45,21 +50,20 @@ function tool(answer) {
 
 const textOf = outcome => outcome.content.map(block => block.text ?? '').join('\n')
 
-/** 内核正常产出：2 条前端静态发现。 */
+/** 内核正常产出（真实形状，frontend_inspector.py:994-1003）：2 条前端静态发现。 */
 const VALID = {
   ok: true,
   status: 'completed',
   tool: 'coderef_frontend',
   project_path: '/project',
-  categories: ['a11y', 'perf'],
   findings: [
     {
-      title: '图片缺少 alt', category: 'a11y', file: 'src/page.tsx', line: 12,
-      tier: 'high', suggestion: '补 alt 文本',
+      category: '可达性', finding: '图片缺少 alt', severity: 'high',
+      suggestion: '补 alt 文本', verified: false, file: 'src/page.tsx', line: 12,
     },
     {
-      title: '未设置图片尺寸', category: 'perf', file: 'src/page.tsx', line: 20,
-      tier: 'low', suggestion: '写明 width / height',
+      category: '交互正确性', finding: '未设置图片尺寸', severity: 'low',
+      suggestion: '写明 width / height', verified: false, file: 'src/page.tsx', line: 20,
     },
   ],
   buttons: [], menu_tree: [], partial: false,
@@ -91,14 +95,18 @@ await check('1. 正常渲染：明细 / 计数 / 静态审查不替代运行时�
   assert.match(spec.description, /静态审查，不替代运行时验证/)
   assert.equal(definition.name, 'coderef_frontend')
 
-  const outcome = await call({ path: 'web', categories: ['a11y', 'perf'] })
+  // R8：schema 不再声明 categories（内核不读，收了就是空转承诺）。
+  assert.equal('categories' in spec.parameters.properties, false)
+  assert.deepEqual(Object.keys(spec.parameters.properties).sort(), ['path'])
+
+  const outcome = await call({ path: 'web' })
   assert.equal(outcome.isError, false)
   // 第 1 闸：强制同步 + 参数映射。
   assert.equal(backend.calls.length, 1)
   assert.equal(backend.calls[0].name, 'coderef_frontend')
   assert.equal(backend.calls[0].args.project_path, 'web')
   assert.equal(backend.calls[0].args.background, false)
-  assert.deepEqual(backend.calls[0].args.categories, ['a11y', 'perf'])
+  assert.equal('categories' in backend.calls[0].args, false)
 
   const text = textOf(outcome)
   assert.match(text, /前端静态审查/)
@@ -106,8 +114,19 @@ await check('1. 正常渲染：明细 / 计数 / 静态审查不替代运行时�
   assert.match(text, /图片缺少 alt/)
   assert.match(text, /src\/page\.tsx:12/)
   assert.match(text, /补 alt 文本/)
+  assert.match(text, /可达性/)
   assert.match(text, /high 1/)
   assert.match(outcome.summary, /2 条线索/)
+})
+
+await check('1b. R8：即使调用方塞 categories 也不转发给内核（不制造"筛选生效"的假象）', async () => {
+  const { backend, spec, call } = tool(VALID)
+  const outcome = await call({ path: 'web', categories: ['a11y', 'perf'] })
+  assert.equal(outcome.isError, false)
+  assert.equal('categories' in backend.calls[0].args, false)
+  // 描述里不再有"只跑指定维度子集"的承诺。
+  assert.doesNotMatch(spec.description, /categories/)
+  assert.doesNotMatch(spec.description, /只跑指定/)
 })
 
 await check('2. 零数据降级：零命中不等于页面无问题', async () => {
@@ -126,19 +145,7 @@ await check('2. 零数据降级：零命中不等于页面无问题', async () =
   assert.match(verdict.summary, /不等于页面无问题/)
 })
 
-await check('3. 非法参数 / 串台降级：被挡在内核调用之前或断言里', async () => {
-  const backend = fakeBackend(VALID)
-  const spec = frontendToolSpec({ backend, projectRoot: '/project', timeoutMs: 1000 })
-  const { call } = createKernelTool(spec)
-
-  const badCategory = await call({ categories: ['bogus'] })
-  assert.equal(badCategory.isError, true)
-  assert.match(badCategory.error.message, /categories/)
-  const emptyCategory = await call({ categories: [] })
-  assert.equal(emptyCategory.isError, true)
-  // 非法参数在 buildArgs 就被挡住，不该惊动内核。
-  assert.equal(backend.calls.length, 0)
-
+await check('3. 非法返回值 / 串台降级：被挡在断言里', async () => {
   // 串台：回显成 scan 的结论不能算到 frontend 名下。
   const crosstalk = tool({ ...VALID, tool: 'coderef_scan' })
   const cross = await crosstalk.call({})
@@ -152,6 +159,33 @@ await check('3. 非法参数 / 串台降级：被挡在内核调用之前或断�
   const broken = assertFrontend({ ...VALID, summary: { findings: 99 } })
   assert.equal(broken.ok, false)
   assert.match(broken.reason, /summary/)
+
+  // 内核不认识的 category（例如旧声明里编的 a11y）不是内核会产出的类别，拒绝。
+  const bogusCategory = assertFrontend({
+    ...VALID,
+    findings: [{ category: 'a11y', finding: '图片缺少 alt' }],
+  })
+  assert.equal(bogusCategory.ok, false)
+  assert.match(bogusCategory.reason, /不在内核支持清单内/)
+  assert.equal(FRONTEND_FINDING_CATEGORIES.includes('待确认'), true)
+  assert.equal(FRONTEND_FINDING_CATEGORIES.includes('a11y'), false)
+
+  // 没有 title 也没有 finding 的发现说明不了问题，拒绝。
+  const nameless = assertFrontend({ ...VALID, findings: [{ category: '可达性' }] })
+  assert.equal(nameless.ok, false)
+  assert.match(nameless.reason, /缺少 title\/finding/)
+
+  // 内核真实形状（只有 finding 字段、没有 title）必须放行。
+  const realShape = assertFrontend(VALID)
+  assert.equal(realShape.ok, true)
+  assert.match(realShape.summary, /2 条线索/)
+
+  // 待确认（降级条）也属于内核真实类别。
+  const pending = assertFrontend({
+    ...VALID,
+    findings: [{ category: '待确认', finding: '按钮 审查待确认：LLM 不可用', severity: 'low' }],
+  })
+  assert.equal(pending.ok, true)
 })
 
 await check('4. running 拒绝：进度不是结论', async () => {

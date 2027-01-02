@@ -16,6 +16,7 @@
  * failure, so the assertion refuses it rather than rendering "0 results" as if
  * the project had no callers.
  */
+import { withKernelNotices } from '../kernel-notices.js'
 
 /** Query types the kernel's `kg_query` dispatches (core/pr_kg.py:64-74). */
 export const QUERY_TYPES = Object.freeze([
@@ -134,7 +135,11 @@ export function queryToolSpec({ backend, projectRoot, timeoutMs = 60_000 }) {
       return mapped
     },
     assert: assertQueryResult,
-    render: result => [{ type: 'text', text: shapeQueryResult(result) }],
+    render: result => [{
+      type: 'text',
+      // 闸门 warn 与新鲜度硬戳按需追加在尾部（无这些字段时逐字不变）。
+      text: withKernelNotices(shapeQueryResult(result), result),
+    }],
   }
 }
 

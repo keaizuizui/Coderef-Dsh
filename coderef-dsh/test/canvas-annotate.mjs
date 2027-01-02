@@ -8,7 +8,7 @@
  *   - 写回结果必须过 target_arch 校验。
  */
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -152,8 +152,13 @@ await check('8. 工具入口：propose / apply 两个动作都能用，且拒绝
 
   const made = await tool.execute({ action: 'propose' })
   assert.match(made.report, /草案已生成/)
-  const match = made.report.match(/(\/[^\s]+target-arch-[0-9a-f]+\.json)/)
-  assert.ok(match, `报告里应带草案路径：${made.report}`)
+  // 草案路径按目录实际落盘文件取（报告里的路径在 Windows 是反斜杠，不靠正则猜）。
+  const proposalFiles = readdirSync(join(toolRoot, '.coderef', 'canvas', '.proposals'))
+    .filter(name => /^target-arch-[0-9a-f]+\.json$/.test(name))
+  assert.equal(proposalFiles.length, 1, `应恰好一份草案：${made.report}`)
+  const proposalPath = join(toolRoot, '.coderef', 'canvas', '.proposals', proposalFiles[0])
+  assert.equal(made.report.includes(proposalPath), true, `报告里应带草案路径：${made.report}`)
+  const match = [null, proposalPath]
 
   // apply 只收 confirmation_id：模型自填确认人/批准不算数。
   const selfSigned = await tool.execute({
@@ -166,7 +171,7 @@ await check('8. 工具入口：propose / apply 两个动作都能用，且拒绝
   assert.match(selfSigned.report, /确认门没有接上/)
 
   const unknown = await tool.execute({ action: 'delete' })
-  assert.match(unknown.report, /action 必须是 propose \/ ask \/ apply/)
+  assert.match(unknown.report, /action 必须是 propose \/ template \/ ask \/ apply/)
 })
 
 /** 造一套真实确认门：人侧来源只从 askTimed 记录进 answeredBy。 */
@@ -193,8 +198,8 @@ async function gateWith(selected, session = 's-canvas', stage = 'canvas-annotate
   return { gate, record }
 }
 
-/** 从 propose 报告里取草案路径 / 确认 stage（stage 绑定草案指纹）。 */
-const proposalPathOf = report => report.match(/(\/[^\s]+target-arch-[0-9a-f]+\.json)/)?.[1]
+/** 从 propose 报告里取草案路径（Windows 盘符路径与 POSIX 路径都认）/ 确认 stage（stage 绑定草案指纹）。 */
+const proposalPathOf = report => report.match(/([A-Za-z]:[\\/][^\s]+target-arch-[0-9a-f]+\.json|[\\/][^\s]+target-arch-[0-9a-f]+\.json)/)?.[1]
 const stageOf = report => report.match(/确认 stage：(\S+)/)?.[1]
 
 await check('9. 自填 confirmed_by / approved 必须被拒：apply 只认确认门记录', async () => {

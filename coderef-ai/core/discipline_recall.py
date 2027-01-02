@@ -27,8 +27,22 @@ def _fact(project_path: str, key: str, max_age_hours: float = 24) -> bool:
         return False
 
 
+def _same_guard_fp(last: dict, fp: dict) -> bool:
+    """守卫记录的指纹是否描述当前工作区（head / dirty / changed_files 同口径）。"""
+    return (last.get("head") == fp.get("head")
+            and bool(last.get("dirty")) == bool(fp.get("dirty"))
+            and last.get("changed_files") == fp.get("changed_files"))
+
+
 def _guard_state(project_path: str) -> Dict[str, str]:
-    """返回 ("ok"|"forgotten"|"unknown", 证据)。"""
+    """返回 ("ok"|"forgotten"|"unknown", 证据)。
+
+    指纹来源有两份，语义相同、来源要分清（R9）：
+      - `last_guard_fingerprint`：内核 change_guard 经 session_guard.record_guard 写入；
+      - `host_guard_fingerprint`：6.x 宿主的写入前变更守卫（dsh src/guards/host-state.js）
+        在改动落盘后记录的覆盖指纹（宿主守卫拦在写前，内核 session_guard 只在内核
+        重工具调用时刷新，因此宿主侧写入单独记一份，不冒充内核自己的记录）。
+    """
     try:
         from core.session_guard import git_fingerprint, load_state
     except Exception as e:  # noqa: BLE001
@@ -38,14 +52,15 @@ def _guard_state(project_path: str) -> Dict[str, str]:
         return "unknown", f"无法判定 git 状态: {fp['error']}"
     if not fp.get("dirty"):
         return "ok", "工作区干净，没有待守护的未提交变更"
-    last = load_state(project_path).get("last_guard_fingerprint")
-    if not isinstance(last, dict):
-        return "forgotten", "工作区有未提交变更，但没有 change_guard 运行记录"
-    same = (last.get("head") == fp.get("head")
-            and bool(last.get("dirty")) == bool(fp.get("dirty"))
-            and last.get("changed_files") == fp.get("changed_files"))
-    if same:
+    state = load_state(project_path)
+    last = state.get("last_guard_fingerprint")
+    if isinstance(last, dict) and _same_guard_fp(last, fp):
         return "ok", "最近一次 change_guard 的指纹与当前工作区一致"
+    host = state.get("host_guard_fingerprint")
+    if isinstance(host, dict) and _same_guard_fp(host, fp):
+        return "ok", "宿主变更守卫（dsh）已覆盖当前工作区：其记录的指纹与当前 git 状态一致"
+    if not isinstance(last, dict) and not isinstance(host, dict):
+        return "forgotten", "工作区有未提交变更，但没有 change_guard 运行记录"
     return "forgotten", "工作区在最近一次 change_guard 之后又发生了变化"
 
 
@@ -94,8 +109,10 @@ def recall(project_path: str) -> dict:
     if state == "ok":
         _add(passed, "change_guard", "变更守卫已覆盖当前工作区", evidence)
     elif state == "forgotten":
+        # 6.x 宿主不暴露 coderef_change_guard（宿主写入前守卫自动生效）；给出
+        # 模型真的调得到的补齐方式：调用重工具时内核会自动重跑变更守卫并刷新指纹。
         _add(forgotten, "change_guard", "变更守卫未覆盖当前工作区", evidence,
-             ["coderef_change_guard"])
+             ["coderef_audit（调用后内核会自动重跑变更守卫并刷新指纹）"])
     else:
         _add(unknown, "change_guard", "无法判定变更守卫", evidence)
 

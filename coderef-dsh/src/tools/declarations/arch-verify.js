@@ -21,6 +21,7 @@
  * 渲染时把量纲按实测值如实标出。
  */
 import { createKernelTool } from '../factory.js'
+import { appendKernelNotices } from '../kernel-notices.js'
 import { spillUnreadableReason, unpackSpill } from './spill.js'
 
 /** 四维：缺任何一维都说明评分没算完。 */
@@ -88,7 +89,8 @@ export function archVerifyToolSpec({ backend, projectRoot, timeoutMs = 300_000 }
       return mapped
     },
     assert: assertArchVerify,
-    render: renderArchVerify,
+    // 闸门 warn 与信封/新鲜度硬戳按需追加在尾部（无这些字段时逐字不变）。
+    render: raw => appendKernelNotices(renderArchVerify(raw), raw),
   }
 }
 

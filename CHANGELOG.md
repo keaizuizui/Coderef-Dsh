@@ -1,10 +1,27 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.7.6** ｜ 判定层：**CodeRef 6.7.6** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.7.7** ｜ 判定层：**CodeRef 6.7.7** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
+
+## 6.7.7 更新（回植：闸门 / 信封说话、remind 接线、只读面与人工脚本入口——把沉睡机制接回可见面）
+
+按五路考古的 F1–F4 / R4–R11 落地（宿主侧 + 工具侧），全部保持「不编、不越权、默认行为不突袭」：
+
+- **F1 闸门说话**：新建 `src/tools/kernel-notices.js`（`gateWarningLines`）；`audit` / `scan` / `report` / `interpret` / `arch-gap` / `arch-verify` / `query` 7 条声明在 render 末尾**按需**追加 `context.gate_warnings`（最多 3 行：id / title / reason / 建议，按 id|reason 去重；无则输出逐字不变）。`preconditionMode` / `CODEREF_PRECONDITION_MODE=block` 为**显式**开关（仅 block 时把 `preconditions.mode=block` 合并进 `.coderef/guard_config.json`，缺省 warn 不碰文件）。
+- **F2 信封 / 新鲜度硬戳**：同一 helper 的 `envelopeNoticeLines` 按需追加：`usable_for_decisions=false` → `cannot_conclude` + `blocked_by.human` 摘要；`freshness.code_newer` / `stale_reason` → `stale_reason` + `refresh_action`（也读 `query` 顶层 `freshness`）；`limitations` → KL 号并指向 `consumer_contract`。
+- **F3 remind 接线**：新建 `src/resident/remind.js`（`createRemindProbe`）：仅 backend 可用且距上次超间隔（默认 10 分钟）才调 `coderef_execute(intent=remind)` + `coderef_dispatch_report`；仅 `forgotten` 非空时产出一行 `[提醒] 纪律复盘…` 注入；为空不改注入文本；`remindProbe:false` / `remindIntervalMs` 可调。`dispatch_report` 末尾加「可调 `coderef_execute(intent=remind)`」提示与 `consumer_contract` 摘要（3 条必读 + KL-01~09 指向）。
+- **R9 变更守卫脱钩修复**：`core/discipline_recall.py` 的 `_guard_state` 同时接受宿主 `host_guard_fingerprint`，建议动作改为宿主可执行的 `coderef_audit…`；宿主新建 `src/guards/host-state.js`，在 `onMutation` 防抖取 git 指纹写 `.coderef/session_state.json` 的独立键 `host_guard_fingerprint`（保留 `facts`；非 git 不写）。
+- **F4 `operation_memory` 只读面**：`declarations/operation-memory.js` 开放 `recover`（默认）/ `query` / `find` / `status` / `export` + `query_type` / `keyword` / `name` / `output_path`；`buildArgs` 拒绝 `sync` / `setup_*`；默认 recover 行为与文案不变。
+- **R4 `scope` 人工入口**：新 `scripts/scope-entry.mjs`（add / remove / list / verify；写 `.coderef/scope.json` 与内核 scope 同形状；verify 复算排除数 / by_tool / 每条命中 / 可疑误伤；`--dry-run` / `--json`；exit 0/1/64/65）。**R5 `core_rules` 人工入口**：新 `scripts/core-rules.mjs`（show / set / reset；写内核 `wiki_generator._core_rules_path` 的真实位置）。
+- **R6 目标架构模板**：`canvas-annotate` 增 `action=template` + `template=hexagonal|modular_monolith|detect`（按 `arch_templates.py` 同口径在宿主生成初稿，只写 `.coderef/canvas/.proposals/target-arch-<指纹>.json`，走 ask→apply 人闸）。
+- **R8 `frontend.categories`**：删空转的 `categories`（内核不认）并对齐内核真实 findings 字段 / 类别；只做完整静态审查、不按维度筛选、不替代运行时。
+- **R11 小口径**：`verify_findings` 加 `out_format=json|html|text`；`owasp` 加 `out_format=json|report`；`arch_audit` 加 `include_deferred`；`memory` 加只读 `action=status`；`gov_report open_server/host/port`、`gov_pipeline` **有意不暴露**（批量直判 Verified 会绕过一人一签；文档明示）。
+- **收口 / 顺手**：`CODEREF_TOOL_PROFILE` 默认 `lite` → `full`（宿主不读内核 tools/list，工具面由 `toolPolicy` 决定；原双轨失效）；`canvas-annotate` 测试的两处 Windows 路径正则修正 → 既有失败由 4 项降为 3 项；新测试 `core-rules` 的硬编码 Python 路径改走环境变量（消除 suite-selfaudit 新违规）。
+- 测试：新增 `kernel-notices`（10）、`operation-memory-actions`（9）、`remind-probe`（7）、`host-guard-state`（7）、`scope-entry`（10）、`core-rules`（10）、`canvas-template`（10）；内核 `test_discipline_recall.py` 加宿主指纹用例；`frontend`（5）、`owasp`（5）、`declarations-p0`（54）、`declarations-arch`（111）、`parity-tools`（27）更新。
+- 回归：宿主 209 个测试文件、3392 项断言通过（PASS 205 / FAIL 3 项 Windows 既有失败与基线一致 / SKIP 1）；内核 `pytest` 1110 项通过 / 32 项跳过（1 项 Windows 既有失败不变）；UI 23 个测试文件；doctor 通过。
 
 ## 6.7.6 更新（review 修复 + 创新传播修正 + 回植 R1–R3：检查变真、噪声归零、评估台有入口）
 

@@ -31,6 +31,7 @@ import { createKernelTool } from '../factory.js'
 import { kernelErrorReason } from '../registry.js'
 import { SEVERITY_ORDER, severityRank } from '../../report/severity.js'
 import { blockedReasonText, shapeBlocked } from './blocked.js'
+import { withKernelNotices } from '../kernel-notices.js'
 import { unwrapSpill } from './spill.js'
 
 /** 默认每页条数；上限保证单次返回不会重新变成一整包。 */
@@ -137,7 +138,11 @@ export function auditToolSpec({ backend, projectRoot, timeoutMs = 600_000 }) {
     assert: assertAuditResult,
     render: (result, args) => [{
       type: 'text',
-      text: shape(result, args, typeof projectRoot === 'function' ? projectRoot() : projectRoot),
+      // 闸门 warn 与结论信封/新鲜度硬戳按需追加在尾部（无这些字段时逐字不变）。
+      text: withKernelNotices(
+        shape(result, args, typeof projectRoot === 'function' ? projectRoot() : projectRoot),
+        result,
+      ),
     }],
   }
 }

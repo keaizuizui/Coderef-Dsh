@@ -226,6 +226,59 @@ console.log('\n# verify_findings: the three outcomes')
   })
 }
 
+console.log('\n# verify_findings: R11 out_format（内核真实支持 json|html|text）')
+
+{
+  const base = verificationAnswer([
+    { verdict: 'confirmed', title: 'run 未处理空值', file: 'src/index.js' },
+  ])
+  await check('默认不送 out_format（内核默认 json），schema 枚举与内核 manifest 一致', async () => {
+    const backend = fakeBackend(base)
+    const spec = verifyFindingsToolSpec({ backend, projectRoot: () => '/project' })
+    assert.deepEqual([...spec.parameters.properties.out_format.enum], ['json', 'html', 'text'])
+    const tool = createVerifyFindingsToolDefinition({ backend, projectRoot: () => '/project' })
+    await tool.execute({ findings: [{ title: 'run 未处理空值' }] }, {})
+    assert.equal('out_format' in backend.calls[0].args, false)
+  })
+
+  await check('out_format 透传给内核；text 追加 report_text、html 追加 report_html（不改变 verdict 口径）', async () => {
+    // 模拟内核 handlers_misc.py:335-338：只有请求对应格式才追加对应报告字段。
+    const answer = (name, args) => ({
+      ...base,
+      ...(args.out_format === 'text' ? { report_text: '论断核验报告===\n[OK] #1「run 未处理空值」 已证实' } : {}),
+      ...(args.out_format === 'html' ? { report_html: '<!DOCTYPE html><html><body><h1>论断核验报告</h1></body></html>' } : {}),
+    })
+    const backend = fakeBackend(answer)
+    const tool = createVerifyFindingsToolDefinition({ backend, projectRoot: () => '/project' })
+
+    const textOutcome = await tool.execute({ findings: [{ title: 'run 未处理空值' }], out_format: 'text' }, {})
+    assert.equal(backend.calls[0].args.out_format, 'text')
+    assert.match(textOutcome.report, /终端文本版报告/)
+    assert.match(textOutcome.report, /论断核验报告===/)
+    assert.match(textOutcome.report, /引用已确认/)
+    assert.doesNotMatch(textOutcome.report, /HTML 报告/)
+
+    const htmlOutcome = await tool.execute({ findings: [{ title: 'run 未处理空值' }], out_format: 'html' }, {})
+    assert.equal(backend.calls[1].args.out_format, 'html')
+    assert.match(htmlOutcome.report, /HTML 报告/)
+    assert.match(htmlOutcome.report, /<!DOCTYPE html>/)
+    assert.match(htmlOutcome.report, /自包含/)
+    // 报告只是附加排版：verdict 段落照旧
+    assert.match(htmlOutcome.report, /verdict=confirmed/)
+  })
+
+  await check('非法 out_format 在 buildArgs 拦下（不惊动内核）', async () => {
+    const backend = fakeBackend(base)
+    const { call } = createKernelTool(verifyFindingsToolSpec({ backend, projectRoot: () => '/project' }))
+    for (const bad of ['markdown', '', 42]) {
+      const outcome = await call({ findings: [{ title: 'x' }], out_format: bad })
+      assert.equal(outcome.isError, true)
+      assert.match(outcome.error.message, /out_format/)
+    }
+    assert.equal(backend.calls.length, 0)
+  })
+}
+
 console.log('\n# verify_findings: the content assertion')
 
 {

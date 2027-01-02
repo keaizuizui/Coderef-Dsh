@@ -37,6 +37,12 @@ export const LLM_LABELS = Object.freeze({
   LLM10: '无界消耗',
 })
 
+/**
+ * 内核真实支持的 out_format（core/tools_manifest.py:901 + owasp_compliance.py:192-276）：
+ * json=结构化归并结果（默认）；report=额外附中文 Markdown 合规报告（report_markdown）。
+ */
+export const OWASP_OUT_FORMATS = Object.freeze(['json', 'report'])
+
 /** 合规归并不该继承全量审计的 600s 预算。 */
 const TIMEOUT_CEILING_MS = 300_000
 
@@ -88,6 +94,7 @@ export function owaspToolSpec({ backend, projectRoot, timeoutMs = 300_000 }) {
       '这是应用 / 模型使用侧的风险归类，不是 CVE 或依赖漏洞扫描；',
       '依赖 CVE 属于 coderef_scan 的 sca 维度，两者不可混同，也不能互相替代。',
       '0 条命中只表示没有归并出 LLM 风险信号，不等于合规认证或安全证明。',
+      '可选 out_format：json（默认，结构化归并）/ report（额外附中文 Markdown 合规报告 report_markdown，逐类说明）。',
     ].join(''),
     parameters: {
       type: 'object',
@@ -100,6 +107,11 @@ export function owaspToolSpec({ backend, projectRoot, timeoutMs = 300_000 }) {
           type: 'array',
           items: { type: 'string', enum: [...LLM_IDS] },
           description: '只看指定的 LLM 编号子集（如 ["LLM01","LLM06"]，省略则全部）。',
+        },
+        out_format: {
+          type: 'string',
+          enum: [...OWASP_OUT_FORMATS],
+          description: '输出格式（默认 json）：json=结构化归并结果；report=额外附中文 Markdown 合规报告。',
         },
       },
       additionalProperties: false,
@@ -118,6 +130,12 @@ export function owaspToolSpec({ backend, projectRoot, timeoutMs = 300_000 }) {
           throw new Error(`ids 非法：只支持 ${LLM_IDS.join(' / ')}`)
         }
         mapped.ids = [...args.ids]
+      }
+      if (args?.out_format !== undefined) {
+        if (typeof args.out_format !== 'string' || !OWASP_OUT_FORMATS.includes(args.out_format)) {
+          throw new Error(`out_format 非法：只支持 ${OWASP_OUT_FORMATS.join(' / ')}（收到 ${JSON.stringify(args.out_format)}）`)
+        }
+        mapped.out_format = args.out_format
       }
       return mapped
     },
@@ -230,6 +248,14 @@ export function shapeOwasp(result) {
   }
   lines.push('')
   lines.push('提示：归并结果是风险归类，不是合规认证或安全证明；结论需人工复核。')
+
+  // out_format=report：内核追加中文 Markdown 合规报告（owasp_compliance.py:276-277）。
+  // 只是同一份归并结论的另一种排版，不改写上面的风险口径。
+  if (typeof result.report_markdown === 'string' && result.report_markdown.trim().length > 0) {
+    lines.push('')
+    lines.push('—— 中文合规报告（内核 report_markdown，out_format=report）——')
+    lines.push(result.report_markdown.trim())
+  }
 
   return lines.join('\n')
 }

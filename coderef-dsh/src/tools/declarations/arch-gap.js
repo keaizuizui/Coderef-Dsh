@@ -24,6 +24,7 @@
  */
 import { createKernelTool } from '../factory.js'
 import { blockedReasonText, shapeBlocked } from './blocked.js'
+import { appendKernelNotices } from '../kernel-notices.js'
 import { spillUnreadableReason, unpackSpill } from './spill.js'
 
 /**
@@ -72,7 +73,8 @@ export function archGapToolSpec({ backend, projectRoot, timeoutMs = 300_000 }) {
       project_path: typeof args?.path === 'string' && args.path.length > 0 ? args.path : ctx.projectRoot,
     }),
     assert: assertArchGap,
-    render: renderArchGap,
+    // 闸门 warn 与信封/新鲜度硬戳按需追加在尾部（无这些字段时逐字不变）。
+    render: raw => appendKernelNotices(renderArchGap(raw), raw),
   }
 }
 

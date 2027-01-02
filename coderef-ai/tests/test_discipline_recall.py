@@ -77,6 +77,42 @@ class RecallTest(unittest.TestCase):
             self.assertNotIn("knowledge_graph", ids)
             self.assertTrue(out["envelope"]["usable_for_decisions"])
 
+    def test_host_guard_fingerprint_covers_workspace(self):
+        """R9：6.x 宿主变更守卫写入的 host_guard_fingerprint 也算覆盖。"""
+        with tempfile.TemporaryDirectory() as project:
+            _write(project, ".gitignore", ".coderef/\ncache/\n")
+            _write(project, "a.py", "x = 1\n")
+            _git(project, "init")
+            _git(project, "-c", "user.name=CodeRef",
+                 "-c", "user.email=coderef@local", "add", ".")
+            _git(project, "-c", "user.name=CodeRef",
+                 "-c", "user.email=coderef@local", "commit", "-m", "init")
+            _write(project, "a.py", "x = 2\n")  # 工作区变脏
+
+            from core.session_guard import git_fingerprint, load_state, save_state
+            fp = git_fingerprint(project)
+            self.assertTrue(fp["dirty"])
+            state = load_state(project)
+            state["host_guard_fingerprint"] = {
+                "head": fp["head"], "dirty": fp["dirty"],
+                "changed_files": fp["changed_files"],
+                "at": "2027-01-01T00:00:00",
+            }
+            save_state(project, state)
+
+            state_found, evidence = discipline_recall._guard_state(project)
+            self.assertEqual(state_found, "ok")
+            self.assertIn("宿主", evidence)
+
+            # 之后再改文件：覆盖指纹过期 → forgotten，且建议动作模型真的调得到
+            _write(project, "b.py", "y = 1\n")
+            state_found, _ = discipline_recall._guard_state(project)
+            self.assertEqual(state_found, "forgotten")
+            out = discipline_recall.recall(project)
+            item = [f for f in out["forgotten"] if f["id"] == "change_guard"][0]
+            self.assertNotIn("coderef_change_guard", item["owner_actions"])
+            self.assertTrue(any("coderef_audit" in a for a in item["owner_actions"]))
+
 
 class RemindChainTest(unittest.TestCase):
     def test_plan_and_execute_check_step(self):

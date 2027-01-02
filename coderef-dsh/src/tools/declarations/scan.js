@@ -23,6 +23,7 @@
 import { createKernelTool } from '../factory.js'
 import { createFpMatcher } from '../../report/fp-store.js'
 import { isKnownFalsePositiveRule, ruleIdOfTitle } from '../../report/known-false-positives.js'
+import { appendKernelNotices } from '../kernel-notices.js'
 import { unwrapSpill } from './spill.js'
 
 /** 内核支持的 11 个维度。与内核 `tools_manifest._SINGLE_TOOL_LABELS` 同源。 */
@@ -109,7 +110,11 @@ export function scanToolSpec({ backend, projectRoot, timeoutMs = 300_000 }) {
     },
     assert: assertScan,
     // 误报登记在项目根下：与 audit/report 同一个出口口径，命中项就地标注。
-    render: (result) => renderScan(result, typeof projectRoot === 'function' ? projectRoot() : projectRoot),
+    // 闸门 warn 与结论信封/新鲜度硬戳按需追加在尾部（无这些字段时逐字不变）。
+    render: (result) => appendKernelNotices(
+      renderScan(result, typeof projectRoot === 'function' ? projectRoot() : projectRoot),
+      result,
+    ),
   }
 }
 

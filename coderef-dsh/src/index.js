@@ -63,6 +63,8 @@ import { ensureBaseline } from './resident/baseline.js'
 import { createMetricsProbe } from './resident/metrics.js'
 import { createScanProbe } from './resident/scan-probe.js'
 import { createResident } from './resident/index.js'
+import { createRemindProbe } from './resident/remind.js'
+import { createHostGuardRecorder, writePreconditionMode } from './guards/host-state.js'
 import { createTriggerActions } from './resident/trigger-actions.js'
 import { createTriggerHttp } from './resident/trigger-http.js'
 import { createTriggerWatch } from './resident/trigger-watch.js'
@@ -449,6 +451,22 @@ export async function apply(ctx, config = {}) {
   log.info?.(`coderef-dsh: confirm=${runtime.confirm}（${describePolicy(runtime.confirm)}）`)
   log.info?.(`coderef-dsh: auditAuto=${runtime.auditAuto}（${describeAuditPolicy(runtime.auditAuto)}）`)
 
+  // 前置闸门档位（F1 回植）：内核缺省 `preconditions.mode = warn`（只附
+  // gate_warnings 不拦），dsh 默认不写 `.coderef/guard_config.json`，行为与接入前
+  // 一致。只有显式配置 `preconditionMode: 'block'` 或环境变量
+  // `CODEREF_PRECONDITION_MODE=block` 才合并写入 block 档（保留已有 query/gates）；
+  // 默认 warn 绝不触碰项目里的守护配置，避免突然把老用户的调用拦住。
+  const preconditionMode = (
+    typeof options.preconditionMode === 'string'
+      ? options.preconditionMode
+      : String(process.env.CODEREF_PRECONDITION_MODE ?? '')
+  ).trim().toLowerCase()
+  if (preconditionMode === 'block') {
+    writePreconditionMode(projectRoot, 'block', { log })
+  } else if (preconditionMode.length > 0 && preconditionMode !== 'warn') {
+    log.warn?.(`coderef-dsh 配置：preconditionMode=${JSON.stringify(preconditionMode)} 不认识，按默认 warn（不写 guard_config.json）`)
+  }
+
   // 事件出口（默认关闭）。
   //   CODEREF_EVENTS=1                    → 落盘 `.coderef/dsh/events.jsonl`
   //   CODEREF_EVENT_WEBHOOK=<url>         → 额外 POST 同一份事件（3 秒超时，失败重试）
@@ -801,7 +819,9 @@ export async function apply(ctx, config = {}) {
         args: options.kernelArgs ?? ['-m', 'core.mcp_server'],
         cwd: kernelHome.cwd,
         env: {
-          CODEREF_TOOL_PROFILE: options.kernelProfile ?? 'lite',
+          // 工具面由宿主 toolPolicy（full/core/auto）决定；内核这个 env 只过滤 tools/list
+          // 且宿主按名调用不经过它——默认 full 对齐，避免 5.x「lite」口径误导（6.7.7）。
+          CODEREF_TOOL_PROFILE: options.kernelProfile ?? 'full',
           CODEREF_AUTO_SETUP: '0',
           PYTHONUTF8: '1',
           PYTHONIOENCODING: 'utf-8',
@@ -835,6 +855,27 @@ export async function apply(ctx, config = {}) {
       memoryCheckIntervalMs: Number(options.memoryCheckIntervalMs ?? 3_600_000),
     })
   if (resident !== null && typeof ctx.effect === 'function') ctx.effect(() => () => { resident.close() })
+
+  // F3：给 5.x 的 remind（纪律复盘）一个常驻触发点。只在后端已就绪时低频跑
+  // execute(intent=remind)+dispatch_report；有 forgotten 时把一行 `[提醒]` 拼进
+  // 常驻注入段（readResident），无 forgotten 时 summary() 为空串，既有注入逐字不变。
+  const remindProbe = backend === null || options.remindProbe === false
+    ? null
+    : createRemindProbe({
+      backend,
+      projectRoot: activeRoot,
+      log,
+      intervalMs: Number(options.remindIntervalMs ?? process.env.CODEREF_REMIND_INTERVAL_MS ?? 600_000),
+    })
+  if (remindProbe !== null && typeof ctx.effect === 'function') ctx.effect(() => () => { remindProbe.close() })
+
+  // R9：宿主写入前变更守卫保护过的工作区，在改动落盘后（防抖）把与内核同口径的
+  // git 指纹写进 `.coderef/session_state.json` 的 host_guard_fingerprint，供内核
+  // `discipline_recall` 判定「变更守卫已覆盖」，不再误报「没有 change_guard 记录」。
+  const hostGuardRecorder = backend === null
+    ? null
+    : createHostGuardRecorder({ projectRoot: activeRoot, log })
+  if (hostGuardRecorder !== null && typeof ctx.effect === 'function') ctx.effect(() => () => { hostGuardRecorder.dispose() })
 
   // The graph keeps itself fresh from filesystem events; the kernel does the
   // incremental work (mtime+size snapshots), so this is cheap enough to leave on.
@@ -1033,6 +1074,8 @@ export async function apply(ctx, config = {}) {
     projectRoot: activeRoot,
     onMutation: () => {
       resident?.markDirty()
+      // 宿主变更守卫已让这次写入落盘：防抖记录覆盖指纹（非 git 目录静默跳过）。
+      hostGuardRecorder?.schedule()
       // 项目文件真的变了，梦也该知道——它整理的是「项目里发生的事」，
       // 不是「有人说话」。只让对话置位的话，用户埋头写代码时梦永远不醒
       // （DREAM.md 十天没更新的成因就是这个）。
@@ -2088,6 +2131,8 @@ export async function apply(ctx, config = {}) {
           resident?.summary?.(payload?.turn),
           graph?.summary?.(),
           dreamRunner?.summary?.(),
+          // 只有纪律复盘发现遗漏（forgotten 非空）时这一行才非空。
+          remindProbe?.summary?.(),
         ].filter(line => typeof line === 'string' && line.length > 0)
         // 报告页的取数与生成挪到这里（按当前会话工作区的报告探针/写入器）。
         //
@@ -2126,6 +2171,8 @@ export async function apply(ctx, config = {}) {
         // Queue the next rounds without waiting for them: a slow kernel must not
         // delay the turn that is about to start.
         resident?.schedule?.('pre-step')
+        // 低频纪律复盘：内核未就绪 / 间隔未到 / 上一拍未完时内部直接跳过。
+        remindProbe?.schedule?.('pre-step')
         void graph?.refresh?.('pre-step')
         // 只记活动，不在 pre-step 里直接跑梦：判断集中在 dream 的后台一拍里。
         // 直接跑的话每轮都要问内核 due（而且内核只看时间，不看有没有新材料）。

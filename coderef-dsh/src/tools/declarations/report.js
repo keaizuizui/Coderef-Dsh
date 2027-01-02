@@ -32,6 +32,7 @@ import { isAbsolute, join, resolve } from 'node:path'
 
 import { createKernelTool } from '../factory.js'
 import { createFpMatcher } from '../../report/fp-store.js'
+import { withKernelNotices } from '../kernel-notices.js'
 import { unwrapSpill } from './spill.js'
 
 /** 人话报告（用户入口）相对项目根的位置；与 `src/report/plain-page.js` 的契约一致。 */
@@ -198,9 +199,14 @@ export function reportToolSpec({ backend, projectRoot, reportRoot, timeoutMs = 3
     // 显式 path 覆盖时与 buildArgs 同一目标（相对路径按生效根解析），不再读别的项目。
     render: (result, args) => [{
       type: 'text',
-      text: shapeReport(result, {
-        projectRoot: reportTargetRoot(args, { projectRoot, reportRoot }),
-      }),
+      // 页面正文仍不进上下文；只在尾部按需附内核闸门 warn 与信封/新鲜度硬戳
+      // （无这些字段时逐字不变）。
+      text: withKernelNotices(
+        shapeReport(result, {
+          projectRoot: reportTargetRoot(args, { projectRoot, reportRoot }),
+        }),
+        result,
+      ),
     }],
   }
 }

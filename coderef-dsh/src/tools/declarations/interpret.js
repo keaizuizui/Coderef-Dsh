@@ -29,6 +29,7 @@ import { statSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 
 import { createKernelTool } from '../factory.js'
+import { withKernelNotices } from '../kernel-notices.js'
 import { unwrapSpill } from './spill.js'
 
 export const INTERPRET_ACTIONS = Object.freeze(['health', 'dashboard', 'wiki', 'prompt', 'assets', 'scorecard'])
@@ -157,7 +158,11 @@ export function interpretToolSpec({ backend, projectRoot, timeoutMs = 300_000 })
       return mapped
     },
     assert: assertInterpret,
-    render: result => [{ type: 'text', text: shapeInterpret(result) }],
+    render: result => [{
+      type: 'text',
+      // 闸门 warn 与信封/新鲜度硬戳按需追加在尾部（无这些字段时逐字不变）。
+      text: withKernelNotices(shapeInterpret(result), result),
+    }],
   }
 }
 

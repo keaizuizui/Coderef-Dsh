@@ -92,6 +92,8 @@
 | 「显式 0 被当缺省」观察扫描（opt-in，6.7.4 / 6.7.5 读规则本体） | `node scripts/falsy-scan.mjs <项目根> [--json]`（只读；观察候选，不进 findings；本体里 `FALSY-01` 未登记或 `deprecated` → 自动停用） |
 | 规则本体校验（6.7.5） | `node scripts/rules-ontology.mjs [--json]`（exit 0 一致 / 1 漂移 / 2 读不到真源） |
 | 上下文包导出（6.7.5，opt-in） | `node scripts/context-bundle.mjs <项目根> [--out <file>]`（默认 stdout JSON；`--out` / `--out=` 才写文件；`digest` 自校验） |
+| 范围层人工入口（6.7.7） | `node scripts/scope-entry.mjs add <pattern> --kind <exclude_glob|ignore_lib|include_override> [--reason …]`（`remove` / `list` / `verify`；`--dry-run` / `--json`） |
+| 核心模块规则人工入口（6.7.7） | `node scripts/core-rules.mjs show|set|reset [--dry-run] [--json]`（写内核 `core_rules_<hash>.json` 真实位置） |
 | 怎么验提示映射（6.7.2） | `node test/verify-hints.mjs` |
 | 判定回放 diff | `node scripts/replay-events.mjs <项目根> [--json]` |
 | 文档声明—证据 | `node test/docs-claims.mjs` |
@@ -119,5 +121,6 @@
 | 事件溯源 + 回放 | 6.6.41 | `replay/event-log.js`、`replay/replay.js`、`scripts/replay-events.mjs` |
 | 「怎么验」提示 + 配对 A/B 协议 | 6.7.2 | `report/verify-hints.js`、`tech-plain.js`、`context-econ.js`（`summarizePairedAb` / `--pairs`）、`docs/experiments/context-economics-6.6.40.md` §四 |
 | 门三态 + 规则本体 + PROV 映射 + 上下文包（trustgraph 借鉴） | 6.7.5 | `context/policy-tri.js`、`rules/ontology.js`、`report/prov.js`、`report/context-bundle.js`、`scripts/context-bundle.mjs`、`scripts/rules-ontology.mjs`、`docs/experiments/trustgraph-ab-6.7.5.md` |
+| 宿主回植（F1–F4 / R9 / R10）：声明按需追加 `gate_warnings` 与 `envelope` / 新鲜度硬戳；`remind` 常驻探针 + 宿主守卫指纹；`operation_memory` 只读子集；scope-entry / core-rules 人工脚本；`canvas-annotate action=template`；`gov_pipeline` 有意不暴露 | 6.7.7 | `tools/kernel-notices.js`、`resident/remind.js`、`guards/host-state.js`、`scripts/scope-entry.mjs`、`scripts/core-rules.mjs`、`declarations/{operation-memory,canvas-annotate,frontend}.js`、`core/discipline_recall.py` |
 | review 修复（4 major + minor）+ 创新传播 Q1–Q4（加权口径 / 驱动量 / `advice` / `functional_review`）+ 回植 R1–R3（评估台入口 / 死引用 / 画布参数） | 6.7.6 | `report/context-bundle.js`、`rules/ontology.js`、`report/innovation-digest.js`、`core/innovation_propagation_detector.py`、`core/functional_review.py`、`core/report_panels.py`、`coderef-ui/src/client/sidebar.js`、`tools/declarations/{arch-canvas,flow-canvas}.js` |
 | **确定性上下文供给层契约** | **6.7.0** | **本文件** + `docs/audit-agent.md` §10 |

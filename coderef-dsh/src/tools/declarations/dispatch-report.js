@@ -10,6 +10,7 @@
  * 不能只把 verdict 当结论念出来。
  */
 import { createKernelTool } from '../factory.js'
+import { CONSUMER_CONTRACT_NOTE } from '../kernel-notices.js'
 import { unwrapSpill } from './spill.js'
 
 /** 报告信封认可的终态（status=ok 表示链 completed）。 */
@@ -200,5 +201,10 @@ export function shapeDispatchReport(result) {
   } else if (Array.isArray(result.step_index)) {
     lines.push(`中间步骤 ${result.step_index.length} 步（默认折叠，可按需展开核对）。`)
   }
+  // R10：已知限制登记（KL-01~KL-09）与使用契约原本只在内核 coderef_version 的
+  // consumer_contract 里，模型看不到；在链报告尾部附一句可读摘要（不改注入）。
+  lines.push(CONSUMER_CONTRACT_NOTE)
+  // F3 入口提示：纪律复盘（5.x 的 remind）仍可经未被精简档收走的 execute 显式调用。
+  lines.push('纪律复盘：coderef_execute(intent="remind") 可查「你忘了什么」（操作记忆 / 变更守卫 / 知识图谱 / 审计产物）。')
   return lines.join('\n')
 }

@@ -49,6 +49,7 @@ export function archAuditToolSpec({ backend, projectRoot, timeoutMs = 300_000 })
       '',
       '结果里的健康度只在该项目**确实存在依赖边**时才有意义：调用边与导入边都为 0 时内核仍会给出"优秀"，',
       '那是建图失败的样子。本工具在零边时会拒绝输出结论，并在结论里写明依据了多少条调用边与导入边。',
+      '可选 include_deferred=true：把函数内延迟导入（在函数体里 import）也计入导入期环（默认 false：只标注 deferred_import_refs，不参与环检测）。',
       '同步等待诊断完成再返回；相对路径会按项目根解析。若内核报错/未执行，会把 status、task_id 与真实 error 一起透出。',
     ].join(''),
     parameters: {
@@ -57,6 +58,10 @@ export function archAuditToolSpec({ backend, projectRoot, timeoutMs = 300_000 })
         path: {
           type: 'string',
           description: '要诊断的目录（相对项目根或绝对路径）。省略则诊断项目根。',
+        },
+        include_deferred: {
+          type: 'boolean',
+          description: '是否把函数内延迟导入计入导入期环（默认 false，只标注 deferred_import_refs 不计入环）。',
         },
       },
       additionalProperties: false,
@@ -67,12 +72,19 @@ export function archAuditToolSpec({ backend, projectRoot, timeoutMs = 300_000 })
     buildArgs: (args, ctx) => {
       const root = typeof ctx.projectRoot === 'function' ? ctx.projectRoot() : ctx.projectRoot
       const raw = typeof args?.path === 'string' && args.path.length > 0 ? args.path : root
-      return {
+      const mapped = {
         // 内核只接受绝对路径；相对路径在这里按项目根解析，别把 '.' 原样送进去。
         project_path: raw && !isAbsolute(raw) ? resolve(root, raw) : raw,
         // 内核默认后台化会先回 running；诊断要一次拿到终态。
         background: false,
       }
+      if (args?.include_deferred !== undefined) {
+        if (typeof args.include_deferred !== 'boolean') {
+          throw new Error(`include_deferred 必须是布尔值（收到 ${JSON.stringify(args.include_deferred)}）`)
+        }
+        mapped.include_deferred = args.include_deferred
+      }
+      return mapped
     },
     assert: assertArchAudit,
     render: renderArchAudit,
@@ -202,6 +214,10 @@ export function renderArchAudit(result) {
   const importCycles = typeof summary.import_cycles === 'number' ? summary.import_cycles : 0
   if (importCycles > 0) {
     lines.push(`导入期环 ${importCycles} 处（模块 import 关系互相成环，运行到导入阶段即可能死锁/循环加载）`)
+  }
+  const deferredRefs = Array.isArray(result.deferred_import_refs) ? result.deferred_import_refs.length : 0
+  if (deferredRefs > 0) {
+    lines.push(`函数内延迟导入 ${deferredRefs} 处（默认只标注、不计入导入期环；include_deferred=true 时才计入）`)
   }
   lines.push(`架构健康度 ${summary.health} / 10（${summary.health_label}）`)
   const importEdges = typeof stats.imports_edges === 'number' ? stats.imports_edges : 0

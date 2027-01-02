@@ -32,7 +32,7 @@ import { fileURLToPath } from 'node:url'
 
 import { createBackend } from '../src/backend/client.js'
 import { createKernelTool } from '../src/tools/factory.js'
-import { archAuditToolSpec } from '../src/tools/declarations/arch-audit.js'
+import { archAuditToolSpec, renderArchAudit } from '../src/tools/declarations/arch-audit.js'
 import { archGapToolSpec } from '../src/tools/declarations/arch-gap.js'
 import { archVerifyToolSpec } from '../src/tools/declarations/arch-verify.js'
 import { flowVerifyToolSpec } from '../src/tools/declarations/flow-verify.js'
@@ -468,6 +468,46 @@ console.log('\n# declarations: arguments')
   await check('arch_audit maps the project path onto the kernel arguments', () => {
     assert.equal(backend.calls[0].name, 'coderef_arch_audit')
     assert.equal(backend.calls[0].args.project_path, '/project')
+  })
+}
+
+console.log('\n# declarations: arch_audit R11 include_deferred')
+
+{
+  const spec = archAuditToolSpec({ backend: { call: async () => ARCH_AUDIT_WITH_EDGES }, projectRoot: '/project' })
+  await check('include_deferred is declared as an optional boolean', () => {
+    assert.equal(spec.parameters.properties.include_deferred.type, 'boolean')
+    assert.equal(spec.parameters.required, undefined)
+  })
+
+  const { backend, call } = tool(archAuditToolSpec, ARCH_AUDIT_WITH_EDGES)
+  await call({})
+  await check('include_deferred is not sent when the model omits it (kernel default false)', () => {
+    assert.equal('include_deferred' in backend.calls[0].args, false)
+  })
+
+  const withDeferred = tool(archAuditToolSpec, ARCH_AUDIT_WITH_EDGES)
+  const outcome = await withDeferred.call({ include_deferred: true })
+  await check('include_deferred=true is forwarded to the kernel', () => {
+    assert.equal(outcome.isError, false)
+    assert.equal(withDeferred.backend.calls[0].args.include_deferred, true)
+  })
+
+  const bad = tool(archAuditToolSpec, ARCH_AUDIT_WITH_EDGES)
+  const failed = await bad.call({ include_deferred: 'yes' })
+  await check('non-boolean include_deferred is refused before the kernel is called', () => {
+    assert.equal(failed.isError, true)
+    assert.match(failed.error.message, /include_deferred/)
+    assert.equal(bad.backend.calls.length, 0)
+  })
+
+  await check('deferred_import_refs are surfaced in the rendered text, not silently dropped', () => {
+    const text = renderArchAudit({
+      ...ARCH_AUDIT_WITH_EDGES,
+      deferred_import_refs: [{ from: 'src/a.js', to: 'src/b.js' }],
+    })[0].text
+    assert.match(text, /函数内延迟导入 1 处/)
+    assert.match(text, /include_deferred=true/)
   })
 }
 

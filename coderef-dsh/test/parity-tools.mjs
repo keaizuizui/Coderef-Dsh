@@ -177,12 +177,48 @@ check('query_type 前置在 buildArgs 校验（不经工厂也不漏）', () => 
 
 console.log('\n# coderef_memory（声明契约，mock = 真内核捕获体）')
 
-check('只暴露 query/quality 两个只读动作，不含 sync', () => {
-  assert.deepEqual([...MEMORY_ACTIONS], ['query', 'quality'])
+check('只暴露 query/quality/status 三个只读动作，不含 sync', () => {
+  assert.deepEqual([...MEMORY_ACTIONS], ['query', 'quality', 'status'])
   assert.equal(MEMORY_QUERY_TYPES.includes('semantic'), true)
   const backend = fakeBackend({ results: [], total: 0, status: 'ok' })
   const spec = memoryToolSpec({ backend, projectRoot: '/project' })
-  assert.deepEqual(spec.parameters.properties.action.enum, ['query', 'quality'])
+  assert.deepEqual(spec.parameters.properties.action.enum, ['query', 'quality', 'status'])
+})
+
+check('R11：status 同步调用内核，断言认内核真实形状，渲染覆盖度/置信度/盲区且不吐整页 HTML', async () => {
+  const statusAnswer = {
+    status: 'ok',
+    project_path: '/project',
+    tool: 'coderef_memory',
+    coverage: 62.5,
+    confidence_map: { 'src/a': 'high', 'src/b': 'medium', 'src/c': 'low' },
+    blindspots: [
+      { category: 'dynamic', category_label: '动态调用', item: 'src/c/factory.py', detail: 'getattr 动态派发未见调用边', risk_level: 'medium' },
+    ],
+    dashboard_path: '/tmp/coderef-report/memory_cognitive_map_abc.html',
+    html: '<!DOCTYPE html><html><body>整页认知地图</body></html>',
+  }
+  const { backend, tool } = build(memoryToolSpec, statusAnswer)
+  const outcome = await tool.call({ action: 'status' })
+  assert.equal(outcome.isError, false)
+  const call = backend.calls[0]
+  assert.equal(call.name, 'coderef_memory')
+  assert.equal(call.args.action, 'status')
+  assert.equal(call.args.background, false)
+  assert.equal('auto_fix' in call.args, false)
+  const text = outcome.content.map(b => b.text ?? '').join('\n')
+  assert.match(text, /认知覆盖度 62\.5%/)
+  assert.match(text, /高 1 \/ 中 1 \/ 低 1/)
+  assert.match(text, /认知盲区：1 条/)
+  assert.match(text, /动态调用\/medium/)
+  assert.match(text, /getattr 动态派发未见调用边/)
+  assert.match(text, /memory_cognitive_map_abc\.html/)
+  assert.doesNotMatch(text, /整页认知地图/, '整页 HTML 不得塞进模型上下文')
+  assert.equal(assertMemoryResult(statusAnswer).ok, true)
+
+  // 缺 blindspots / coverage 非数值 → 判否（不把残缺返回当覆盖度结论）
+  assert.equal(assertMemoryResult({ status: 'ok', coverage: 50 }).ok, false)
+  assert.equal(assertMemoryResult({ status: 'ok', coverage: 'high', blindspots: [] }).ok, false)
 })
 
 check('quality 强制 auto_fix=false，模型不能借体检改记忆', async () => {

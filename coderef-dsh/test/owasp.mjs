@@ -176,4 +176,42 @@ await check('4. running 拒绝：进度不是结论', async () => {
   assert.match(shapeOwasp(running), /进度不是结论/)
 })
 
+await check('5. R11：out_format=report 透传内核并附中文合规报告（report_markdown）；非法值被挡', async () => {
+  const withReport = {
+    ...VALID,
+    out_format: 'report',
+    report_markdown: '# OWASP LLM Top 10 合规报告\n\n## 摘要\n共有 2 条风险信号。',
+  }
+  const { backend, spec, call } = tool(withReport)
+  assert.deepEqual([...spec.parameters.properties.out_format.enum], ['json', 'report'])
+  assert.match(spec.description, /report_markdown/)
+
+  const outcome = await call({ out_format: 'report' })
+  assert.equal(outcome.isError, false)
+  assert.equal(backend.calls[0].args.out_format, 'report')
+  const text = textOf(outcome)
+  assert.match(text, /中文合规报告/)
+  assert.match(text, /OWASP LLM Top 10 合规报告/)
+  assert.match(text, /共有 2 条风险信号/)
+  // report 只是附加排版：风险口径与「不是 CVE 扫描」边界仍在
+  assert.match(text, /这不是 CVE \/ 依赖漏洞扫描/)
+  assert.equal(outcome.summary.includes('非 CVE / 依赖扫描（sca）结论'), true)
+
+  // 默认（不传）不送 out_format，内核按 json 返回，渲染里也不出现报告段
+  const plain = tool(VALID)
+  const plainOut = await plain.call({})
+  assert.equal('out_format' in plain.backend.calls[0].args, false)
+  assert.doesNotMatch(textOf(plainOut), /中文合规报告/)
+
+  // 非法 out_format 在 buildArgs 被拦下，不惊动内核
+  const badBackend = fakeBackend(VALID)
+  const bad = createKernelTool(owaspToolSpec({ backend: badBackend, projectRoot: '/project', timeoutMs: 1000 }))
+  for (const value of ['html', 'markdown', '']) {
+    const failed = await bad.call({ out_format: value })
+    assert.equal(failed.isError, true)
+    assert.match(failed.error.message, /out_format/)
+  }
+  assert.equal(badBackend.calls.length, 0)
+})
+
 console.log(`\n${passed} passed\n`)

@@ -17,20 +17,14 @@
 import { createKernelTool } from '../factory.js'
 import { kernelErrorReason } from '../registry.js'
 
-/** 内核支持的六类前端静态审查维度。 */
-export const FRONTEND_CATEGORIES = Object.freeze([
-  'a11y', 'semantics', 'perf', 'security', 'responsive', 'build',
+/**
+ * 内核 findings.category 的真实取值域（core/frontend_inspector.py:99 CATEGORIES +
+ * `待确认` 降级条 + `未分类`）。内核**不接受**调用方按维度筛选：`inspect()` 没有
+ * categories 参数，所以本声明不提供 `categories` 入参（曾经收而不用，是不实承诺）。
+ */
+export const FRONTEND_FINDING_CATEGORIES = Object.freeze([
+  '交互正确性', '反馈缺失', '禁用与边界', '可达性', '错误处理', '一致性', '待确认', '未分类',
 ])
-
-/** 维度的中文名，用于把模型的调用意图对上内核枚举，并渲染成人话。 */
-const CATEGORY_LABELS = Object.freeze({
-  a11y: '无障碍',
-  semantics: '语义化',
-  perf: '性能',
-  security: '前端安全',
-  responsive: '响应式',
-  build: '构建配置',
-})
 
 /** 静态审查不该继承全量审计的 600s 预算；早失败比晚失败好。 */
 const TIMEOUT_CEILING_MS = 300_000
@@ -78,9 +72,9 @@ export function frontendToolSpec({ backend, projectRoot, timeoutMs = 300_000 }) 
     name: 'coderef_frontend',
     description: [
       '用户说「审查一下前端代码」「检查这个页面有没有无障碍 / 性能 / 安全问题」「提交前做一次前端静态检查」时调用本工具。',
-      '前端静态审查：对 HTML / CSS / JS / TS / 组件模板做静态规则检查，覆盖',
-      'a11y（无障碍）/ semantics（语义化）/ perf（性能）/ security（前端安全）/ responsive（响应式）/ build（构建配置），',
-      '逐条给出 file:line、级别与修复建议。',
+      '前端静态审查：对 HTML / CSS / JS / TS / 组件模板做静态规则检查，',
+      '内核按交互正确性 / 反馈缺失 / 禁用与边界 / 可达性 / 错误处理 / 一致性等维度归类线索（不可按维度开关，每次跑完整静态审查），',
+      '逐条给出类别、级别、位置与修复建议。',
       '本工具是静态审查，不替代运行时验证：不启动浏览器、不执行页面脚本、不做视觉回归；',
       '交互、渲染结果与真实运行时行为必须由浏览器 / E2E 另行验证。',
       '0 条发现只表示静态规则未命中，不等于页面没有问题；发现是规则线索，不自动等同已确认缺陷。',
@@ -92,11 +86,6 @@ export function frontendToolSpec({ backend, projectRoot, timeoutMs = 300_000 }) 
           type: 'string',
           description: '要审查的目录（相对项目根或绝对路径）。省略则审查项目根。',
         },
-        categories: {
-          type: 'array',
-          items: { type: 'string', enum: [...FRONTEND_CATEGORIES] },
-          description: '只跑指定的审查维度子集（省略则全部）。',
-        },
       },
       additionalProperties: false,
     },
@@ -105,18 +94,12 @@ export function frontendToolSpec({ backend, projectRoot, timeoutMs = 300_000 }) 
     ctx: { backend, projectRoot },
     buildArgs: (args, ctx) => {
       // HEAVY 类工具默认后台化，只回 task_id + running；必须强制同步拿终态。
-      const mapped = {
+      // 只送内核真正读取的参数（handlers_misc._frontend：mode/url/entry/check_levels/
+      // persona/journey/project_path）。内核没有 categories 入参，这里不发。
+      return {
         project_path: typeof args?.path === 'string' && args.path.length > 0 ? args.path : ctx.projectRoot,
         background: false,
       }
-      if (args?.categories !== undefined) {
-        if (!Array.isArray(args.categories) || args.categories.length === 0
-          || !args.categories.every(c => typeof c === 'string' && FRONTEND_CATEGORIES.includes(c))) {
-          throw new Error(`categories 非法：只支持 ${FRONTEND_CATEGORIES.join(' / ')}`)
-        }
-        mapped.categories = [...args.categories]
-      }
-      return mapped
     },
     assert: assertFrontend,
     render: result => [{ type: 'text', text: shapeFrontend(result) }],
@@ -158,12 +141,14 @@ export function assertFrontend(result) {
   }
   for (const [index, finding] of result.findings.entries()) {
     if (!isObject(finding)) return { ok: false, reason: `第 ${index + 1} 条发现不是对象` }
-    if (typeof finding.title !== 'string' || finding.title.trim().length === 0) {
-      return { ok: false, reason: `第 ${index + 1} 条发现缺少 title，无法说明问题` }
+    // 内核真实形状（frontend_inspector.py:994-1003）：{ category, finding, severity,
+    // suggestion, verified }；旧版声明按 title 校验，真实内核产物反而会被拒。
+    if (findingTitle(finding).length === 0) {
+      return { ok: false, reason: `第 ${index + 1} 条发现缺少 title/finding，无法说明问题` }
     }
     if (finding.category !== undefined
-      && (typeof finding.category !== 'string' || !FRONTEND_CATEGORIES.includes(finding.category))) {
-      return { ok: false, reason: `第 ${index + 1} 条发现的 category=${JSON.stringify(finding.category)} 不在支持清单内` }
+      && (typeof finding.category !== 'string' || !FRONTEND_FINDING_CATEGORIES.includes(finding.category))) {
+      return { ok: false, reason: `第 ${index + 1} 条发现的 category=${JSON.stringify(finding.category)} 不在内核支持清单内` }
     }
   }
 
@@ -177,6 +162,17 @@ export function assertFrontend(result) {
     ok: true,
     summary: `前端静态审查 ${result.findings.length} 条线索——静态审查，不替代运行时验证`,
   }
+}
+
+/**
+ * 发现的标题：内核真实字段是 `finding`，旧声明按 `title` 渲染；两者都认。
+ * @param {any} finding
+ * @returns {string}
+ */
+function findingTitle(finding) {
+  if (typeof finding?.title === 'string' && finding.title.trim().length > 0) return finding.title.trim()
+  if (typeof finding?.finding === 'string' && finding.finding.trim().length > 0) return finding.finding.trim()
+  return ''
 }
 
 /**
@@ -207,11 +203,11 @@ export function shapeFrontend(result) {
   } else {
     lines.push('')
     for (const [index, finding] of findings.slice(0, 50).entries()) {
-      const category = typeof finding?.category === 'string'
-        ? `${finding.category}（${CATEGORY_LABELS[finding.category] ?? finding.category}）` : '未分类'
+      const category = typeof finding?.category === 'string' && finding.category.length > 0
+        ? finding.category : '未分类'
       const where = typeof finding?.file === 'string'
         ? `${finding.file}${Number.isInteger(finding?.line) ? `:${finding.line}` : ''}` : ''
-      lines.push(`#${index + 1} [${finding?.tier ?? finding?.severity ?? '?'}] [${category}] ${finding?.title ?? '未命名发现'}${where ? ` · ${where}` : ''}`)
+      lines.push(`#${index + 1} [${finding?.tier ?? finding?.severity ?? '?'}] [${category}] ${findingTitle(finding) || '未命名发现'}${where ? ` · ${where}` : ''}`)
       if (typeof finding?.suggestion === 'string' && finding.suggestion.length > 0) {
         lines.push(`   建议：${finding.suggestion}`)
       }
