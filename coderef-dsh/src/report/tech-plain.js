@@ -32,6 +32,7 @@ import {
   ruleIdOfTitle,
 } from './known-false-positives.js'
 import { evidenceTag, unlocatedNote } from './claim-evidence.js'
+import { verifyHintFor } from './verify-hints.js'
 
 export { KNOWN_FALSE_POSITIVES } from './known-false-positives.js'
 
@@ -606,6 +607,10 @@ function renderFindingBlock(finding, index, matcher = null) {
     // 口径统一走 claim-evidence 的 unlocatedNote（不再硬编码同一句话）。
     lines.push(`- **证据**：${unlocatedNote(finding)}`)
   }
+  // 怎么验（6.7.2 / astra-playbook）：按规则族给一句「修完拿什么输入去试」；
+  // 未归类不出行；措辞是「建议验证、未执行」，不冒充已验证。
+  const verifyHint = verifyHintFor(info.ruleId)
+  if (verifyHint.length > 0) lines.push(`- **怎么验（建议验证，未执行）**：${verifyHint}`)
   if (info.detail) lines.push(`- **实际触发**：${ensureStop(info.detail)}`)
   lines.push(`- **风险**：${info.risk}`)
   lines.push(`- **建议动作**：${info.action}`)

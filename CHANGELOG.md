@@ -1,10 +1,19 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.7.1** ｜ 判定层：**CodeRef 6.7.1** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.7.2** ｜ 判定层：**CodeRef 6.7.2** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
+
+## 6.7.2 更新（astra-playbook 借鉴落地：finding「怎么验」一行 + 配对 A/B 协议）
+
+承接 2027-01-02 调研（`study-astra-playbook-20270102.md`），只借方法不借数字：
+
+- **报告每条问题加「怎么验」一行**：新增 `report/verify-hints.js`（纯映射、按规则族匹配、未归类不出行——宁缺勿编）；`tech-plain.js` 在「定位 / 证据」之后输出 `- **怎么验（建议验证，未执行）**：…`。五类检查：`PARAM-*` → 参数四值（缺字段 / 空串 / null / 显式 false 或 0）；`CHANGE-02..05` → 原例 + 戳穿错误修法的用例（修前失败修后通过）；`CHANGE-06` → 搜全部引用处逐个跑；`AGENT-SEC-11/25/26/70` → 阈值本身与两侧值（超时 / 限流 / 预算）；`AGENT-SEC-06/07/30/33..39/42/45/53/55/60/63/64/66/PT/LMEXEC` → 特殊字符输入各跑一次。措辞一律「建议验证、未执行」，不写「已验证」；旧调用 / 未归类规则输出不变。
+- **配对 A/B 协议落进 6.6.40 的答对率空档**：`docs/experiments/context-economics-6.6.40.md` §四改写为「已定协议、未跑」——配对 + 逐对交替先后、同快照 / 隔离目录 / 工具白名单、耗时 / 输出 token 与功能通过数双指标、非缓存输入 token 对照、主动报严格子集与反向样本、剔除必须交代；`report/context-econ.js` 新增 `summarizePairedAb()`（配对差 = A−B；缺字段跳过不补 0）；CLI `scripts/context-econ.mjs --pairs <pairs.json> [--json]` 输出汇总表（只统计，不声称结果）。
+- 新增 `test/verify-hints.mjs`（10 项）；`test/context-econ.mjs` 增配对汇总与 `--pairs` CLI 用例（12 项）；`docs/context-supply.md` §2/§5/§7 同步。
+- 回归：宿主 198 个测试文件、3236 项断言通过（4 项 Windows 既有失败与基线一致）；UI 23 未变；内核未改；doctor 通过。
 
 ## 6.7.1 更新（深度 review 全量修复：事件日志 / 隐私 / 度量口径 / 相关性门）
 

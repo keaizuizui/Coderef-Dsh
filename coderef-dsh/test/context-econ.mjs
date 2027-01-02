@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { economicsOf, estimateTokens, measureProject } from '../src/report/context-econ.js'
+import { economicsOf, estimateTokens, measureProject, summarizePairedAb } from '../src/report/context-econ.js'
 
 let passed = 0
 const check = async (label, fn) => {
@@ -184,6 +184,72 @@ await check('没有审计数据：退出码 2，stderr 说明原因（不打印�
   assert.equal(r.status, 2)
   assert.match(r.stderr, /context-econ:/)
   assert.equal(r.stdout.trim(), '')
+})
+
+console.log('\n# 4. 配对 A/B 汇总（6.7.2 / astra-playbook 配对协议）')
+
+await check('summarizePairedAb：配对差 = A − B；均值/中位数/通过率；缺字段的指标跳过不补 0', () => {
+  const pairs = [
+    { A: { ms: 120, toolCalls: 4, outputTokens: 300, uncachedInputTokens: 5000, passed: true }, B: { ms: 200, toolCalls: 6, outputTokens: 500, uncachedInputTokens: 5100, passed: true } },
+    { A: { ms: 100, toolCalls: 3, outputTokens: 250, uncachedInputTokens: 4800, passed: true }, B: { ms: 180, toolCalls: 6, outputTokens: 600, uncachedInputTokens: 4900, passed: false } },
+    { A: { ms: 140, passed: false }, B: { ms: 160, passed: true } },
+    'not-a-pair',
+  ]
+  const s = summarizePairedAb(pairs)
+  assert.equal(s.total, 4)
+  assert.equal(s.valid, 3)
+  assert.equal(s.dropped, 1)
+  assert.equal(s.metrics.ms.n, 3)
+  assert.equal(s.metrics.ms.aMean, 120)
+  assert.equal(s.metrics.ms.bMean, 180)
+  assert.equal(s.metrics.ms.meanDiff, -60)
+  assert.equal(s.metrics.ms.medianDiff, -80, '差值 [-80,-80,-20] 的中位数是 -80')
+  assert.equal(s.metrics.toolCalls.n, 2, '缺字段的对不计入该指标')
+  assert.equal(s.metrics.toolCalls.meanDiff, -2.5)
+  assert.equal(s.metrics.outputTokens.n, 2)
+  assert.equal(s.metrics.outputTokens.meanDiff, -275)
+  assert.equal(s.pass.n, 3)
+  assert.equal(s.pass.aPassed, 2)
+  assert.equal(s.pass.bPassed, 2)
+  assert.equal(s.pass.aRate, 0.67)
+  assert.equal(s.pass.diff, 0)
+})
+
+await check('summarizePairedAb：空输入/全无效 → 计数 0、均值 null（不编数）', () => {
+  for (const input of [[], null, [null, 42, {}]]) {
+    const s = summarizePairedAb(input)
+    assert.equal(s.metrics.ms.n, 0)
+    assert.equal(s.metrics.ms.aMean, null)
+    assert.equal(s.metrics.ms.meanDiff, null)
+    assert.equal(s.pass.n, 0)
+    assert.equal(s.pass.aRate, null)
+    assert.equal(s.pass.diff, null)
+  }
+})
+
+await check('CLI --pairs：输出汇总（表 / --json 可机读）；缺文件参数或坏文件退出 2', () => {
+  const pairsFile = join(makeTemp('coderef-econ-pairs-'), 'pairs.json')
+  writeFileSync(pairsFile, JSON.stringify([
+    { A: { ms: 100, outputTokens: 300, passed: true }, B: { ms: 150, outputTokens: 450, passed: true } },
+    { A: { ms: 130, outputTokens: 320, passed: false }, B: { ms: 120, outputTokens: 400, passed: true } },
+  ]), 'utf8')
+  const r = spawnSync(process.execPath, [SCRIPT, '--pairs', pairsFile, '--json'], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+  const out = JSON.parse(r.stdout)
+  assert.equal(out.total, 2)
+  assert.equal(out.metrics.ms.meanDiff, -20)
+  assert.equal(out.pass.aRate, 0.5)
+  assert.equal(out.pass.bRate, 1)
+  const table = spawnSync(process.execPath, [SCRIPT, '--pairs', pairsFile], { encoding: 'utf8' })
+  assert.equal(table.status, 0)
+  assert.match(table.stdout, /配对 A\/B 汇总/)
+  assert.match(table.stdout, /功能通过/)
+
+  const missingArg = spawnSync(process.execPath, [SCRIPT, '--pairs'], { encoding: 'utf8' })
+  assert.equal(missingArg.status, 2)
+  const badFile = spawnSync(process.execPath, [SCRIPT, '--pairs', join(makeTemp('coderef-econ-pairs-bad-'), 'nope.json')], { encoding: 'utf8' })
+  assert.equal(badFile.status, 2)
+  assert.match(badFile.stderr, /context-econ:/)
 })
 
 console.log(`\n${passed} checks passed`)

@@ -36,6 +36,7 @@
 - **`freshness` 语义（6.7.1 统一口径）**：`fresh`（文件指纹与记录一致；**没有历史记录指纹时以本次现算快照标 `fresh`**——只表示此刻可读、指纹可算，不代表与过去一致）；`stale`（记录了指纹且与现在不一致 → 旧结论需复检）；`missing`（文件不在了）；`unproven`（根外/读不到/算不出可用指纹，无法给出可复算依据）。（`claim-evidence.js` 与本节一致：无记录指纹 → `fresh`。）
 - **无定位**（没有文件路径）：`located=false`、`evidence=null`，报告里写「证据：未定位（只作线索，不当作已核实的结论）」，**不冒充结论**。
 - 渲染规则：人话报告「定位」行附 `证据 sha256:xxxxxxxx · fresh`；注入里的架构身份证据引用附 `［sha256:xxxxxxxx · fresh］`。其余注入遵守既有口径「只报类别与件数，细节回工具取」。
+- **「怎么验」一行（6.7.2）**：人话报告每条问题在「定位 / 证据」之后可多一行 `怎么验（建议验证，未执行）`——按规则族给一句最小验证动作（参数四值 / 错误修法用例 / 引用搜索 / 边界两侧值 / 特殊字符输入）；未归类的规则不出这一行（宁缺勿编）；它是**尚未执行的建议**，不是「已验证」（`report/verify-hints.js`）。
 
 ## 3. 三种交付面
 
@@ -84,6 +85,8 @@
 | 内核测试 | `cd coderef-ai && python -m pytest -q` |
 | 结论—证据 / 证据门槛 / 工具策略 / 血统 / 回放 | `node test/claim-evidence.mjs` · `evidence-gate.mjs` · `tool-policy.mjs` · `artifacts-provenance.mjs` · `replay-events.mjs` |
 | 注入 / 成果三路成本 | `node scripts/context-econ.mjs <项目根> [--json]` |
+| 配对 A/B 汇总（6.7.2） | `node scripts/context-econ.mjs --pairs <pairs.json> [--json]` |
+| 怎么验提示映射（6.7.2） | `node test/verify-hints.mjs` |
 | 判定回放 diff | `node scripts/replay-events.mjs <项目根> [--json]` |
 | 文档声明—证据 | `node test/docs-claims.mjs` |
 | 版本一致性 / UI 产物新鲜度 | `node test/version-consistency.mjs` · `cd coderef-ui && node test/bundle-fresh.mjs` |
@@ -108,4 +111,5 @@
 | 成果血统（provenance） | 6.6.39 | `artifacts/collect.js`、`artifacts-tab.js` |
 | 上下文经济学度量 | 6.6.40 | `report/context-econ.js`、`scripts/context-econ.mjs`、`docs/experiments/context-economics-6.6.40.md` |
 | 事件溯源 + 回放 | 6.6.41 | `replay/event-log.js`、`replay/replay.js`、`scripts/replay-events.mjs` |
+| 「怎么验」提示 + 配对 A/B 协议 | 6.7.2 | `report/verify-hints.js`、`tech-plain.js`、`context-econ.js`（`summarizePairedAb` / `--pairs`）、`docs/experiments/context-economics-6.6.40.md` §四 |
 | **确定性上下文供给层契约** | **6.7.0** | **本文件** + `docs/audit-agent.md` §10 |

@@ -198,3 +198,90 @@ export function measureProject(projectRoot) {
     rawFileList: rawFiles,
   }
 }
+
+/* ------------------------------------------------------------------ *
+ * 配对 A/B 汇总（6.7.2 / 借鉴 astra-playbook 的配对协议）
+ *
+ * 只做汇总——均值 / 配对差中位数 / 通过率；**不声称任何结果**。
+ * 输入：配对数组，每对 `{ id?, A: {...}, B: {...} }`，A/B 可有：
+ *   ms（耗时）、toolCalls（工具调用数）、outputTokens（输出 token）、
+ *   uncachedInputTokens（非缓存输入 token，「没偷工」对照）、passed（功能是否通过，布尔）。
+ * 配对差 = A − B（正数表示 A 更大 / 更慢）；缺字段的对或指标跳过并如实计数（不补 0）。
+ * ------------------------------------------------------------------ */
+
+/** 参与配对汇总的数值指标。 */
+export const PAIRED_METRICS = Object.freeze(['ms', 'toolCalls', 'outputTokens', 'uncachedInputTokens'])
+
+function medianOf(values) {
+  if (values.length === 0) return null
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+}
+
+const round2 = value => (Number.isFinite(value) ? Math.round(value * 100) / 100 : null)
+
+/**
+ * 配对 A/B 汇总（纯函数）。
+ *
+ * @param {any[]} pairs
+ * @returns {{ total: number, valid: number, dropped: number, metrics: Record<string, { n: number, aMean: number|null, bMean: number|null, meanDiff: number|null, medianDiff: number|null }>, pass: { n: number, aPassed: number, bPassed: number, aRate: number|null, bRate: number|null, diff: number|null } }}
+ */
+export function summarizePairedAb(pairs) {
+  const list = Array.isArray(pairs) ? pairs : []
+  /** @type {Record<string, { n: number, aMean: number|null, bMean: number|null, meanDiff: number|null, medianDiff: number|null }>} */
+  const metrics = {}
+  for (const metric of PAIRED_METRICS) {
+    const aValues = []
+    const bValues = []
+    const diffs = []
+    for (const pair of list) {
+      if (pair === null || typeof pair !== 'object') continue
+      const a = pair.A !== null && typeof pair.A === 'object' ? pair.A[metric] : undefined
+      const b = pair.B !== null && typeof pair.B === 'object' ? pair.B[metric] : undefined
+      if (typeof a !== 'number' || !Number.isFinite(a) || typeof b !== 'number' || !Number.isFinite(b)) continue
+      aValues.push(a)
+      bValues.push(b)
+      diffs.push(a - b)
+    }
+    const n = aValues.length
+    metrics[metric] = {
+      n,
+      aMean: n === 0 ? null : round2(aValues.reduce((sum, v) => sum + v, 0) / n),
+      bMean: n === 0 ? null : round2(bValues.reduce((sum, v) => sum + v, 0) / n),
+      meanDiff: n === 0 ? null : round2(diffs.reduce((sum, v) => sum + v, 0) / n),
+      medianDiff: n === 0 ? null : round2(medianOf(diffs)),
+    }
+  }
+  let passN = 0
+  let aPassed = 0
+  let bPassed = 0
+  let valid = 0
+  for (const pair of list) {
+    if (pair === null || typeof pair !== 'object') continue
+    const hasBoth = pair.A !== null && typeof pair.A === 'object' && pair.B !== null && typeof pair.B === 'object'
+    if (hasBoth) valid += 1
+    if (!hasBoth) continue
+    if (typeof pair.A.passed === 'boolean' && typeof pair.B.passed === 'boolean') {
+      passN += 1
+      if (pair.A.passed) aPassed += 1
+      if (pair.B.passed) bPassed += 1
+    }
+  }
+  const aRate = passN === 0 ? null : round2(aPassed / passN)
+  const bRate = passN === 0 ? null : round2(bPassed / passN)
+  return {
+    total: list.length,
+    valid,
+    dropped: list.length - valid,
+    metrics,
+    pass: {
+      n: passN,
+      aPassed,
+      bPassed,
+      aRate,
+      bRate,
+      diff: aRate === null || bRate === null ? null : round2(aRate - bRate),
+    },
+  }
+}
