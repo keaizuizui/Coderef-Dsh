@@ -279,6 +279,42 @@ console.log('\n# verify_findings: R11 out_format（内核真实支持 json|html|
   })
 }
 
+console.log('\n# verify_findings: material_guard（核验期间材料被改 → 结论需复算）')
+
+{
+  const baseAnswer = verificationAnswer([
+    { verdict: 'confirmed', title: 'run 未处理空值', file: 'src/index.js' },
+  ])
+  const plainTool = createVerifyFindingsToolDefinition({
+    backend: fakeBackend(baseAnswer), projectRoot: () => '/project',
+  })
+  const plain = await plainTool.execute({ findings: [{ title: 'run 未处理空值', file: 'src/index.js' }] }, {})
+
+  await check('无 material_guard / ok=true 时输出不含材料提示', async () => {
+    assert.doesNotMatch(plain.report, /材料在核验期间发生变化/)
+    const okTool = createVerifyFindingsToolDefinition({
+      backend: fakeBackend({ ...baseAnswer, material_guard: { ok: true, checked: 1, changed: [], missing: [] } }),
+      projectRoot: () => '/project',
+    })
+    const okOutcome = await okTool.execute({ findings: [{ title: 'run 未处理空值', file: 'src/index.js' }] }, {})
+    assert.equal(okOutcome.report, plain.report)
+  })
+
+  await check('material_guard.ok=false 时追加一行提示（changed 路径可见，verdict 不改）', async () => {
+    const tool = createVerifyFindingsToolDefinition({
+      backend: fakeBackend({
+        ...baseAnswer,
+        material_guard: { ok: false, checked: 1, changed: ['src/index.js'], missing: [] },
+        material_note: '核验期间材料发生变化，结论需复算',
+      }),
+      projectRoot: () => '/project',
+    })
+    const outcome = await tool.execute({ findings: [{ title: 'run 未处理空值', file: 'src/index.js' }] }, {})
+    assert.match(outcome.report, /⚠ 材料在核验期间发生变化（changed: src\/index\.js）→ 结论需复算/)
+    assert.match(outcome.report, /verdict=confirmed/)
+  })
+}
+
 console.log('\n# verify_findings: the content assertion')
 
 {

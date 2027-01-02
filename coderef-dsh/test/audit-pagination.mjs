@@ -70,6 +70,48 @@ try {
     assert.equal(calls.at(-1).args.strategy, 'auto')
   })
 
+  console.log('\n# with_dashboard（可选的独立健康仪表盘 HTML）')
+  await check('schema 暴露可选 with_dashboard（boolean）；未传时 buildArgs 不带它', async () => {
+    const spec = auditToolSpec({ backend, projectRoot: root })
+    assert.equal(spec.parameters.properties.with_dashboard.type, 'boolean')
+    assert.equal(spec.parameters.additionalProperties, false)
+    assert.equal(Array.isArray(spec.parameters.required) && spec.parameters.required.includes('with_dashboard'), false)
+    await definition.execute({}, {})
+    assert.equal('with_dashboard' in calls.at(-1).args, false, '未传时保持默认（内核按 false），不追加字段')
+  })
+  await check('with_dashboard:true 透传给内核；render 显示内核返回的 dashboard_path', async () => {
+    const dashPath = join(root, '.coderef', 'report', 'health_dashboard_20261217_101010.html')
+    const dashCalls = []
+    const dashBackend = {
+      call: async (name, args) => {
+        dashCalls.push({ name, args })
+        return {
+          status: 'completed',
+          report: '# 报告正文\n',
+          report_path: reportPath,
+          dashboard_path: dashPath,
+          summary: { total_files: 9, total_lines: 100, findings: 4, high: 3, medium: 1, low: 0 },
+        }
+      },
+    }
+    const tool = createKernelTool(auditToolSpec({ backend: dashBackend, projectRoot: root })).definition
+    const value = await tool.execute({ with_dashboard: true }, {})
+    assert.equal(dashCalls[0].args.with_dashboard, true)
+    assert.match(value.report, /健康仪表盘（独立 HTML）：/)
+    assert.ok(value.report.includes(dashPath), 'render 带出内核返回的仪表盘路径')
+    await tool.execute({}, {})
+    assert.equal('with_dashboard' in dashCalls[1].args, false)
+  })
+  await check('未开 with_dashboard（dashboard_path 为空串）时输出不出现仪表盘行', async () => {
+    const value = await definition.execute({}, {})
+    assert.doesNotMatch(value.report, /健康仪表盘/)
+    const text = shape(
+      { status: 'completed', report: '# 报告正文\n', report_path: reportPath, dashboard_path: '', summary: { findings: 0 } },
+      {}, root,
+    )
+    assert.doesNotMatch(text, /健康仪表盘/)
+  })
+
   console.log('\n# detail pagination')
   await check('按 severity 过滤并分页，只给本页条数', async () => {
     const value = await definition.execute({ detail: 'findings', severity: 'blocker', page_size: 1 }, {})

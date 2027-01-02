@@ -110,6 +110,11 @@ export function auditToolSpec({ backend, projectRoot, timeoutMs = 600_000 }) {
           maximum: MAX_PAGE_SIZE,
           description: `detail=findings 时每页条数（默认 ${DEFAULT_PAGE_SIZE}，最大 ${MAX_PAGE_SIZE}）。`,
         },
+        with_dashboard: {
+          type: 'boolean',
+          description: '是否额外产出独立健康仪表盘 HTML（默认 false：健康读数统一走评估台记分卡，'
+            + '避免两份口径）。仅当用户明确要一份独立的 health_dashboard_*.html 时传 true。',
+        },
       },
       additionalProperties: false,
     },
@@ -129,11 +134,15 @@ export function auditToolSpec({ backend, projectRoot, timeoutMs = 600_000 }) {
       const strategy = detail
         ? 'no_change'
         : (typeof args?.strategy === 'string' && args.strategy.length > 0 ? args.strategy : 'auto')
-      return {
+      const built = {
         project_path: raw && !isAbsolute(raw) && root ? resolve(root, raw) : raw,
         strategy,
         background: false,
       }
+      // with_dashboard 默认不传：不给时内核按 false（不产独立仪表盘），与旧版行为一致。
+      // 只有显式 true 才透传，避免默认请求里多出一个无意义字段。
+      if (args?.with_dashboard === true) built.with_dashboard = true
+      return built
     },
     assert: assertAuditResult,
     render: (result, args) => [{
@@ -343,7 +352,21 @@ export function shapeReportBody(response, fp = { matcher: null, error: '' }) {
       text += `\n\n${renderKnownFalsePositiveBlock(marks)}`
     }
   }
+  const dashboard = dashboardLine(response)
+  if (dashboard.length > 0) text += `\n${dashboard}`
   return `${text}${fpErrorNote(fp)}`
+}
+
+/**
+ * 内核 `dashboard_path`（`with_dashboard=true` 时额外产出的独立健康仪表盘 HTML）。
+ * 没有这个字段/为空串时返回 ''，调用方不追加任何行（默认请求的文本逐字不变）。
+ * @param {any} response
+ * @returns {string}
+ */
+function dashboardLine(response) {
+  const path = typeof response?.dashboard_path === 'string' ? response.dashboard_path.trim() : ''
+  if (path.length === 0) return ''
+  return `健康仪表盘（独立 HTML）：${path}`
 }
 
 /**
@@ -450,6 +473,8 @@ export function shapeAuditSummary(response, projectRoot = '', fp = { matcher: nu
     + (reportPath.length > 0 ? reportPath : '（内核未返回报告路径）')
     + (spilled && Number.isFinite(response.chars) ? `（${response.chars} 字符）` : ''))
   if (spilled) lines.push('报告较大已落盘，请用 read 查看；不要凭记忆复述审计结论。')
+  const dashboard = dashboardLine(response)
+  if (dashboard.length > 0) lines.push(dashboard)
   if (typeof response.spill_file_path === 'string' && response.spill_file_path.length > 0) {
     lines.push(`内核返回体整体落盘：${response.spill_file_path}`
       + (Number.isFinite(response.spill_chars) ? `（${response.spill_chars} 字符）` : '')

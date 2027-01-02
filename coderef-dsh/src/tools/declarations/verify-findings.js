@@ -463,6 +463,23 @@ export function summarizeVerdicts(results) {
 }
 
 /**
+ * One-line warning when the kernel reports the referenced materials changed
+ * mid-verification (`material_guard.ok === false`). Returns null otherwise, so
+ * answers without the field render byte-for-byte as before.
+ *
+ * @param {any} guard result.material_guard
+ * @returns {string|null}
+ */
+export function materialGuardLine(guard) {
+  if (guard === null || typeof guard !== 'object' || guard.ok !== false) return null
+  const changed = Array.isArray(guard.changed) ? guard.changed.map(String) : []
+  const missing = Array.isArray(guard.missing) ? guard.missing.map(String) : []
+  const parts = [`changed: ${changed.length > 0 ? changed.join(', ') : '无'}`]
+  if (missing.length > 0) parts.push(`missing: ${missing.join(', ')}`)
+  return `⚠ 材料在核验期间发生变化（${parts.join('；')}）→ 结论需复算`
+}
+
+/**
  * Render the verification answer for the model.
  *
  * The text always carries the verdict and the evidence behind it, and it never
@@ -514,6 +531,10 @@ export function shapeVerifyFindings(result, options = {}) {
       ? `证据定位：${grounding.reason}`
       : `证据定位率 ${Math.round(grounding.rate * 100)}%（精确 ${grounding.exact} / 仅文件 ${grounding.approx} / 未定位 ${grounding.none}，共 ${grounding.total} 条）`,
   )
+  // 核验期间材料快照守护（内核 material_guard，口径同 report/material-fingerprint.js）：
+  // 只有内核明确说 ok === false 才多提示一行；字段不存在或 ok !== false 时输出逐字不变。
+  const materialLine = materialGuardLine(result.material_guard)
+  if (materialLine !== null) headline.push(materialLine)
 
   results.forEach((finding, index) => {
     const verdict = typeof finding.verdict === 'string' ? finding.verdict : ''

@@ -23,6 +23,7 @@ verify_findings — LLM / CodeRabbit 论断的确定性核验（驾驭翼咽喉�
 """
 
 import ast
+import hashlib
 import os
 import re
 from typing import Dict, List, Optional, Set, Tuple
@@ -241,6 +242,139 @@ def _kg_db_path(project_path: str) -> str:
 
 def _ensure_trailing_slash(path: str) -> str:
     return path if path.endswith(("\\", "/")) else path + os.sep
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 核验期间材料快照守护（补 ClearAI 悬空项「核验期间材料被改 → 结论作废/需复算」）
+#
+# 口径与 coderef-dsh/src/report/material-fingerprint.js（snapshotMaterial /
+# verifyMaterial）一致，纯 Python 实现、不跨语言调用：
+#   - 只读，从不写盘；不读项目根之外的文件（绝对路径/盘符/UNC/`..` 出根一律排除）；
+#   - 输入路径去重后按字典序（canonical）排序，输出与 findings 顺序无关；
+#   - 指纹只认文件内容 sha256（小写 hex），不带 mtime；
+#   - 读不到如实标注：不存在 → 'missing'，其它读取错误 → 'unreadable'，绝不编空 hash；
+#   - 只监测项目根内普通文件（目录/设备等非普通文件不纳入快照）。
+# ═══════════════════════════════════════════════════════════════════
+
+MATERIAL_MISSING = "missing"
+MATERIAL_UNREADABLE = "unreadable"
+MATERIAL_CHANGED_NOTE = "核验期间材料发生变化，结论需复算"
+
+_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+
+def _normalize_material_path(project_path: str, raw) -> Optional[str]:
+    """把 findings[].file 归一成「项目根内规范相对路径（POSIX 风格）」；不合法/出根 → None。
+
+    与 material-fingerprint.js 的 normalizeRelPath 同口径：纯字面判断、不触碰磁盘。
+    """
+    if not isinstance(raw, str):
+        return None
+    trimmed = raw.strip()
+    if not trimmed:
+        return None
+    # 绝对路径 / 带盘符 / UNC：一律拒绝（不能当相对路径拼进根里）
+    if (os.path.isabs(trimmed) or _DRIVE_RE.match(trimmed)
+            or trimmed.startswith("\\\\") or trimmed.startswith("//")):
+        return None
+    posix = trimmed.replace("\\", "/")
+    root_abs = os.path.abspath(project_path)
+    abs_path = os.path.normpath(os.path.join(root_abs, *posix.split("/")))
+    try:
+        rel = os.path.relpath(abs_path, root_abs)
+    except ValueError:
+        # 不同盘符（C: vs D:）→ 出根
+        return None
+    if rel in ("", ".") or rel == ".." or rel.startswith(".." + os.sep) or rel.startswith("../"):
+        return None
+    if os.path.isabs(rel):
+        return None
+    return rel.replace(os.sep, "/")
+
+
+def _hash_material_file(abs_path: str) -> str:
+    """读一个根内文件算 sha256（小写 hex）；缺失/读失败如实返回状态，不抛。"""
+    try:
+        h = hashlib.sha256()
+        with open(abs_path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+    except (FileNotFoundError, NotADirectoryError):
+        return MATERIAL_MISSING
+    except OSError:
+        return MATERIAL_UNREADABLE
+
+
+def _snapshot_materials(project_path: str, findings: List[Dict]) -> Dict[str, str]:
+    """核验开始前对 findings[].file 指到的项目内普通文件拍 sha256 快照。
+
+    返回 `{相对路径: sha256 | 'missing' | 'unreadable'}`，键按字典序（canonical 排序）。
+    根外/非法路径不纳入快照（不读根外文件）；目录等非普通文件也不纳入。
+    """
+    seen: Set[str] = set()
+    for finding in findings or []:
+        if not isinstance(finding, dict):
+            continue
+        rel = _normalize_material_path(project_path, finding.get("file"))
+        if rel is not None:
+            seen.add(rel)
+    root_abs = os.path.abspath(project_path)
+    snapshot: Dict[str, str] = {}
+    for rel in sorted(seen):
+        abs_path = os.path.join(root_abs, *rel.split("/"))
+        if os.path.exists(abs_path) and not os.path.isfile(abs_path):
+            continue  # 非普通文件（目录/设备等）不纳入材料快照
+        snapshot[rel] = _hash_material_file(abs_path)
+    return snapshot
+
+
+def _verify_materials(project_path: str, snapshot: Dict[str, str]) -> Dict:
+    """核验结束后用当前磁盘内容复算快照，返回 material_guard。
+
+    语义（同 material-fingerprint.js verifyMaterial）：
+      - 快照里是 sha256 的文件：现在读不到 → missing；hash 变了 / 读失败 → changed；
+      - 快照里本就 missing/unreadable 的文件：仍读不到 → 一致；现在读得到了 → changed；
+      - ok 当且仅当 changed 与 missing 都为空；
+      - 畸形/出根路径键：不读盘，按 changed 如实标注。
+    返回 `{ok, checked, changed, missing}`，两个列表均按路径字典序。
+    """
+    changed: List[str] = []
+    missing: List[str] = []
+    items = snapshot if isinstance(snapshot, dict) else {}
+    paths = sorted(items.keys())
+    root_abs = os.path.abspath(project_path)
+    for rel in paths:
+        norm = _normalize_material_path(project_path, rel)
+        if norm is None:
+            changed.append(rel)
+            continue
+        expected = items.get(rel)
+        now = _hash_material_file(os.path.join(root_abs, *norm.split("/")))
+        if expected in (MATERIAL_MISSING, MATERIAL_UNREADABLE, None):
+            if now != "missing" and now != "unreadable" and now != expected:
+                changed.append(norm)
+            continue
+        if now == MATERIAL_MISSING:
+            missing.append(norm)
+        elif now != expected:
+            changed.append(norm)
+    return {
+        "ok": not changed and not missing,
+        "checked": len(paths),
+        "changed": changed,
+        "missing": missing,
+    }
+
+
+def _material_guard_line(guard: Dict) -> str:
+    """material_guard.ok=false 时给人看的提示行（render / 调用方共用口径）。"""
+    changed = guard.get("changed") or []
+    missing = guard.get("missing") or []
+    parts = ["changed: " + (", ".join(str(p) for p in changed) if changed else "无")]
+    if missing:
+        parts.append("missing: " + ", ".join(str(p) for p in missing))
+    return "⚠ 材料在核验期间发生变化（" + "；".join(parts) + "）→ 结论需复算"
 
 
 class FindingsVerifier:
@@ -535,10 +669,17 @@ class FindingsVerifier:
 
     # ─── 批量核验 ───
     def verify(self, findings: List[Dict], entry: Optional[str] = None) -> Dict:
+        # 核验期间材料快照守护：开始前拍快照，结束后复算比对；只标注不改 verdict/tally。
+        snapshot = _snapshot_materials(self.project_path, findings or [])
         try:
-            return self._verify(findings, entry=entry)
+            result = self._verify(findings, entry=entry)
         finally:
             self._close()
+        guard = _verify_materials(self.project_path, snapshot)
+        result["material_guard"] = guard
+        if not guard["ok"]:
+            result["material_note"] = MATERIAL_CHANGED_NOTE
+        return result
 
     def _verify(self, findings: List[Dict], entry: Optional[str] = None) -> Dict:
         if not self.graph_exists:
@@ -614,6 +755,9 @@ def render_report(result: Dict) -> str:
                  f" | 证伪 {result.get('tally', {}).get('refuted', 0)}"
                  f" | 部分确证 {result.get('tally', {}).get('partially_confirmed', 0)}"
                  f" | 存疑 {result.get('tally', {}).get('unverifiable', 0)}")
+    guard = result.get("material_guard")
+    if isinstance(guard, dict) and guard.get("ok") is False:
+        lines.append(_material_guard_line(guard))
     lines.append("")
     for i, r in enumerate(result.get("results", []), 1):
         mark = {"confirmed": "[OK]", "refuted": "[X]", "partially_confirmed": "[~]",
@@ -669,13 +813,20 @@ def render_html(result: Dict) -> str:
                f"<h1 style='margin:0 0 12px;font-size:22px;'>论断核验报告</h1>" \
                f"<p style='color:#E8463A;'>{_esc(result.get('summary',''))}</p></div>"
     else:
+        guard = result.get("material_guard")
+        guard_html = ""
+        if isinstance(guard, dict) and guard.get("ok") is False:
+            guard_html = (
+                "<div style='background:#FFF4E5;color:#B45309;border-radius:8px;"
+                "padding:10px 14px;font-size:13px;margin-bottom:16px;'>"
+                + _esc(_material_guard_line(guard)) + "</div>")
         body = f"""<div style="background:#fff;border-radius:14px;padding:28px;box-shadow:0 1px 3px rgba(0,0,0,.06);">
     <h1 style="margin:0 0 4px;font-size:22px;">论断核验报告</h1>
     <div style="color:#888;font-size:13px;margin-bottom:16px;">
       共 {result.get('count',0)} 条 · 确证 {tally.get('confirmed',0)}
       · 证伪 {tally.get('refuted',0)} · 部分确证 {tally.get('partially_confirmed',0)}
       · 存疑 {tally.get('unverifiable',0)}
-    </div>
+    </div>{guard_html}
     <table style="width:100%;border-collapse:collapse;font-size:14px;">
       <thead><tr style="text-align:left;color:#888;font-size:12px;border-bottom:2px solid #eee;">
         <th style="padding:8px 12px;">结论</th><th style="padding:8px 12px;">论断</th>

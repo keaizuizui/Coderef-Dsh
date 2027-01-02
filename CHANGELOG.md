@@ -1,10 +1,21 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.7.8** ｜ 判定层：**CodeRef 6.7.8** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.7.9** ｜ 判定层：**CodeRef 6.7.9** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
+
+## 6.7.9 更新（遗留收口：材料指纹接入 verify、audit `with_dashboard`、gov-pipeline 人侧脚本、孤儿模块清理、决策登记）
+
+按 6.7.8 后的遗留清单继续收口（均不改变模型可见默认行为）：
+
+- **材料指纹接入 verify 实时流程**（ClearAI 悬空落地）：`core/verify_findings.py` 新增 `_snapshot_materials` / `_verify_materials`（与 `report/material-fingerprint.js` 同口径：只测根内普通文件、去重排序、内容 sha256、missing/unreadable 如实记）；`FindingsVerifier.verify` 核验前拍快照、结束后复算，结果顶层挂 `material_guard = {ok, checked, changed[], missing[]}`；仅 `ok === false` 时追加 `material_note`（「核验期间材料发生变化，结论需复算」）并在 `render_report` / `render_html` 各加一行提示；不改 `verdict` / `tally`。宿主 `declarations/verify-findings.js` render 在 `material_guard.ok === false` 时追加提示行（无字段 / ok 时输出逐字不变）。新 `tests/test_verify_material_guard.py`（14 例）+ `test/evidence-span.mjs`、`test/declarations-p0.mjs` 补例。
+- **`coderef_audit.with_dashboard` 恢复**：`declarations/audit.js` 加可选 `with_dashboard`（boolean；仅显式 true 才送内核，默认不传、输出不变）；render 在返回 `dashboard_path` 非空时追加 `健康仪表盘（独立 HTML）：<路径>`；`test/audit-pagination.mjs` +3、`test/factory.mjs` 参数键清单更新。
+- **`scripts/gov-pipeline.mjs` 人侧 CLI**（R7 落地形态；模型仍不暴露 `coderef_gov_pipeline`）：`--issue-ids`（必填）/ `--root` / `--changed-files` / `--auto-verified false|true`（**默认 false**，不替人自动流转 Verified）/ `--json` / `--kernel-dir` / `--python`；经内核 Python 走 `core.gov_pipeline.GovPipeline`（与 `_gov_pipeline` 同入口）；退出码 0 / 1 / 64；新测试 `test/gov-pipeline-cli.mjs`（10 项）。
+- **孤儿模块清理**：删除 `report/arch-digest.js`（1161 行，src 零引用、已被 `arch-plain.js` 取代）与 `test/arch-digest.mjs`（25 断言）；`guards/deniable.js` 保留并登记「刻意未接线（`wired=false`，留给未来梦接入守卫；测试钉住零引用）」。
+- **决策登记（不改行为）**：`CODEREF_AUTO_SETUP=0` 维持、G-E 仅对 5.x 遗留项目（已装记忆契约）生效——dsh 以注入替代写规则文件，G-E 不触发是设计一致（写入 `docs/context-supply.md` §4/§6）；`gov_report open_server/host/port` 维持不做（常驻 http.server 属宿主生命周期；静态看板可 file:// 打开）。
+- 回归：宿主 212 个测试文件、3406 项断言通过（PASS 208 / FAIL 3 项 Windows 既有失败与基线一致 / SKIP 1）；内核 `pytest` 1124 项通过 / 32 项跳过（1 项 Windows 既有失败不变）；UI 23 个测试文件；doctor 通过。
 
 ## 6.7.8 更新（收尾悬空项：守卫事件回放 + 材料指纹 + 脱敏闸门 + 孤儿模块结论）
 

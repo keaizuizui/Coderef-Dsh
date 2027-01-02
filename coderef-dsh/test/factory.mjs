@@ -304,9 +304,10 @@ console.log('\n# audit on the factory')
     assert.equal(audit.parameters.type, 'object')
     // strategy 是 2026-12-05 新增：不暴露它的话，内核 auto 在无基线时静默退回全量，
     // 7804 文件要 27 分钟。默认 auto，显式值原样透传（见 audit-real.mjs 第 4 条）。
+    // with_dashboard 是 6.7.9 恢复的可选参数（内核 manifest 已有；默认不传=不产仪表盘）。
     assert.deepEqual(
       Object.keys(audit.parameters.properties),
-      ['path', 'strategy', 'detail', 'severity', 'rule', 'page', 'page_size'],
+      ['path', 'strategy', 'detail', 'severity', 'rule', 'page', 'page_size', 'with_dashboard'],
     )
   })
   await check('still forwards to the kernel with a project path', () => {

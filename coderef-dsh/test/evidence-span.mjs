@@ -15,6 +15,7 @@ import {
   evidenceSpan,
   groundingRate,
   shapeVerifyFindings,
+  materialGuardLine,
 } from '../src/tools/declarations/verify-findings.js'
 
 let passed = 0
@@ -168,6 +169,43 @@ check('口径拆开：reference_confirmed 与 logic_confirmed 分列，逻辑一
   assert.match(report, /reference_confirmed=yes/)
   assert.match(report, /logic_confirmed=unknown/)
   assert.match(report, /只核引用，不核语义/)
+})
+
+console.log('\n# shapeVerifyFindings：material_guard（核验期间材料被改 → 结论需复算）')
+
+check('materialGuardLine：仅 ok===false 出提示行', () => {
+  assert.equal(materialGuardLine(undefined), null)
+  assert.equal(materialGuardLine(null), null)
+  assert.equal(materialGuardLine({ ok: true, checked: 1, changed: [], missing: [] }), null)
+  assert.equal(
+    materialGuardLine({ ok: false, checked: 1, changed: ['src/a.js'], missing: [] }),
+    '⚠ 材料在核验期间发生变化（changed: src/a.js）→ 结论需复算',
+  )
+  assert.match(
+    materialGuardLine({ ok: false, checked: 2, changed: [], missing: ['src/b.js'] }),
+    /missing: src\/b\.js/,
+  )
+})
+
+check('无 material_guard 或 ok=true → 报告逐字不变', () => {
+  assert.equal(shapeVerifyFindings(answer, { projectRoot: '/project' }), report)
+  assert.equal(
+    shapeVerifyFindings({ ...answer, material_guard: { ok: true, checked: 3, changed: [], missing: [] } }, { projectRoot: '/project' }),
+    report,
+  )
+  assert.doesNotMatch(report, /材料在核验期间发生变化/)
+})
+
+check('ok=false → 报告追加一行提示，既有 verdict 行不变', () => {
+  const guarded = shapeVerifyFindings({
+    ...answer,
+    material_guard: { ok: false, checked: 3, changed: ['src/a.js'], missing: [] },
+    material_note: '核验期间材料发生变化，结论需复算',
+  }, { projectRoot: '/project' })
+  assert.match(guarded, /⚠ 材料在核验期间发生变化（changed: src\/a\.js）→ 结论需复算/)
+  assert.match(guarded, /引用已确认 1 条/)
+  assert.match(guarded, /verdict=confirmed/)
+  assert.ok(guarded.length > report.length)
 })
 
 console.log(`\n${passed} checks passed`)

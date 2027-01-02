@@ -71,6 +71,7 @@
 | 机制 | 值 / 行为 | 备注 |
 |---|---|---|
 | 相关性门 `injectMode` | `auto`（默认：仅与项目/代码/审计/治理/白名单等相关回合注入）/ `always` / `off` | 缺 `messages` 的旧宿主保持旧行为 |
+| 记忆契约 G-E / `CODEREF_AUTO_SETUP`（6.7.9 口径登记） | dsh 以上下文注入替代「写 AGENTS.md 规则文件」：`CODEREF_AUTO_SETUP=0`（不自动写项目规则文件）；内核 G-E 仅在「已装记忆契约（5.x 老项目）」时为真 → 新项目不触发 G-E 是设计一致；**不恢复 AUTO_SETUP** | 如未来要 G-E 在 dsh 生效，需先定义「dsh 语境下的记忆契约」 |
 | 工作方向门 `workDirection` | 宿主服务/事件或静态 `options.workDirection`；`writing` → 工具 0、守卫 0、注入 0 字节、自动审计关 | 切回 `coding`/`all` 自动恢复；服务缺失向后兼容 |
 | 证据门槛 `evidence-gate` | 四态 `none`（没审计过）/ `insufficient`（过期或全无定位）/ `partial` / `sufficient`；只有前两态注入一行 `[证据不足] 原因 → 下一步：\`coderef_audit\`` | 不编结论、不沉默 |
 | 熔断 `circuit-breaker` | 连续失败 3 次 → 跳过 60 秒；冷却到期只放 1 个探针；成功关闭、失败重开 | 熔断期间 = 不做这道门（保持旧行为、不丢证据） |
@@ -80,6 +81,7 @@
 | 规则本体 `rules/ontology.js`（6.7.5） | v1.0 登记 17 条（active 16 + observed 1：`FALSY-01`）；`validateRulesOntology()` 与真源（`param-rules.json`、`CHANGE-01..06`、`verify-hints` 检查类）交叉校验（6.7.6 起**双向**：本体多出的幽灵 guard/code、未知或重复 `hintClass`、与 `verify-hints` 映射不符、title 漂移均报错；CHANGE 真源为 `guards/change.js` 导出的 `CHANGE_RULE_IDS`），漂移即报错；`observation` 不得 `active`，必须带 `scanner` + 正/反例；`isFindingRule('FALSY-01') === false`；空真源拒绝给 ok（exit 2） | 运行时真源不变（`param-rules.json` / `verify-hints.js`）；本体只是登记册 + 校验；`falsy-scan` 扫描前读本体，本体未登记 / `deprecated` → 自动停用 |
 | 上下文包 + PROV 映射（6.7.5，opt-in） | `scripts/context-bundle.mjs [项目根] [--out <file>]` 输出 `coderef.context-bundle/1`：8 类产物（`provenance` + `prov`：`prov:Entity` → `prov:wasGeneratedBy`（`prov:Activity{atTime, wasAssociatedWith(Agent)}`）→ `prov:wasDerivedFrom`（源文件 + `sha256` 短指纹））+ `rulesOntology` 摘要 + `digest`（去 digest 后的规范 JSON sha256，与 `JSON.stringify` 语义对齐；`verifyBundleDigest` 可校验篡改） | 纯只读、默认只打 stdout（`--out <file>` / `--out=<file>` 才写文件）；`project` 只留 basename（不含用户路径）；不进入注入 / UI / 判定路径；同输入两次构建 digest 相同 |
 | 守卫事件 + 材料指纹 + 脱敏闸门（6.7.8 收尾） | `guard_decision`（只记 `ruleId`/`decision`/`tool`/`argsSha1`，不落原文；回放只做结构校验）；`report/material-fingerprint.js`（`snapshotMaterial` / `verifyMaterial`，未接实时流程）；`report/redact.js` 接到 `context-bundle` 输出前（fail-closed） | 均为主机本地 / 只读；不改默认判定 |
+| 材料指纹接入 verify + `audit.with_dashboard` + gov-pipeline 人侧 CLI（6.7.9 收口） | `coderef_verify_findings` 顶层 `material_guard {ok, checked, changed[], missing[]}`（核验前快照 / 后复算；ok=false → `material_note` + 报告一行；不改 verdict）；`coderef_audit` 可选 `with_dashboard`（`dashboard_path`）；`scripts/gov-pipeline.mjs` 人工 CLI（默认 `auto_verified=false`，模型不暴露 `gov_pipeline`） | 只读 / 人工入口；`arch-digest.js` 已删（孤儿清理）；`deniable.js` 保留（刻意未接线） |
 
 ## 5. 可复跑验证（不用信我们的话）
 
@@ -94,7 +96,8 @@
 | 规则本体校验（6.7.5） | `node scripts/rules-ontology.mjs [--json]`（exit 0 一致 / 1 漂移 / 2 读不到真源） |
 | 上下文包导出（6.7.5，opt-in） | `node scripts/context-bundle.mjs <项目根> [--out <file>]`（默认 stdout JSON；`--out` / `--out=` 才写文件；`digest` 自校验；6.7.8 起有**脱敏闸门**：命中私钥 / 令牌 / 用户绝对路径即 stderr 报类型 + exit 2，不写出文件） |
 | 范围层人工入口（6.7.7） | `node scripts/scope-entry.mjs add <pattern> --kind <exclude_glob|ignore_lib|include_override> [--reason …]`（`remove` / `list` / `verify`；`--dry-run` / `--json`） |
-| 核心模块规则人工入口（6.7.7） | `node scripts/core-rules.mjs show|set|reset [--dry-run] [--json]`（写内核 `core_rules_<hash>.json` 真实位置） |
+| 核心模块规则人工入口（6.7.7） | `node scripts/core-rules.mjs show\|set\|reset [--dry-run] [--json]`（写内核 `core_rules_<hash>.json` 真实位置） |
+| 治理流水线人工入口（6.7.9） | `node scripts/gov-pipeline.mjs --issue-ids a,b [--auto-verified true] [--json]`（默认 `auto_verified=false`；模型仍不暴露 `gov_pipeline`） |
 | 怎么验提示映射（6.7.2） | `node test/verify-hints.mjs` |
 | 判定回放 diff | `node scripts/replay-events.mjs <项目根> [--json]` |
 | 文档声明—证据 | `node test/docs-claims.mjs` |
@@ -109,6 +112,8 @@
 4. **不替人决定、不改被测源码**：旁路观察，唯一例外是被测项目无 git 时本地 `git init`；规则/意图只能人改，AI 只能提议案。
 5. **不造假授权**：`coderef_whitelist(action=add)` 需用户本会话原话片段（宿主记录核对）+ 审计留痕。
 6. **不接收外部 PR**：只接受 issue；外部 PR 由 `pr-policy.yml` 自动评论并关闭（见 README「关于协作」）。
+7. **不恢复 AGENTS.md 自动写**：`CODEREF_AUTO_SETUP=0` 维持（注入替代规则文件）；G-E 仅对 5.x 遗留项目生效。
+8. **不把 `gov_pipeline` 暴露给模型、不启 `gov_report open_server`**：批量自动 Verified 会绕过「一人一签」（人可用 `scripts/gov-pipeline.mjs`，默认不自动 Verified）；常驻 http.server 属宿主生命周期，静态看板可用 `file://` 打开。
 
 ## 7. 与 6.6.x 的对应关系（一张表）
 
@@ -123,6 +128,7 @@
 | 「怎么验」提示 + 配对 A/B 协议 | 6.7.2 | `report/verify-hints.js`、`tech-plain.js`、`context-econ.js`（`summarizePairedAb` / `--pairs`）、`docs/experiments/context-economics-6.6.40.md` §四 |
 | 门三态 + 规则本体 + PROV 映射 + 上下文包（trustgraph 借鉴） | 6.7.5 | `context/policy-tri.js`、`rules/ontology.js`、`report/prov.js`、`report/context-bundle.js`、`scripts/context-bundle.mjs`、`scripts/rules-ontology.mjs`、`docs/experiments/trustgraph-ab-6.7.5.md` |
 | 悬空项收尾：`guard_decision` 事件回放 + `report/material-fingerprint.js` + `report/redact.js`（context-bundle fail-closed 闸门）+ 孤儿模块结论 | 6.7.8 | `guards/guard-event.js`、`replay/replay.js`、`report/{material-fingerprint,redact}.js`、`scripts/context-bundle.mjs` |
+| 遗留收口：材料指纹接入 verify、`audit.with_dashboard`、gov-pipeline 人侧 CLI、孤儿 `arch-digest.js` 删除、决策登记（G-E / gov_report） | 6.7.9 | `core/verify_findings.py`、`tools/declarations/{verify-findings,audit}.js`、`scripts/gov-pipeline.mjs` |
 | 宿主回植（F1–F4 / R9 / R10）：声明按需追加 `gate_warnings` 与 `envelope` / 新鲜度硬戳；`remind` 常驻探针 + 宿主守卫指纹；`operation_memory` 只读子集；scope-entry / core-rules 人工脚本；`canvas-annotate action=template`；`gov_pipeline` 有意不暴露 | 6.7.7 | `tools/kernel-notices.js`、`resident/remind.js`、`guards/host-state.js`、`scripts/scope-entry.mjs`、`scripts/core-rules.mjs`、`declarations/{operation-memory,canvas-annotate,frontend}.js`、`core/discipline_recall.py` |
 | review 修复（4 major + minor）+ 创新传播 Q1–Q4（加权口径 / 驱动量 / `advice` / `functional_review`）+ 回植 R1–R3（评估台入口 / 死引用 / 画布参数） | 6.7.6 | `report/context-bundle.js`、`rules/ontology.js`、`report/innovation-digest.js`、`core/innovation_propagation_detector.py`、`core/functional_review.py`、`core/report_panels.py`、`coderef-ui/src/client/sidebar.js`、`tools/declarations/{arch-canvas,flow-canvas}.js` |
 | **确定性上下文供给层契约** | **6.7.0** | **本文件** + `docs/audit-agent.md` §10 |
