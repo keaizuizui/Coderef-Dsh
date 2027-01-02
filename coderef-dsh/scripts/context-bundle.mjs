@@ -10,12 +10,18 @@
  * 产物 = `coderef.context-bundle/1`：8 类成果（含 provenance 与 PROV 映射）+ 规则本体摘要 + digest。
  * 只读项目（不写 .coderef、不改任何文件）；不自动落盘——要存文件必须显式给 --out。
  * `--out` 写失败（目标是目录 / 父目录不存在等）→ 一句 `context-bundle: 无法写出 <path>：<原因>` + exit 2。
+ *
+ * 脱敏闸门（6.7.8，spidermap 悬空项 #1，fail-closed）：产物文本输出/写出前先过
+ * `findSensitive`（`src/report/redact.js`）；命中敏感形态（私钥块 / sk- 令牌 / ghp_ 令牌 /
+ * AKIA 密钥 / Bearer token / 绝对 Windows 用户路径）→ **拒绝输出也不写出**，
+ * stderr 列出命中类型 + exit 2。`--json`/`--out`/stdout 全走同一处检查，不存在旁路。
  */
 import { statSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 import { collectArtifacts } from '../src/artifacts/collect.js'
 import { buildContextBundle, verifyBundleDigest } from '../src/report/context-bundle.js'
+import { findSensitive } from '../src/report/redact.js'
 
 const args = process.argv.slice(2)
 
@@ -56,6 +62,13 @@ const bundle = buildContextBundle({
   counts: collected.counts,
 })
 const text = `${JSON.stringify(bundle, null, 2)}\n`
+
+// 脱敏闸门（fail-closed）：在 stdout 输出与 --out 写出之前统一检查，命中即拒绝。
+const sensitiveHits = findSensitive(text)
+if (sensitiveHits.length > 0) {
+  console.error(`context-bundle: 拒绝输出——产物命中敏感内容（${sensitiveHits.join('、')}）；未写出任何内容（fail-closed）`)
+  process.exit(2)
+}
 
 if (outPath.length > 0) {
   const target = resolve(outPath)

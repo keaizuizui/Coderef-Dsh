@@ -14,7 +14,7 @@ dsh 插件（JS 薄壳，不 import 任何 @deepseek-ai/dsh-*）
   ├── agent/pre-step    每轮注入意图与梦   ← 5.x 靠模型自觉
   ├── tools/execute     观测真实执行       ← 5.x 完全看不见
   ├── resident          回合结束后自己跑     ← 5.x 要模型调用
-  └── 内嵌 stdio client ──▶ CodeRef 6.7.7（判定层）
+  └── 内嵌 stdio client ──▶ CodeRef 6.7.8（判定层）
                              audit / scan / architecture / flow_verify
                              dream（job 契约、五种证据核验、DREAM.md 六节）
                              memory_index / operation_memory
@@ -186,6 +186,7 @@ MCP 形态的根本缺陷是**拉取式**：模型不调用，什么都不会发
 - 规则本体 / 门三态 / PROV / 上下文包（6.7.5，trustgraph 借鉴）：`src/rules/ontology.js`（17 条登记：active 16 + observed 1 `FALSY-01`；`scripts/rules-ontology.mjs [--json]` 与真源交叉校验，漂移即报错）；`src/context/policy-tri.js`（`allowed` / `filtered` / `violation`；pre-step 事件只增 `policy` + `determination` 字段；replay 仍只比既有字段）；`src/report/prov.js`（`prov:Entity` → `prov:Activity` / `prov:Agent` → `prov:wasDerivedFrom`）；`src/report/context-bundle.js` + `scripts/context-bundle.mjs <项目根> [--out <file>]`（`coderef.context-bundle/1`，8 类产物 + 规则本体摘要 + `digest`，只读、默认不落盘）；A/B 实测见 `docs/experiments/trustgraph-ab-6.7.5.md`。
 - 6.7.6 修正与回植：review 4 major（bundle `canonicalJson` 对齐 `JSON.stringify`、`project` 取 basename、`--out=<file>`；`rules-ontology` 空真源拒绝 ok、本体双向校验、`CHANGE_RULE_IDS` 真源；`policy-tri` 未知输入 → `null`；`falsy-scan` 只认 `observation/observed`）；创新传播 `coderef_scan(inn)` 新增 `summary.analyzed_modules/clusters`、findings 标 `kind=advice`，`innovation-digest` 按加权口径 + 聚合标题解析，`functional_review.innovation_propagation` 接确定性 inn 检测器；侧栏「报告」新增「项目评估台」入口（F/U 轨）；`arch_canvas` / `flow_canvas` 声明与内核对齐（`title` 透传、`arch_canvas.format=data` 只读结构化）。
 - 6.7.7 回植（把考古发现的沉睡设计接回可见面）：`src/tools/kernel-notices.js`（7 条 HEAVY 声明按需追加 `gate_warnings` / `envelope` / 新鲜度硬戳 / KL 指向；无字段逐字不变）；`preconditionMode` / `CODEREF_PRECONDITION_MODE=block`（显式开关，缺省 warn 不写 `guard_config`）；`src/resident/remind.js`（`createRemindProbe`，仅 `forgotten` 非空时注入 `[提醒]` 一行，`remindProbe:false` / `remindIntervalMs` 可调）；`src/guards/host-state.js` + 内核 `discipline_recall`（宿主守卫指纹写入 `.coderef/session_state.json` 的 `host_guard_fingerprint`，remind 的变更守卫项不再脱钩）；`operation_memory` 只读子集 `query` / `find` / `status` / `export`；新脚本 `scripts/scope-entry.mjs`（add/remove/list/verify）、`scripts/core-rules.mjs`（show/set/reset）；`canvas-annotate action=template`（hexagonal / modular_monolith / detect，草案进 `.proposals/`）；`frontend` 删空转 `categories`；`verify_findings.out_format`、`owasp.out_format`、`arch_audit.include_deferred`、`memory.action=status` 恢复；`gov_pipeline` 有意不暴露；`CODEREF_TOOL_PROFILE` 默认 `full`（原 `lite` 双轨失效已清）。
+- 6.7.8 收尾（悬空项 + 孤儿结论）：`src/guards/guard-event.js` + `guarded()` / `roleGuarded()` 拒绝或抛错时写 `kind:'guard_decision'` 事件（`ruleId` / `decision`(deny|error) / `tool` / `argsSha1`（规范化 JSON sha1，键序无关；不落参数原文 / 路径 / 理由全文）；允许的决定不记；写失败不影响守卫）；`replay/replay.js` 对 `guard_decision` 只做结构校验（畸形 skipped、永不 mismatched）；`src/report/material-fingerprint.js`（`snapshotMaterial` / `verifyMaterial`，未接实时流程）；`src/report/redact.js`（私钥 / `sk-` / `ghp_` / `AKIA` / `Bearer` / `C:\\Users\\<name>`）接到 `scripts/context-bundle.mjs` 输出前（命中即 stderr + exit 2、不写文件；正常包原样通过）；孤儿模块：`report/arch-digest.js` 建议删除或移出 `src/`，`guards/deniable.js` 保留并文档登记「刻意未接线」。
 - 事件溯源与回放（6.6.41 / 6.7.1 收紧）：pre-step 的 `inject_relevance` / `evidence_gate` 判定只追加写入 `.coderef/dsh/events/events-YYYYMMDD.jsonl`（`src/replay/event-log.js`，按天 + 数值序号滚动；不写 `audit_log/`，免得被 metrics 当审计记录；默认不落用户消息原文，只记 `latestChars`/`latestSha1`/`related`，`latestSha1` 供结构校验）；`src/replay/replay.js` 重算并 diff（`evidence_gate` 比 state/line；有原文时重算 `inject_relevance` 分类，无原文时只做结构自洽校验），`scripts/replay-events.mjs <项目根> [--json]` 无漂移退出 0、有漂移退出 1、无日志退出 2。
 - 上下文供给层契约（6.7.0）：对外口径统一收口在 `docs/context-supply.md`（ClaimBundle / 成果血统 / 门槛·熔断 / toolPolicy / 事件回放），本 README 保留宿主侧实现细节。
 
@@ -264,7 +265,7 @@ config:
 
 ## 内核补丁
 
-内核按 6.7.7 **原样使用**，例外是 5 个内核补丁（`coderef-dsh/patches/` 4 个 + `mods/patches/` 1 个）：
+内核按 6.7.8 **原样使用**，例外是 5 个内核补丁（`coderef-dsh/patches/` 4 个 + `mods/patches/` 1 个）：
 
 | 补丁 | 内容 | 为什么必须改 |
 |---|---|---|
@@ -587,7 +588,7 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 
 宿主接缝的实测版本是 `0.3.0-rc.2` / `0.3.0-rc.3`（实测时的 npm latest；截至 2026-12-25 latest 为 rc.4、next 为 rc.5，尚无 0.3.0 正式版；rc.4 / rc.5 未逐版复跑，按区间语义放行）；该记录出自 6.3.0，6.4.0–6.4.4 未改宿主接缝与 `engines.dsh` 区间，沿用同一支持范围。下表保留 `0.3.0-rc.1` 的首次详细接缝记录，作为同一条接缝的基线；rc.2 / rc.3 复跑同一套判定。
 
-环境：`@deepseek-ai/dsh@0.3.0-rc.1`（npm 发行，非检出）+ Node 24.22.3；两个插件以 `file:` 装进 profile；判定层用当时的 CodeRef 5.21 内核（`core.mcp_server` stdio 入口，默认 `lite` 工具面；当前随插件发布的是 6.7.7 快照，入口不变）。宿主本身没有可用的离线模型，所以用一个进程内**替身 adapter**（按剧本产 chunk、不发网络请求）把真实回合跑起来——验证的是宿主接缝，不是模型质量。
+环境：`@deepseek-ai/dsh@0.3.0-rc.1`（npm 发行，非检出）+ Node 24.22.3；两个插件以 `file:` 装进 profile；判定层用当时的 CodeRef 5.21 内核（`core.mcp_server` stdio 入口，默认 `lite` 工具面；当前随插件发布的是 6.7.8 快照，入口不变）。宿主本身没有可用的离线模型，所以用一个进程内**替身 adapter**（按剧本产 chunk、不发网络请求）把真实回合跑起来——验证的是宿主接缝，不是模型质量。
 
 | 接缝 | 怎么验的 | 结果 |
 |---|---|---|

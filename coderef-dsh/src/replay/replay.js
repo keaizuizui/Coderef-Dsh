@@ -15,6 +15,14 @@
  *         `related` 必须为 null；`auto` 且有消息时 `related` 必须是布尔且 `latestSha1` 非空。
  *         （不假装重算过分类器：文档写明这是结构校验。）
  *
+ *   - `guard_decision`（6.7.8 / 补 6.6.41 悬空项）：payload `{ decision, ruleId, tool, argsSha1 }`。
+ *       守卫判定不可重算（依赖当时的意图集合 / 角色映射 / trace），因此**只做结构自洽校验**，
+ *       与无原文的 `inject_relevance` 同口径：不假装重算过守卫；
+ *       · 结构合法 → `checked++`；
+ *       · 畸形（decision 不在 allow/deny/error、deny/error 缺 ruleId、allow 带 ruleId、
+ *         argsSha1 既非空串也非 40 位 sha1 等）→ `skipped++`；
+ *       · 结构合法即通过，本 kind 永不产生 `mismatched`（没有可重算的判定，不制造假漂移）。
+ *
  * 识别了 kind 但缺必需字段的畸形事件 → `skipped`（不当成 checked 通过，不抛错）；
  * 不认识的 kind → `skipped`。
  */
@@ -23,6 +31,8 @@ import { evaluateEvidenceGate, renderEvidenceGateLine } from '../context/evidenc
 import { isProjectRelated } from '../context/relevance.js'
 
 const INJECT_MODES = new Set(['auto', 'always', 'off'])
+const GUARD_DECISION_VALUES = new Set(['allow', 'deny', 'error'])
+const ARGS_SHA1_RE = /^[0-9a-f]{40}$/
 
 /** @param {any} v */
 function isObj(v) {
@@ -100,6 +110,39 @@ export function replayEvents(events) {
       if (typeof payload.latestSha1 !== 'string' || payload.latestSha1.length === 0) {
         diffs.push({ index, kind: event.kind, field: 'latestSha1', expected: '非空 sha1', actual: payload.latestSha1 })
       }
+      return
+    }
+    if (event.kind === 'guard_decision') {
+      const payload = event.payload
+      if (!isObj(payload)) {
+        skipped += 1
+        return
+      }
+      const { decision, ruleId, tool, argsSha1 } = payload
+      if (typeof decision !== 'string' || !GUARD_DECISION_VALUES.has(decision)) {
+        skipped += 1
+        return
+      }
+      // deny / error 必有规则来源（ruleId 非空）；allow 没有规则 id（必须为空串）。
+      if (typeof ruleId !== 'string') {
+        skipped += 1
+        return
+      }
+      if (decision === 'allow' ? ruleId.length > 0 : ruleId.trim().length === 0) {
+        skipped += 1
+        return
+      }
+      if (typeof tool !== 'string') {
+        skipped += 1
+        return
+      }
+      // 参数指纹：空串（参数不可取指纹）或 40 位 sha1 十六进制；其它一律当畸形。
+      if (typeof argsSha1 !== 'string' || (argsSha1.length > 0 && !ARGS_SHA1_RE.test(argsSha1))) {
+        skipped += 1
+        return
+      }
+      // 结构合法：守卫判定依赖当时的意图/角色/trace，不能重算——只确认结构自洽。
+      checked += 1
       return
     }
     skipped += 1

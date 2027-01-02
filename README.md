@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/banner.svg" alt="CodeRef 6.7.7 — 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单" width="100%">
+<img src="assets/banner.svg" alt="CodeRef 6.7.8 — 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单" width="100%">
 
 # CodeRef
 
@@ -10,7 +10,7 @@ DeepSeek Harness（dsh）的常驻代码治理插件：回合结束它自己跑�
 
 6.7.0 起收口为一份对外契约：**确定性上下文供给层**——结论与证据成对（可定位 + 指纹 + 新鲜度）、成果带血统、证据不足会明说、判定可回放（见 [docs/context-supply.md](docs/context-supply.md)）。
 
-<a href="CHANGELOG.md"><img alt="version" src="https://img.shields.io/badge/version-6.7.7-1d4ed8"></a>
+<a href="CHANGELOG.md"><img alt="version" src="https://img.shields.io/badge/version-6.7.8-1d4ed8"></a>
 <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-LicenseRef--CodeRef--DSH-64748b"></a>
 <img alt="dsh engines" src="https://img.shields.io/badge/dsh_engines-0.2.3_~_0.4.0--rc.2-7c3aed">
 <img alt="node" src="https://img.shields.io/badge/Node-24-339933">
@@ -316,7 +316,7 @@ node scripts/install-skills.mjs --force      # 覆盖本地改动，先备份成
 ## 可靠性
 
 - **工具面**：模型可见 **66 条**工具 = 60 条内核声明（`KERNEL_TOOL_SPECS` 实测）+ 6 条宿主侧工具；开启治理阶段门后 67 条。可选 `toolPolicy`：`full`（默认，全部工具不变）/ `core`（只暴露核心 14 条）/ `auto`（开了治理闭环或配了角色 → full，否则 core）；`writing` 方向仍为 0 条（6.6.38）。
-- **测试基线（6.7.7）**：内核 `pytest` **1110 项通过 / 32 项跳过**（1 项 Windows 本机路径分隔符既有失败）；宿主侧 **209 个测试文件、3392 项断言通过**（3 项 Windows 本机既有失败与基线一致，`canvas-annotate` 已在 6.7.7 修复）；UI 侧 **23 个测试文件**；发布前全链路自检（doctor）通过。数字随版本变化，以当次输出为准。
+- **测试基线（6.7.8）**：内核 `pytest` **1110 项通过 / 32 项跳过**（1 项 Windows 本机路径分隔符既有失败）；宿主侧 **212 个测试文件、3413 项断言通过**（3 项 Windows 本机既有失败与基线一致）；UI 侧 **23 个测试文件**；发布前全链路自检（doctor）通过。数字随版本变化，以当次输出为准。
 - **诚实门**：两类情况判 **FAIL 而非警告**——① 空跑（0 条发现却说「项目健康」）② 假绿（断言形同虚设）。缺基线时打 `SKIP` 并写明缺什么，不伪装 `PASS`。
 - **失败可追溯**：
   - 守卫拒绝全部落 `.coderef/audit_log/dsh-guard.jsonl`（规则号、标的、判据、出路）；
@@ -327,6 +327,7 @@ node scripts/install-skills.mjs --force      # 覆盖本地改动，先备份成
   - **规则本体 + 门三态 + PROV + 上下文包（6.7.5，trustgraph 借鉴，opt-in）**：`node scripts/rules-ontology.mjs [--json]` 校验 17 条规则登记（含观察态 `FALSY-01`，防真源漂移）；pre-step 事件增三态字段（`allowed` / `filtered` / `violation`，只记不改行为）；`node scripts/context-bundle.mjs <项目根> [--out <file>]` 导出带 PROV 血统与可校验 `digest` 的 `coderef.context-bundle/1` 上下文包（只读、默认不落盘）；A/B 实测见 `docs/experiments/trustgraph-ab-6.7.5.md`（注入文本 0 字节差，四块全保留）；
   - **检查真实 + 创新传播修正 + 回植 R1–R3（6.7.6）**：修 6.7.5 独立 review 的 4 个 major（`canonicalJson` 对齐 `JSON.stringify`、`rules-ontology` 空真源不再假绿、本体双向校验、`CHANGE_RULE_IDS` 真源）；创新传播 `inn`：缺口数按加权口径、驱动量不足报「未评估」、传播缺口标 `advice`、`functional_review` 接确定性检测器；侧栏「报告」新增「项目评估台」入口（F/U 轨可达）；画布声明与内核对齐（`format=data` 只读结构化、`title` 真透传）；
   - **回植：闸门 / 信封说话 + remind 接线 + 人工脚本入口（6.7.7）**：宿主 7 条重工具声明按需追加内核 `gate_warnings` 与 `envelope` / 新鲜度硬戳（KL 表指向 `consumer_contract`；无字段输出不变），`preconditionMode` / `CODEREF_PRECONDITION_MODE=block` 显式开关；常驻 `remind` 探针只在 `forgotten` 非空时注入一行 `[提醒]`；`operation_memory` 开放只读 `query` / `find` / `status` / `export`；新脚本 `scripts/scope-entry.mjs`、`scripts/core-rules.mjs`（人侧入口）；`canvas-annotate action=template` 产目标架构初稿；`frontend` 删空转 `categories`；
+  - **悬空项收尾（6.7.8）**：守卫拒绝写 `guard_decision` 事件（只记 `ruleId` / `decision` / `tool` / `argsSha1`，不落参数原文 / 路径；允许的决定不记；回放只做结构校验）；新增 `report/material-fingerprint.js`（`snapshotMaterial` / `verifyMaterial`，尚未接入实时流程）；新增 `report/redact.js` 并把脱敏闸门接到 `scripts/context-bundle.mjs`（命中私钥 / 令牌 / 用户绝对路径即 fail-closed exit 2）；孤儿模块结论：`arch-digest.js` 建议删除、`deniable.js` 保留（刻意未接线）；
   - **可回放的事件日志（6.6.41 / 6.7.1 收紧）**：pre-step 的「相关性门 / 证据门槛」判定只追加到 `.coderef/dsh/events/events-YYYYMMDD.jsonl`（按天、按数值序号滚动；不再写入 `audit_log/`，避免被 metrics 当审计记录）；默认**不落用户消息原文**（只记长度 + sha1 + 判定）；`node scripts/replay-events.mjs <项目根>`：`evidence_gate` 用当前代码重算并 diff；`inject_relevance` 有原文（旧事件）才重算分类，默认无原文（不落原文）只做结构自洽校验——不一致即行为漂移（退出码 1），一致退出 0；
   - 评分卡带**口径指纹**（`criteria_digest`），口径变了旧分数标「按旧口径、需重算」；
   - 人的签字必须来自确认门记录的 `answeredBy`，未接入确认门明确拒绝；
@@ -355,7 +356,7 @@ node scripts/install-skills.mjs --force      # 覆盖本地改动，先备份成
 
 ## 为什么从 MCP 换到常驻插件
 
-> **当前版本 6.7.7。** 5.X 已于 2026-11-16 封板，最终版 5.21.22；5.X 的公开仓在 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
+> **当前版本 6.7.8。** 5.X 已于 2026-11-16 封板，最终版 5.21.22；5.X 的公开仓在 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
 
 5.X 对真实大型遗留工程做了完整实测，暴露出三条**交付形态本身**的限制——修代码修不掉：
 

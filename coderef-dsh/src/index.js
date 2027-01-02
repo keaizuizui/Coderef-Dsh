@@ -40,6 +40,7 @@ import {
 import { createGovConfirmGuard } from './guards/gov-confirm.js'
 import { createCanvasConfirmGuard } from './guards/canvas-confirm.js'
 import { createCallHistory, createParamRuleGuard, loadRulePack } from './guards/evaluate.js'
+import { buildGuardDecisionEvent } from './guards/guard-event.js'
 import { buildRetrofitSignTool } from './tools/declarations/retrofit-sign.js'
 import { buildGovConfirmTool } from './tools/declarations/gov-confirm-tool.js'
 import { createCanvasAnnotateTool } from './tools/declarations/canvas-annotate.js'
@@ -725,6 +726,34 @@ export async function apply(ctx, config = {}) {
     }
   }
 
+  // 事件溯源统一写入口（6.7.8）：pre-step 判定（inject_relevance / evidence_gate）与
+  // 守卫判定（guard_decision）共用同一条落盘路径：<生效根>/.coderef/dsh/events/。
+  // 按会话工作区落盘（解析不到退回配置根）；写失败只吞掉，绝不影响主流程。
+  function recordReplayEvent(event) {
+    try {
+      let root = projectRoot
+      try {
+        if (typeof event?.session === 'string' && event.session.length > 0 && event.session !== 'global') {
+          const ctxRoot = contextOf(event.session)?.context?.root
+          if (typeof ctxRoot === 'string' && ctxRoot.length > 0) root = ctxRoot
+        }
+      } catch { /* 退回配置根 */ }
+      appendEvent({ dir: join(root, '.coderef', 'dsh', 'events'), event })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  // 守卫决策事件（6.7.8，补 6.6.41 悬空项）：只记安全字段（decision / ruleId / tool / argsSha1），
+  // 不落参数原文、文件路径、用户原话、拒绝理由全文（理由里可能带用户 quote）。写失败静默，
+  // 绝不改变守卫的返回值（放行/拒绝语义原样保持）。
+  function recordGuardDecision({ decision, ruleId, tool, args, session }) {
+    try {
+      recordReplayEvent(buildGuardDecisionEvent({ decision, ruleId, tool, args, session }))
+    } catch { /* 记录失败不影响守卫判定 */ }
+  }
+
   // One wrapper for all guards: a guard that throws would otherwise fail the
   // tool call it was only supposed to judge. Fail open, loudly, never break a
   // call — but record the exception so fail-open is measurable, not invisible.
@@ -748,12 +777,21 @@ export async function apply(ctx, config = {}) {
           intent_id: ids.intentId,
           reason: result,
         })
+        // 判定事件（只记规则 id / 工具名 / 参数指纹；不记 reason 全文与路径）
+        recordGuardDecision({
+          decision: 'deny',
+          ruleId: ids.ruleId || 'GUARD',
+          tool: event.tool,
+          args: resolved?.arguments,
+          session: event.session,
+        })
       }
       return result
     } catch (error) {
       const reason = String(error?.message ?? error)
       log.warn?.(`coderef-dsh: guard threw, call allowed: ${reason}`)
       denialLog.record('guard_error', { ...event, reason })
+      recordGuardDecision({ decision: 'error', ruleId: 'GUARD-ERROR', tool: event.tool, args: undefined, session: event.session })
       return undefined
     }
   }
@@ -777,10 +815,18 @@ export async function apply(ctx, config = {}) {
     } catch (error) {
       const reason = String(error?.message ?? error)
       denialLog.record('guard_error', { ...event, rule_id: 'ROLE-GUARD', reason })
+      recordGuardDecision({ decision: 'error', ruleId: 'ROLE-GUARD', tool: event.tool, args: undefined, session: event.session })
       return `coderef-dsh 角色 guard 拒绝：角色判定失败，拒绝操作（fail-closed）\n  原因：${reason}`
     }
     if (typeof result === 'string' && result.length > 0) {
       denialLog.record('guard_denial', { ...event, rule_id: 'ROLE-GUARD', reason: result })
+      recordGuardDecision({
+        decision: 'deny',
+        ruleId: 'ROLE-GUARD',
+        tool: event.tool,
+        args: resolved?.arguments,
+        session: event.session,
+      })
     }
     return result
   }
@@ -2246,18 +2292,8 @@ export async function apply(ctx, config = {}) {
       //   - 独立目录：不放在 audit_log/ 里（那里会被 metrics 当内核审计记录读走）；
       //   - 按会话工作区落盘（与 pre-step 的其它读者同根；解析不到退回配置根）；
       //   - 写失败绝不打断 pre-step（try/catch 吞掉）。
-      onEvent: event => {
-        try {
-          let root = projectRoot
-          try {
-            if (typeof event?.session === 'string' && event.session.length > 0 && event.session !== 'global') {
-              const ctxRoot = contextOf(event.session)?.context?.root
-              if (typeof ctxRoot === 'string' && ctxRoot.length > 0) root = ctxRoot
-            }
-          } catch { /* 退回配置根 */ }
-          appendEvent({ dir: join(root, '.coderef', 'dsh', 'events'), event })
-        } catch { /* 事件写不下也不影响本轮注入 */ }
-      },
+      // 6.7.8：与守卫判定事件共用 recordReplayEvent（同一目录/同一条落盘路径）。
+      onEvent: event => { recordReplayEvent(event) },
       readSkill: async sessionId => {
         // 本会话工作区对应的报告探针/治理探针/根路径（切会话时随之切换）。
         const { context } = contextOf(sessionId)

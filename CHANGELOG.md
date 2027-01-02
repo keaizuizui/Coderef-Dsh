@@ -1,10 +1,20 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.7.7** ｜ 判定层：**CodeRef 6.7.7** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.7.8** ｜ 判定层：**CodeRef 6.7.8** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
+
+## 6.7.8 更新（收尾悬空项：守卫事件回放 + 材料指纹 + 脱敏闸门 + 孤儿模块结论）
+
+把 6.7.5 考古里「调研说要做但悬空」的三项做成最小可用（不改既有默认行为）：
+
+- **守卫事件回放**（RAGFlow 6.6.41 悬空）：新 `src/guards/guard-event.js`（`fingerprintArgs`：规范化 JSON 的 sha1，键序无关，异常参数返回空串）；`src/index.js` 抽出 `recordReplayEvent` 并在 `guarded()` / `roleGuarded()` 拒绝/抛错时写 `kind:'guard_decision'` 事件（字段仅 `ruleId` / `decision`(deny|error) / `tool` / `argsSha1`——不落参数原文 / 路径 / 理由全文；允许的决定不记，防日志膨胀；写失败不影响守卫语义）；`replay/replay.js` 对 `guard_decision` 只做结构校验（合法 checked、畸形 skipped、永不 mismatched——判定无法纯重算，如实只做结构自洽）；`scripts/replay-events.mjs` 兼容。新测试 `test/guard-events.mjs`（6 项）。
+- **材料指纹**（ClearAI 悬空）：新 `src/report/material-fingerprint.js`：`snapshotMaterial(projectRoot, files)`（根越界防护、排序去重、sha256 + bytes、缺失/不可读如实标记、总 digest）与 `verifyMaterial(projectRoot, snapshot)`（`ok` / `mismatches` / `missing`）；纯只读、确定性；尚未接入 audit / verify 实时流程（后续可在核验前后快照 + 复算作废）。新测试 `test/material-fingerprint.mjs`（6 项）。
+- **脱敏闸门**（spidermap 悬空）：新 `src/report/redact.js`：`findSensitive` / `redactText`——覆盖私钥块、`sk-…`、`ghp_…`、`AKIA…`、`Bearer <token>`、`C:\Users\<name>` 绝对用户路径（不覆盖邮箱 / 高熵串，避免误伤，文件头写明）；接到 `scripts/context-bundle.mjs`：对外上下文包输出前统一检查，命中即 stderr 报类型 + exit 2、不写文件（**fail-closed**）；正常 bundle 原样通过。新测试 `test/redact-gate.mjs`（6 项）。
+- **孤儿模块结论**（评估，不删）：`report/arch-digest.js`（1161 行「人话架构图」，依赖内核 `cache/kg/*.db` 与 `peer_summary.json`，src 零引用，报告页已走 `arch-plain.js`，功能重叠且无数据生产方接线）→ **建议删除或移出 `src/`**；`guards/deniable.js`（146 行，`wired=false` 刻意未接线，给未来梦接入守卫用，测试钉住零引用）→ **建议保留并文档登记「刻意未接线」**。
+- 回归：宿主 212 个测试文件、3413 项断言通过（PASS 208 / FAIL 3 项 Windows 既有失败与基线一致 / SKIP 1）；内核未改（沿用 6.7.7：1110 passed / 32 skipped / 1 项 Windows 既有失败）；UI 23 个测试文件；doctor 通过。
 
 ## 6.7.7 更新（回植：闸门 / 信封说话、remind 接线、只读面与人工脚本入口——把沉睡机制接回可见面）
 

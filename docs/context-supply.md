@@ -75,10 +75,11 @@
 | 证据门槛 `evidence-gate` | 四态 `none`（没审计过）/ `insufficient`（过期或全无定位）/ `partial` / `sufficient`；只有前两态注入一行 `[证据不足] 原因 → 下一步：\`coderef_audit\`` | 不编结论、不沉默 |
 | 熔断 `circuit-breaker` | 连续失败 3 次 → 跳过 60 秒；冷却到期只放 1 个探针；成功关闭、失败重开 | 熔断期间 = 不做这道门（保持旧行为、不丢证据） |
 | 工具策略 `toolPolicy` | `full`（默认 66 条不变）/ `core`（核心 14 条）/ `auto`（开治理闭环或配角色 → full，否则 core） | 默认不变；`writing` 仍最优先 0 工具 |
-| 事件日志与回放（6.6.41 / 6.7.1 收紧） | `.coderef/dsh/events/events-YYYYMMDD.jsonl`（独立目录，不写 `audit_log/`）只追加（`seq`/`ts`/`kind`/`payload`；按天 + 数值序号滚动）；**默认不落用户消息原文**（`inject_relevance` 默认只记 `latestChars`/`latestSha1`/`related`，6.7.5 起附 `policy`/`determination`，不落原文）；`scripts/replay-events.mjs` 重算 `evidence_gate` 与 `inject_relevance` 并 diff（无原文时只做结构自洽校验） | 退出码 0 无漂移 / 1 有漂移 / 2 无日志；单写者假设（并发写不保证 seq 唯一）；当前只覆盖 pre-step 两门，守卫事件与 fork 留 6.7.x |
+| 事件日志与回放（6.6.41 / 6.7.1 收紧） | `.coderef/dsh/events/events-YYYYMMDD.jsonl`（独立目录，不写 `audit_log/`）只追加（`seq`/`ts`/`kind`/`payload`；按天 + 数值序号滚动）；**默认不落用户消息原文**（`inject_relevance` 默认只记 `latestChars`/`latestSha1`/`related`，6.7.5 起附 `policy`/`determination`，不落原文）；`scripts/replay-events.mjs` 重算 `evidence_gate` 与 `inject_relevance` 并 diff（无原文时只做结构自洽校验） | 退出码 0 无漂移 / 1 有漂移 / 2 无日志；单写者假设（并发写不保证 seq 唯一）；当前覆盖 pre-step 两门 + 6.7.8 的 `guard_decision`（守卫拒绝/抛错只记 `ruleId`/`decision`/`tool`/`argsSha1`，不落参数原文/路径；允许的决定不记；回放只做结构自洽校验）；fork 留 6.7.x |
 | 门三态 `policy` / `determination`（6.7.5，trustgraph 借鉴） | 统一三态 `allowed` / `filtered` / `violation`；pre-step 事件只增 `policy` + `determination` 两个字段（相关性门 `false` → `filtered`；证据门槛 `none`/`insufficient` → `filtered`；其余 `allowed`）；`policyEvaluation()` 产出 `policy.evaluation` 事件形状（非法输入 → `null`，不编状态） | **只记录，不改任何门既有判定**；6.7.6 起未知状态返回 `null`（不再 fail-open 成 `allowed`），`policyEvaluation(null)` 返回 `null`；replay 仍只比既有字段（带三态字段的事件 0 漂移；实测条均 +53 B，见 `docs/experiments/trustgraph-ab-6.7.5.md`） |
 | 规则本体 `rules/ontology.js`（6.7.5） | v1.0 登记 17 条（active 16 + observed 1：`FALSY-01`）；`validateRulesOntology()` 与真源（`param-rules.json`、`CHANGE-01..06`、`verify-hints` 检查类）交叉校验（6.7.6 起**双向**：本体多出的幽灵 guard/code、未知或重复 `hintClass`、与 `verify-hints` 映射不符、title 漂移均报错；CHANGE 真源为 `guards/change.js` 导出的 `CHANGE_RULE_IDS`），漂移即报错；`observation` 不得 `active`，必须带 `scanner` + 正/反例；`isFindingRule('FALSY-01') === false`；空真源拒绝给 ok（exit 2） | 运行时真源不变（`param-rules.json` / `verify-hints.js`）；本体只是登记册 + 校验；`falsy-scan` 扫描前读本体，本体未登记 / `deprecated` → 自动停用 |
 | 上下文包 + PROV 映射（6.7.5，opt-in） | `scripts/context-bundle.mjs [项目根] [--out <file>]` 输出 `coderef.context-bundle/1`：8 类产物（`provenance` + `prov`：`prov:Entity` → `prov:wasGeneratedBy`（`prov:Activity{atTime, wasAssociatedWith(Agent)}`）→ `prov:wasDerivedFrom`（源文件 + `sha256` 短指纹））+ `rulesOntology` 摘要 + `digest`（去 digest 后的规范 JSON sha256，与 `JSON.stringify` 语义对齐；`verifyBundleDigest` 可校验篡改） | 纯只读、默认只打 stdout（`--out <file>` / `--out=<file>` 才写文件）；`project` 只留 basename（不含用户路径）；不进入注入 / UI / 判定路径；同输入两次构建 digest 相同 |
+| 守卫事件 + 材料指纹 + 脱敏闸门（6.7.8 收尾） | `guard_decision`（只记 `ruleId`/`decision`/`tool`/`argsSha1`，不落原文；回放只做结构校验）；`report/material-fingerprint.js`（`snapshotMaterial` / `verifyMaterial`，未接实时流程）；`report/redact.js` 接到 `context-bundle` 输出前（fail-closed） | 均为主机本地 / 只读；不改默认判定 |
 
 ## 5. 可复跑验证（不用信我们的话）
 
@@ -91,7 +92,7 @@
 | 配对 A/B 汇总（6.7.2） | `node scripts/context-econ.mjs --pairs <pairs.json> [--json]` |
 | 「显式 0 被当缺省」观察扫描（opt-in，6.7.4 / 6.7.5 读规则本体） | `node scripts/falsy-scan.mjs <项目根> [--json]`（只读；观察候选，不进 findings；本体里 `FALSY-01` 未登记或 `deprecated` → 自动停用） |
 | 规则本体校验（6.7.5） | `node scripts/rules-ontology.mjs [--json]`（exit 0 一致 / 1 漂移 / 2 读不到真源） |
-| 上下文包导出（6.7.5，opt-in） | `node scripts/context-bundle.mjs <项目根> [--out <file>]`（默认 stdout JSON；`--out` / `--out=` 才写文件；`digest` 自校验） |
+| 上下文包导出（6.7.5，opt-in） | `node scripts/context-bundle.mjs <项目根> [--out <file>]`（默认 stdout JSON；`--out` / `--out=` 才写文件；`digest` 自校验；6.7.8 起有**脱敏闸门**：命中私钥 / 令牌 / 用户绝对路径即 stderr 报类型 + exit 2，不写出文件） |
 | 范围层人工入口（6.7.7） | `node scripts/scope-entry.mjs add <pattern> --kind <exclude_glob|ignore_lib|include_override> [--reason …]`（`remove` / `list` / `verify`；`--dry-run` / `--json`） |
 | 核心模块规则人工入口（6.7.7） | `node scripts/core-rules.mjs show|set|reset [--dry-run] [--json]`（写内核 `core_rules_<hash>.json` 真实位置） |
 | 怎么验提示映射（6.7.2） | `node test/verify-hints.mjs` |
@@ -121,6 +122,7 @@
 | 事件溯源 + 回放 | 6.6.41 | `replay/event-log.js`、`replay/replay.js`、`scripts/replay-events.mjs` |
 | 「怎么验」提示 + 配对 A/B 协议 | 6.7.2 | `report/verify-hints.js`、`tech-plain.js`、`context-econ.js`（`summarizePairedAb` / `--pairs`）、`docs/experiments/context-economics-6.6.40.md` §四 |
 | 门三态 + 规则本体 + PROV 映射 + 上下文包（trustgraph 借鉴） | 6.7.5 | `context/policy-tri.js`、`rules/ontology.js`、`report/prov.js`、`report/context-bundle.js`、`scripts/context-bundle.mjs`、`scripts/rules-ontology.mjs`、`docs/experiments/trustgraph-ab-6.7.5.md` |
+| 悬空项收尾：`guard_decision` 事件回放 + `report/material-fingerprint.js` + `report/redact.js`（context-bundle fail-closed 闸门）+ 孤儿模块结论 | 6.7.8 | `guards/guard-event.js`、`replay/replay.js`、`report/{material-fingerprint,redact}.js`、`scripts/context-bundle.mjs` |
 | 宿主回植（F1–F4 / R9 / R10）：声明按需追加 `gate_warnings` 与 `envelope` / 新鲜度硬戳；`remind` 常驻探针 + 宿主守卫指纹；`operation_memory` 只读子集；scope-entry / core-rules 人工脚本；`canvas-annotate action=template`；`gov_pipeline` 有意不暴露 | 6.7.7 | `tools/kernel-notices.js`、`resident/remind.js`、`guards/host-state.js`、`scripts/scope-entry.mjs`、`scripts/core-rules.mjs`、`declarations/{operation-memory,canvas-annotate,frontend}.js`、`core/discipline_recall.py` |
 | review 修复（4 major + minor）+ 创新传播 Q1–Q4（加权口径 / 驱动量 / `advice` / `functional_review`）+ 回植 R1–R3（评估台入口 / 死引用 / 画布参数） | 6.7.6 | `report/context-bundle.js`、`rules/ontology.js`、`report/innovation-digest.js`、`core/innovation_propagation_detector.py`、`core/functional_review.py`、`core/report_panels.py`、`coderef-ui/src/client/sidebar.js`、`tools/declarations/{arch-canvas,flow-canvas}.js` |
 | **确定性上下文供给层契约** | **6.7.0** | **本文件** + `docs/audit-agent.md` §10 |
