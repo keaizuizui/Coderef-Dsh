@@ -26,6 +26,7 @@ import { createWorkDirectionGate } from './work-direction.js'
 import { resolveToolPolicy } from './tools/tool-policy.js'
 import { appendEvent } from './replay/event-log.js'
 import { readDream } from './dream/read.js'
+import { readLlmPreference, resolveLlmForHost } from './llm-model.js'
 import { createDreamProducer, producerGates } from './resident/dream-producer.js'
 import { createCapabilityProbe } from './health/capability.js'
 import { probeHost } from './health/host.js'
@@ -851,6 +852,18 @@ export async function apply(ctx, config = {}) {
   // audited project is not the judgment layer. If no kernel is installed the
   // bridge stays a stub whose error names what to set, instead of spawning
   // `python -m core.mcp_server` inside the user's repository.
+  // LLM 模型跟随宿主（DSH 当前默认 / 用户偏好）：只有目标 provider 在支持表里、
+  // 且能从宿主 credentials 解析到凭据时才产出 env；任何失败/旧宿主缺服务都退化成
+  // env=null（内核走自己的 env / ~/.coderef/config.json / 默认），绝不影响启动。
+  // 凭据只进 spawn env（内存），不打日志、不落盘。
+  let llmHost = null
+  try {
+    llmHost = await resolveLlmForHost({ ctx, pref: readLlmPreference() })
+  } catch {
+    llmHost = null
+  }
+  const llmEnv = llmHost?.env && typeof llmHost.env === 'object' ? llmHost.env : null
+
   const kernelHome = resolveKernelHome({
     explicit: options.kernelCwd,
     env: process.env,
@@ -874,10 +887,19 @@ export async function apply(ctx, config = {}) {
           // 判定层跑在用户项目旁的快照里：不要往它的目录写 __pycache__，
           // 否则每次启动都在被审计项目/插件目录里留下新文件（也会被审计扫到）。
           PYTHONDONTWRITEBYTECODE: '1',
+          // 宿主模型覆盖（展开在后：CODEREF_MODEL/BASE_URL/PROVIDER/API_KEY 覆盖同名值；
+          // 为 null 时保持上面原样）。
+          ...(llmEnv ?? {}),
         },
         timeoutMs: Number(options.kernelTimeoutMs ?? 120_000),
         onStderr: options.kernelStderr === 'log' ? line => log.debug?.(`coderef: ${line}`) : undefined,
       })
+  if (llmEnv !== null && llmHost?.view?.effective) {
+    // 只打模型与来源；凭据值绝不进日志。
+    log.info?.(`coderef-dsh: kernel LLM ← ${llmEnv.CODEREF_MODEL} @ ${llmEnv.CODEREF_BASE_URL}（来源 ${llmHost.view.effective.source}）`)
+  } else if (typeof llmHost?.view?.effective?.warning === 'string' && llmHost.view.effective.warning.length > 0) {
+    log.debug?.(`coderef-dsh: kernel LLM 未覆盖：${llmHost.view.effective.warning}`)
+  }
   // 审计后的记分卡刷新器已按工作区根实例化（见 workspaceContextFor）。
 
   // Resident: consolidates after a turn instead of waiting to be called.
@@ -1348,7 +1370,22 @@ export async function apply(ctx, config = {}) {
 
   // 左侧「CodeRef 配置」页的读写接缝：保存后原地更新 runtime，立即生效。
   try {
-    const cfgRoute = registerConfigRoute({ ctx, projectRoot: () => projectRoot, log, runtime })
+    const cfgRoute = registerConfigRoute({
+      ctx,
+      projectRoot: () => projectRoot,
+      log,
+      runtime,
+      // GET / POST 响应里的 `llm` 段：每次现场向宿主要（不缓存），只回 view + options，
+      // 绝不回 env / 凭据值。
+      llmView: async () => {
+        const resolvedLlm = await resolveLlmForHost({ ctx, pref: readLlmPreference() })
+        return {
+          ...resolvedLlm.view,
+          options: resolvedLlm.options,
+          ...(resolvedLlm.warning ? { warning: resolvedLlm.warning } : {}),
+        }
+      },
+    })
     if (cfgRoute.registered === true) {
       log.info?.(`coderef-dsh: config route registered (${CONFIG_ROUTE_PATH})`)
       if (typeof cfgRoute.dispose === 'function' && typeof ctx.effect === 'function') {

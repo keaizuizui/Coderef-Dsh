@@ -14,7 +14,7 @@ dsh 插件（JS 薄壳，不 import 任何 @deepseek-ai/dsh-*）
   ├── agent/pre-step    每轮注入意图与梦   ← 5.x 靠模型自觉
   ├── tools/execute     观测真实执行       ← 5.x 完全看不见
   ├── resident          回合结束后自己跑     ← 5.x 要模型调用
-  └── 内嵌 stdio client ──▶ CodeRef 6.7.9（判定层）
+  └── 内嵌 stdio client ──▶ CodeRef 6.7.10（判定层）
                              audit / scan / architecture / flow_verify
                              dream（job 契约、五种证据核验、DREAM.md 六节）
                              memory_index / operation_memory
@@ -188,6 +188,7 @@ MCP 形态的根本缺陷是**拉取式**：模型不调用，什么都不会发
 - 6.7.7 回植（把考古发现的沉睡设计接回可见面）：`src/tools/kernel-notices.js`（7 条 HEAVY 声明按需追加 `gate_warnings` / `envelope` / 新鲜度硬戳 / KL 指向；无字段逐字不变）；`preconditionMode` / `CODEREF_PRECONDITION_MODE=block`（显式开关，缺省 warn 不写 `guard_config`）；`src/resident/remind.js`（`createRemindProbe`，仅 `forgotten` 非空时注入 `[提醒]` 一行，`remindProbe:false` / `remindIntervalMs` 可调）；`src/guards/host-state.js` + 内核 `discipline_recall`（宿主守卫指纹写入 `.coderef/session_state.json` 的 `host_guard_fingerprint`，remind 的变更守卫项不再脱钩）；`operation_memory` 只读子集 `query` / `find` / `status` / `export`；新脚本 `scripts/scope-entry.mjs`（add/remove/list/verify）、`scripts/core-rules.mjs`（show/set/reset）；`canvas-annotate action=template`（hexagonal / modular_monolith / detect，草案进 `.proposals/`）；`frontend` 删空转 `categories`；`verify_findings.out_format`、`owasp.out_format`、`arch_audit.include_deferred`、`memory.action=status` 恢复；`gov_pipeline` 有意不暴露；`CODEREF_TOOL_PROFILE` 默认 `full`（原 `lite` 双轨失效已清）。
 - 6.7.8 收尾（悬空项 + 孤儿结论）：`src/guards/guard-event.js` + `guarded()` / `roleGuarded()` 拒绝或抛错时写 `kind:'guard_decision'` 事件（`ruleId` / `decision`(deny|error) / `tool` / `argsSha1`（规范化 JSON sha1，键序无关；不落参数原文 / 路径 / 理由全文）；允许的决定不记；写失败不影响守卫）；`replay/replay.js` 对 `guard_decision` 只做结构校验（畸形 skipped、永不 mismatched）；`src/report/material-fingerprint.js`（`snapshotMaterial` / `verifyMaterial`，未接实时流程）；`src/report/redact.js`（私钥 / `sk-` / `ghp_` / `AKIA` / `Bearer` / `C:\\Users\\<name>`）接到 `scripts/context-bundle.mjs` 输出前（命中即 stderr + exit 2、不写文件；正常包原样通过）；孤儿模块：`report/arch-digest.js` 建议删除或移出 `src/`，`guards/deniable.js` 保留并文档登记「刻意未接线」。
 - 6.7.9 收口：`core/verify_findings.py` 加 `_snapshot_materials` / `_verify_materials`，`FindingsVerifier.verify` 返回顶层 `material_guard`（ok=false 时 `material_note` + 文本 / HTML 各一行；宿主 `verify-findings.js` render 同规则提示，无字段时输出不变）；`declarations/audit.js` 恢复可选 `with_dashboard`（render 在 `dashboard_path` 非空时显示）；新 `scripts/gov-pipeline.mjs`（人工 CLI，默认 `auto_verified=false`，模型不暴露 `gov_pipeline`）；删除 `report/arch-digest.js` 与 `test/arch-digest.mjs`；`CODEREF_AUTO_SETUP=0` / G-E 口径登记在 `docs/context-supply.md`。
+- 6.7.10 模型跟随 DSH（v4.1）：`src/llm-model.js`（读 `agentDefaultModel.currentSelection()` / `llm.listProviders()/listModels()`；支持表 `opencode-go → https://opencode.ai/inference/go/openai/v1`，凭据 `OPENCODE_GO_API_KEY` 经 `ctx.get('credentials').resolve` 取且只进内存 env；偏好 `~/.coderef/dsh-llm.json`，无文件 = 跟随 DSH 默认）；`src/index.js` 把 `CODEREF_MODEL` / `CODEREF_PROVIDER=openai` / `CODEREF_BASE_URL` / `CODEREF_API_KEY` 合并进 kernel env（失败退化不覆盖）；`src/config-route.js` GET 增 `llm{dshCurrent,preference,effective,options}`、POST 增 `llmChoice`（null=跟随 DSH 默认；非法 400；不进 settings.json）；侧栏配置页「LLM 模型」组（显示来源 / 选项 / 重启提示）。
 - 事件溯源与回放（6.6.41 / 6.7.1 收紧）：pre-step 的 `inject_relevance` / `evidence_gate` 判定只追加写入 `.coderef/dsh/events/events-YYYYMMDD.jsonl`（`src/replay/event-log.js`，按天 + 数值序号滚动；不写 `audit_log/`，免得被 metrics 当审计记录；默认不落用户消息原文，只记 `latestChars`/`latestSha1`/`related`，`latestSha1` 供结构校验）；`src/replay/replay.js` 重算并 diff（`evidence_gate` 比 state/line；有原文时重算 `inject_relevance` 分类，无原文时只做结构自洽校验），`scripts/replay-events.mjs <项目根> [--json]` 无漂移退出 0、有漂移退出 1、无日志退出 2。
 - 上下文供给层契约（6.7.0）：对外口径统一收口在 `docs/context-supply.md`（ClaimBundle / 成果血统 / 门槛·熔断 / toolPolicy / 事件回放），本 README 保留宿主侧实现细节。
 
@@ -266,7 +267,7 @@ config:
 
 ## 内核补丁
 
-内核按 6.7.9 **原样使用**，例外是 5 个内核补丁（`coderef-dsh/patches/` 4 个 + `mods/patches/` 1 个）：
+内核按 6.7.10 **原样使用**，例外是 5 个内核补丁（`coderef-dsh/patches/` 4 个 + `mods/patches/` 1 个）：
 
 | 补丁 | 内容 | 为什么必须改 |
 |---|---|---|
@@ -589,7 +590,7 @@ diff <(grep -o '"name": "coderef_[a-z_]*"' ../coderef-ai/core/tools_manifest.py 
 
 宿主接缝的实测版本是 `0.3.0-rc.2` / `0.3.0-rc.3`（实测时的 npm latest；截至 2026-12-25 latest 为 rc.4、next 为 rc.5，尚无 0.3.0 正式版；rc.4 / rc.5 未逐版复跑，按区间语义放行）；该记录出自 6.3.0，6.4.0–6.4.4 未改宿主接缝与 `engines.dsh` 区间，沿用同一支持范围。下表保留 `0.3.0-rc.1` 的首次详细接缝记录，作为同一条接缝的基线；rc.2 / rc.3 复跑同一套判定。
 
-环境：`@deepseek-ai/dsh@0.3.0-rc.1`（npm 发行，非检出）+ Node 24.22.3；两个插件以 `file:` 装进 profile；判定层用当时的 CodeRef 5.21 内核（`core.mcp_server` stdio 入口，默认 `lite` 工具面；当前随插件发布的是 6.7.9 快照，入口不变）。宿主本身没有可用的离线模型，所以用一个进程内**替身 adapter**（按剧本产 chunk、不发网络请求）把真实回合跑起来——验证的是宿主接缝，不是模型质量。
+环境：`@deepseek-ai/dsh@0.3.0-rc.1`（npm 发行，非检出）+ Node 24.22.3；两个插件以 `file:` 装进 profile；判定层用当时的 CodeRef 5.21 内核（`core.mcp_server` stdio 入口，默认 `lite` 工具面；当前随插件发布的是 6.7.10 快照，入口不变）。宿主本身没有可用的离线模型，所以用一个进程内**替身 adapter**（按剧本产 chunk、不发网络请求）把真实回合跑起来——验证的是宿主接缝，不是模型质量。
 
 | 接缝 | 怎么验的 | 结果 |
 |---|---|---|

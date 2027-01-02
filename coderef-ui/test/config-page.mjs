@@ -46,4 +46,15 @@ check('配置页只在保存成功后同步右侧栏全局偏好', () => {
   assert.ok(readFileSync(join(PKG, 'src', 'client', 'config-page.js'), 'utf8').includes('setGlobalHidden'))
 })
 
+check('配置页带「LLM 模型」区，产物里也带上（GET llm / POST llmChoice）', () => {
+  const src = readFileSync(join(PKG, 'src', 'client', 'config-page.js'), 'utf8')
+  for (const needle of ['LLM 模型', 'llmChoice', 'llm.dshCurrent', 'llm.effective', 'llm.options', '未读取到模型信息']) {
+    assert.ok(src.includes(needle), `config-page.js 缺少 ${needle}`)
+  }
+  // 产物是压缩 + ASCII 转义的中文，只断言 ASCII 标记（中文文案由 config-llm.mjs 在源码/DOM 上钉）。
+  for (const needle of ['__follow__', 'llmChoice', 'dshCurrent', 'env-fallback']) {
+    assert.ok(bundle.includes(needle), `lib/client.js 缺少 ${needle}（改完 src 要 npm run bundle）`)
+  }
+})
+
 console.log(`\n${passed} checks passed`)

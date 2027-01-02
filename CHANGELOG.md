@@ -1,10 +1,22 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.7.9** ｜ 判定层：**CodeRef 6.7.9** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.7.10** ｜ 判定层：**CodeRef 6.7.10** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
+
+## 6.7.10 更新（侧栏模型设置：CodeRef 跟随 DSH 当前默认 / 可选已配模型——对齐 v4.1 通道）
+
+用户反馈「一直要用的是 v4.1」：CodeRef 之前读自己的 env（`CODEREF_MODEL=deepseek-v4-flash`，DeepSeek 官方接入点，官方 `/models` 只有 `deepseek-flash` / `deepseek-v4-pro`），而 DSH 默认是 `opencode-go / deepseek-v4.1-flash`。本版让 CodeRef 能跟随 DSH 的模型（方案 B）：
+
+- **插件侧模型解析**（新 `src/llm-model.js`）：读 DSH 当前默认（`agentDefaultModel.currentSelection()`）与模型目录（`ctx.llm.listProviders()` / `listModels()`）；偏好文件 `~/.coderef/dsh-llm.json`（`{provider, model, updatedAt}`；无文件 = 跟随 DSH 默认）；支持表目前仅 `opencode-go`（OpenAI 兼容端点 `https://opencode.ai/inference/go/openai/v1`，凭据引用 `OPENCODE_GO_API_KEY`，经 `ctx.get('credentials').resolve(...)` 取，只进内存 env，不进日志 / 响应 / 落盘）。
+- **内核 env 注入**（`src/index.js`）：`apply` 时解析一次，把 `CODEREF_MODEL` / `CODEREF_PROVIDER='openai'` / `CODEREF_BASE_URL` / `CODEREF_API_KEY` 合并进 kernel spawn env（覆盖原值）；任何一步失败（服务缺失 / provider 不在支持表 / 凭据解析不到）都退化为不覆盖（内核沿用原 env）——不会因模型设置弄坏启动。
+- **配置路由**（`src/config-route.js`）：`GET /plugin/coderef/config` 新增 `llm: { dshCurrent, preference, effective{provider,model,baseUrl,source,warning?}, options[] }`（永不 500、永不含凭据值）；`POST` 新增 `llmChoice`（`null` = 跟随 DSH 默认；`{provider,model}` = 指定；非法 → 400 且不落盘），`llmChoice` 不进 `.coderef/settings.json`。
+- **侧栏设置页**（`coderef-ui/src/client/config-page.js`「LLM 模型」组）：显示 DSH 当前默认与 CodeRef 生效模型（来源：侧栏选择 / 跟随 DSH 默认 / 回退到环境变量；有 warning 显示之）；下拉可「跟随 DSH 默认」或选某个已配置选项（不支持自动接入的标出）；保存提示「重启 DSH 后生效」；旧后端无 `llm` 字段时优雅降级。
+- 测试：新 `test/llm-model.mjs`（25）、`test/config-route-llm.mjs`（13）、`coderef-ui/test/config-llm.mjs`（13，jsdom 挂载）；`config-page.mjs` +1；UI 重建 `lib/client.js`。
+- 回归：宿主 214 个测试文件、3460 项断言通过（PASS 210 / FAIL 3 项 Windows 既有 / SKIP 1；违规 3 项既有）；内核未改（1124 passed / 32 skipped / 1 既有）；UI 24 个测试文件；doctor 通过。
+- 本机：偏好已设 `opencode-go / deepseek-v4.1-flash`（`~/.coderef/dsh-llm.json`）；**重启 DSH 后**内核将以 v4.1 启动（日志 `kernel LLM ← deepseek-v4.1-flash @ https://opencode.ai/inference/go/openai/v1`）。
 
 ## 6.7.9 更新（遗留收口：材料指纹接入 verify、audit `with_dashboard`、gov-pipeline 人侧脚本、孤儿模块清理、决策登记）
 
