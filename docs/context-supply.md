@@ -86,6 +86,7 @@
 | 结论—证据 / 证据门槛 / 工具策略 / 血统 / 回放 | `node test/claim-evidence.mjs` · `evidence-gate.mjs` · `tool-policy.mjs` · `artifacts-provenance.mjs` · `replay-events.mjs` |
 | 注入 / 成果三路成本 | `node scripts/context-econ.mjs <项目根> [--json]` |
 | 配对 A/B 汇总（6.7.2） | `node scripts/context-econ.mjs --pairs <pairs.json> [--json]` |
+| 「显式 0 被当缺省」观察扫描（opt-in，6.7.4） | `node scripts/falsy-scan.mjs <项目根> [--json]`（只读；观察候选，不进 findings） |
 | 怎么验提示映射（6.7.2） | `node test/verify-hints.mjs` |
 | 判定回放 diff | `node scripts/replay-events.mjs <项目根> [--json]` |
 | 文档声明—证据 | `node test/docs-claims.mjs` |

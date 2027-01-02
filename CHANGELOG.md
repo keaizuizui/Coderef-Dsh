@@ -1,10 +1,21 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.7.3** ｜ 判定层：**CodeRef 6.7.3** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.7.4** ｜ 判定层：**CodeRef 6.7.4** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
+
+## 6.7.4 更新（astra ② 的最可控试点：显式 0 被当缺省——离线观察扫描，opt-in）
+
+不把「显式 false/0 被当缺省」直接做成审计规则，先做**最可控的观察形态**（默认不改变任何行为）：
+
+- 新增 `src/report/falsy-scan.js` + `scripts/falsy-scan.mjs [项目根] [--json]`（只读、opt-in）：只匹配 JS/TS 的「计数 / 阈值类标识符 `||` 数字」（如 `opts.limit || 100`、`req.query.page || 1`、`maxRetries || 3`）。
+- **收窄边界（误报控制）**：不含 `??`（不塌缩 false/0）；不含字符串默认值；非计数/阈值类名字（如 `account`）不报；注释与字符串里的文本先 mask 掉不算；跳过 `node_modules/.git/dist/build/coverage/vendor` 与隐藏目录、跳过 >256KB 文件；上限 300 文件 / 200 候选。
+- **只产出观察候选**：输出明确标「未确认，不是 findings，不进报告 / 指标，不改任何文件」；每条带 `file:line`、`name || defaultValue` 与原文片段，人工复核后再谈是否转正式检测。
+- 在本仓库试跑：扫 300 文件（触及文件上限截断）命中 0 条（无误报噪音）。
+- 新增 `test/falsy-scan.mjs`（6 项：窄匹配正反例 / maskJsLine / 忽略目录与大文件 / 根不存在 / CLI --json 与文案）；README、`coderef-dsh/README.md`、`docs/context-supply.md` §5 同步。
+- 回归：宿主 199 个测试文件、3247 项断言通过（4 项 Windows 既有失败与基线一致）；UI 23 未变；内核未改；doctor 通过。
 
 ## 6.7.3 更新（对今天新设计的 review 修复：回放边界 / 相关性词表 / 代理重订 / 配对取整）
 
