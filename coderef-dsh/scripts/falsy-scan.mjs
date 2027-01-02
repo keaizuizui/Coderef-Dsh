@@ -35,6 +35,11 @@ if (asJson) {
   process.exit(0)
 }
 console.log('「显式 0 被当缺省」观察候选（未确认；不是 findings，不进报告/指标，不改任何文件）')
+if (result.rule) console.log(`规则本体：${result.rule.id}（kind=${result.rule.kind}，status=${result.rule.status}）${result.disabled ? ' —— 已停用' : ''}`)
+if (result.disabled) {
+  console.log('该观察规则在规则本体里不是 observed（可能已 deprecated / 未登记）：本次不扫描。')
+  process.exit(0)
+}
 console.log(`扫描 ${result.scannedFiles} 个 JS/TS 文件（跳过 >${Math.round(FALSY_MAX_BYTES / 1024)}KB 文件 ${result.skippedLarge} 个；上限 ${FALSY_MAX_FILES} 文件 / ${FALSY_MAX_HITS} 条候选）`)
 console.log(`命中候选：${result.candidates.length} 条${result.truncatedFiles ? '（文件数已截断）' : ''}${result.truncatedHits ? '（候选数已截断）' : ''}`)
 console.log('')

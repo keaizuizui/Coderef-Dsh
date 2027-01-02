@@ -1,10 +1,23 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.7.4** ｜ 判定层：**CodeRef 6.7.4** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.7.5** ｜ 判定层：**CodeRef 6.7.5** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
+
+## 6.7.5 更新（trustgraph 借鉴四块：规则本体 / PROV 映射 / 门三态 / 上下文包——A/B 实测后全保留）
+
+承接 2027-01-02 调研，按「全做 + A/B、效果好的保留」落地；四块都停在只读 / 可校验 / opt-in 一侧，不改变模型看到的注入文本与任何判定：
+
+- **规则本体 v0**（`src/rules/ontology.js`、`scripts/rules-ontology.mjs [--json]`）：版本化登记册 17 条（guard 5 / code 6 / hint 5 / observation 1：`FALSY-01`）；`validateRulesOntology()` 与真源交叉校验（`param-rules.json` id、`CHANGE-01..06`、`verify-hints` 检查类），真源改了本体没跟即报错；`observation` 不得 `active`、必须带 `scanner` + 正/反例；`isFindingRule('FALSY-01') === false`（观察态不进 findings / 报告 / 指标）。
+- **门三态**（`src/context/policy-tri.js`）：统一 `allowed` / `filtered` / `violation`；pre-step 的 `inject_relevance` / `evidence_gate` 事件只增 `policy` + `determination` 两字段（相关性门 false → filtered、证据门槛 none/insufficient → filtered，其余 allowed）；`policyEvaluation()` 产出 `policy.evaluation` 事件形状（非法输入 → null，不编状态）；不改任何门既有判定。
+- **PROV 映射**（`src/report/prov.js`）：`toProvArtifact()` 把 artifacts 的 `provenance` 翻成 `prov:Entity` → `prov:wasGeneratedBy`（`prov:Activity{atTime, wasAssociatedWith(Agent)}`）→ `prov:wasDerivedFrom`（源文件 + `sha256` 短指纹）；无 provenance 只给基础 Entity。
+- **可携带上下文包**（`src/report/context-bundle.js`、`scripts/context-bundle.mjs [项目根] [--out <file>]`）：`coderef.context-bundle/1` = 8 类产物（含 `prov`）+ 规则本体摘要 + `digest`（去 digest 后规范 JSON 的 sha256，`verifyBundleDigest` 防篡改）；只读、默认只打 stdout（`--out` 才写文件）、同输入两次构建 digest 相同。
+- **falsy 扫描接入本体**：`scanProject` 扫描前读 `getRule('FALSY-01')`；未登记 / 非 observation / `deprecated` → `disabled:true` 不扫描；输出带 `rule` 字段与「规则本体」行（候选结果与 6.7.4 完全一致）。
+- **A/B 实测（`docs/experiments/trustgraph-ab-6.7.5.md`）**：A=6.7.4 基线（v6.7.4 tag 源码）vs B=6.7.5——6 场景注入文本逐字一致（0 字节差）；11 条事件条均 +53 B、最大 +55 B，A / B / 混合回放 `checked=11/11/22`、`mismatched=0`；falsy 夹具与仓库候选完全一致（1/1、0/0），耗时在噪声内（0.864 vs 0.835ms）；本体校验 0.010ms/次、漂移可检出；bundle 4986 B（裸 collect JSON 5273 B，反小 287 B）、构建 0.091ms、digest 确定、篡改必败。**四块全部保留**。
+- 新增测试 `test/rules-ontology.mjs`（6 项）、`test/policy-tri.mjs`（4 项）、`test/context-bundle.mjs`（5 项）；`test/falsy-scan.mjs` 6 → 7（规则本体门禁）；`docs-claims.json` 第 18 条；`docs/context-supply.md` §4/§5/§7、`docs/audit-agent.md` §10、README / `coderef-dsh/README.md` 同步。
+- 回归：宿主 202 个测试文件、3267 项断言通过（4 项 Windows 既有失败与基线一致）；UI 23 未变；内核未改；doctor 通过。
 
 ## 6.7.4 更新（astra ② 的最可控试点：显式 0 被当缺省——离线观察扫描，opt-in）
 

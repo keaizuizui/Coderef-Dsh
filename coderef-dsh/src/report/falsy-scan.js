@@ -15,6 +15,11 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 
+import { getRule } from '../rules/ontology.js'
+
+// 本观察扫描在规则本体里的登记 id（6.7.5：观察态容器；status=observed 只出候选，不进 findings）。
+export const FALSY_RULE_ID = 'FALSY-01'
+
 /** 最多扫描多少个候选文件（防大仓库跑很久）。 */
 export const FALSY_MAX_FILES = 300
 /** 单文件超过这个大小不扫（跳过压缩产物/生成物）。 */
@@ -146,9 +151,10 @@ function collectFiles(root) {
  * 扫一个项目，返回观察候选（不是 findings）。
  *
  * @param {string} projectRoot
+ * @param {{ lookup?: (id: string) => any }} [options] 规则本体查询（默认 getRule；测试用于模拟未登记 / deprecated）
  * @returns {{ ok: true, project: string, scannedFiles: number, skippedLarge: number, truncatedFiles: boolean, truncatedHits: boolean, candidates: { file: string, line: number, name: string, defaultValue: string, snippet: string }[] } | { ok: false, reason: string }}
  */
-export function scanProject(projectRoot) {
+export function scanProject(projectRoot, options = {}) {
   const raw = typeof projectRoot === 'string' ? projectRoot.trim() : ''
   if (raw.length === 0) return { ok: false, reason: '缺少项目根' }
   const root = resolve(raw)
@@ -160,6 +166,23 @@ export function scanProject(projectRoot) {
   }
   if (typeof info.isDirectory !== 'function' || info.isDirectory() !== true) {
     return { ok: false, reason: `项目根不是目录：${root}` }
+  }
+  // 规则本体（6.7.5）：FALSY-01 必须登记在观察态；本体里被标 deprecated 时本扫描自动停用。
+  const lookup = typeof options?.lookup === 'function' ? options.lookup : getRule
+  const rule = lookup(FALSY_RULE_ID)
+  const ruleInfo = rule === null ? null : { id: rule.id, status: rule.status, kind: rule.kind }
+  if (rule === null || rule.kind !== 'observation' || rule.status === 'deprecated') {
+    return {
+      ok: true,
+      disabled: true,
+      rule: ruleInfo,
+      project: root,
+      scannedFiles: 0,
+      skippedLarge: 0,
+      truncatedFiles: false,
+      truncatedHits: false,
+      candidates: [],
+    }
   }
   const { files, skippedLarge, truncatedFiles } = collectFiles(root)
   const candidates = []
@@ -194,6 +217,8 @@ export function scanProject(projectRoot) {
   }
   return {
     ok: true,
+    disabled: false,
+    rule: ruleInfo,
     project: root,
     scannedFiles: files.length,
     skippedLarge,

@@ -121,5 +121,12 @@
       "file": "docs/context-supply.md",
       "contains": "确定性上下文供给层契约（6.7.0）"
     }
+  },
+  {
+    "claim": "6.7.5 trustgraph 借鉴四块已实现：规则本体 17 条登记与漂移校验、门三态字段、PROV 映射、可校验上下文包（digest 防篡改）",
+    "evidence": {
+      "test": "coderef-dsh/test/context-bundle.mjs",
+      "label": "bundle 结构：schema、8 条产物含 prov、规则本体摘要含 observed FALSY-01、digest 可验"
+    }
   }
 ]

@@ -107,6 +107,30 @@ await check('不存在的根 / 空根 → ok:false 且说清原因', () => {
   assert.match(missing.reason, /不可访问|不是目录/)
 })
 
+await check('规则本体门禁（6.7.5）：默认读 FALSY-01（observed）；未登记 / deprecated / 非 observation → disabled 不扫描', () => {
+  const root = makeTemp('coderef-falsy-rule-')
+  put(root, 'src/a.js', 'const limit = opts.limit || 100\n')
+  const normal = scanProject(root)
+  assert.equal(normal.disabled, false)
+  assert.deepEqual(normal.rule, { id: 'FALSY-01', status: 'observed', kind: 'observation' })
+  assert.equal(normal.candidates.length, 1)
+
+  const missing = scanProject(root, { lookup: () => null })
+  assert.equal(missing.ok, true)
+  assert.equal(missing.disabled, true)
+  assert.equal(missing.rule, null)
+  assert.equal(missing.scannedFiles, 0)
+  assert.deepEqual(missing.candidates, [])
+
+  const deprecated = scanProject(root, { lookup: () => ({ id: 'FALSY-01', kind: 'observation', status: 'deprecated' }) })
+  assert.equal(deprecated.disabled, true)
+  assert.deepEqual(deprecated.candidates, [])
+
+  const wrongKind = scanProject(root, { lookup: () => ({ id: 'FALSY-01', kind: 'guard', status: 'observed' }) })
+  assert.equal(wrongKind.disabled, true)
+  assert.deepEqual(wrongKind.candidates, [])
+})
+
 console.log('\n# 3. CLI（scripts/falsy-scan.mjs）')
 
 await check('--json 可机读；人读输出明确「观察候选 / 不是 findings」；根不存在退出 2', () => {

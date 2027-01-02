@@ -32,6 +32,7 @@ import { latestUserText, recordUserNotice } from './user-notice.js'
 import { isProjectRelated, normalizeInjectMode } from './relevance.js'
 import { createCircuitBreaker } from './circuit-breaker.js'
 import { evaluateEvidenceGate, renderEvidenceGateLine } from './evidence-gate.js'
+import { determinationForEvidence, determinationForRelevance } from './policy-tri.js'
 
 export { latestUserText }
 
@@ -605,7 +606,15 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
               onEvent({
                 kind: 'inject_relevance',
                 session,
-                payload: { mode, latestChars: latest.length, latestSha1, related },
+                // 6.7.5：附带统一门三态（policy / determination），只增字段；replay 仍只比 related。
+                payload: {
+                  mode,
+                  latestChars: latest.length,
+                  latestSha1,
+                  related,
+                  policy: 'inject_relevance',
+                  determination: determinationForRelevance(related),
+                },
               })
               // 写成功后才记 key：写失败下一 step 还能重试（不会静默丢事件）。
               relevanceEventKey.set(session, key)
@@ -753,7 +762,20 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
           evidenceGateLine = renderEvidenceGateLine(gateResult)
           // 事件溯源（6.6.41）：记下证据门槛的输入快照与判定结果，供 replay 复核。
           if (typeof onEvent === 'function') {
-            try { onEvent({ kind: 'evidence_gate', session, payload: { snapshot, state: gateResult.state, line: evidenceGateLine } }) } catch { /* 记录失败忽略 */ }
+            try {
+              onEvent({
+                kind: 'evidence_gate',
+                session,
+                // 6.7.5：附带统一门三态；replay 仍只比 state/line。
+                payload: {
+                  snapshot,
+                  state: gateResult.state,
+                  line: evidenceGateLine,
+                  policy: 'evidence_gate',
+                  determination: determinationForEvidence(gateResult.state),
+                },
+              })
+            } catch { /* 记录失败忽略 */ }
           }
         } catch {
           evidenceGateBreaker.recordFailure()

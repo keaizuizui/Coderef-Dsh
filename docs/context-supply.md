@@ -76,6 +76,9 @@
 | 熔断 `circuit-breaker` | 连续失败 3 次 → 跳过 60 秒；冷却到期只放 1 个探针；成功关闭、失败重开 | 熔断期间 = 不做这道门（保持旧行为、不丢证据） |
 | 工具策略 `toolPolicy` | `full`（默认 66 条不变）/ `core`（核心 14 条）/ `auto`（开治理闭环或配角色 → full，否则 core） | 默认不变；`writing` 仍最优先 0 工具 |
 | 事件日志与回放（6.6.41 / 6.7.1 收紧） | `.coderef/dsh/events/events-YYYYMMDD.jsonl`（独立目录，不写 `audit_log/`）只追加（`seq`/`ts`/`kind`/`payload`；按天 + 数值序号滚动）；**默认不落用户消息原文**（`inject_relevance` 只记 `latestChars`/`latestSha1`/`related`）；`scripts/replay-events.mjs` 重算 `evidence_gate` 与 `inject_relevance` 并 diff（无原文时只做结构自洽校验） | 退出码 0 无漂移 / 1 有漂移 / 2 无日志；单写者假设（并发写不保证 seq 唯一）；当前只覆盖 pre-step 两门，守卫事件与 fork 留 6.7.x |
+| 门三态 `policy` / `determination`（6.7.5，trustgraph 借鉴） | 统一三态 `allowed` / `filtered` / `violation`；pre-step 事件只增 `policy` + `determination` 两个字段（相关性门 `false` → `filtered`；证据门槛 `none`/`insufficient` → `filtered`；其余 `allowed`）；`policyEvaluation()` 产出 `policy.evaluation` 事件形状（非法输入 → `null`，不编状态） | **只记录，不改任何门既有判定**；replay 仍只比既有字段（带三态字段的事件 0 漂移；实测条均 +53 B，见 `docs/experiments/trustgraph-ab-6.7.5.md`） |
+| 规则本体 `rules/ontology.js`（6.7.5） | v1.0 登记 17 条（active 16 + observed 1：`FALSY-01`）；`validateRulesOntology()` 与真源（`param-rules.json`、`CHANGE-01..06`、`verify-hints` 检查类）交叉校验，漂移即报错；`observation` 不得 `active`，必须带 `scanner` + 正/反例；`isFindingRule('FALSY-01') === false` | 运行时真源不变（`param-rules.json` / `verify-hints.js`）；本体只是登记册 + 校验；`falsy-scan` 扫描前读本体，本体未登记 / `deprecated` → 自动停用 |
+| 上下文包 + PROV 映射（6.7.5，opt-in） | `scripts/context-bundle.mjs [项目根] [--out <file>]` 输出 `coderef.context-bundle/1`：8 类产物（`provenance` + `prov`：`prov:Entity` → `prov:wasGeneratedBy`（`prov:Activity{atTime, wasAssociatedWith(Agent)}`）→ `prov:wasDerivedFrom`（源文件 + `sha256` 短指纹））+ `rulesOntology` 摘要 + `digest`（去 digest 后的规范 JSON sha256，`verifyBundleDigest` 可校验篡改） | 纯只读、默认只打 stdout（`--out` 才写文件）；不进入注入 / UI / 判定路径；同输入两次构建 digest 相同 |
 
 ## 5. 可复跑验证（不用信我们的话）
 
@@ -86,7 +89,9 @@
 | 结论—证据 / 证据门槛 / 工具策略 / 血统 / 回放 | `node test/claim-evidence.mjs` · `evidence-gate.mjs` · `tool-policy.mjs` · `artifacts-provenance.mjs` · `replay-events.mjs` |
 | 注入 / 成果三路成本 | `node scripts/context-econ.mjs <项目根> [--json]` |
 | 配对 A/B 汇总（6.7.2） | `node scripts/context-econ.mjs --pairs <pairs.json> [--json]` |
-| 「显式 0 被当缺省」观察扫描（opt-in，6.7.4） | `node scripts/falsy-scan.mjs <项目根> [--json]`（只读；观察候选，不进 findings） |
+| 「显式 0 被当缺省」观察扫描（opt-in，6.7.4 / 6.7.5 读规则本体） | `node scripts/falsy-scan.mjs <项目根> [--json]`（只读；观察候选，不进 findings；本体里 `FALSY-01` 未登记或 `deprecated` → 自动停用） |
+| 规则本体校验（6.7.5） | `node scripts/rules-ontology.mjs [--json]`（exit 0 一致 / 1 漂移 / 2 读不到真源） |
+| 上下文包导出（6.7.5，opt-in） | `node scripts/context-bundle.mjs <项目根> [--out <file>]`（默认 stdout JSON；`--out` 才写文件；`digest` 自校验） |
 | 怎么验提示映射（6.7.2） | `node test/verify-hints.mjs` |
 | 判定回放 diff | `node scripts/replay-events.mjs <项目根> [--json]` |
 | 文档声明—证据 | `node test/docs-claims.mjs` |
@@ -113,4 +118,5 @@
 | 上下文经济学度量 | 6.6.40 | `report/context-econ.js`、`scripts/context-econ.mjs`、`docs/experiments/context-economics-6.6.40.md` |
 | 事件溯源 + 回放 | 6.6.41 | `replay/event-log.js`、`replay/replay.js`、`scripts/replay-events.mjs` |
 | 「怎么验」提示 + 配对 A/B 协议 | 6.7.2 | `report/verify-hints.js`、`tech-plain.js`、`context-econ.js`（`summarizePairedAb` / `--pairs`）、`docs/experiments/context-economics-6.6.40.md` §四 |
+| 门三态 + 规则本体 + PROV 映射 + 上下文包（trustgraph 借鉴） | 6.7.5 | `context/policy-tri.js`、`rules/ontology.js`、`report/prov.js`、`report/context-bundle.js`、`scripts/context-bundle.mjs`、`scripts/rules-ontology.mjs`、`docs/experiments/trustgraph-ab-6.7.5.md` |
 | **确定性上下文供给层契约** | **6.7.0** | **本文件** + `docs/audit-agent.md` §10 |
