@@ -33,13 +33,28 @@ const check = async (label, fn) => {
 const SECRET = 'sk-test-secret-value-never-should-leak-9f3a'
 const OPENCODE_BASE = 'https://opencode.ai/inference/go/openai/v1'
 
-await check('支持表只放 opencode-go，字段齐全', () => {
-  assert.deepEqual(Object.keys(LLM_SUPPORTED_PROVIDERS), ['opencode-go'])
-  const spec = LLM_SUPPORTED_PROVIDERS['opencode-go']
-  assert.equal(spec.baseUrl, OPENCODE_BASE)
-  assert.equal(spec.apiKeyRef, 'OPENCODE_GO_API_KEY')
-  assert.match(spec.label, /opencode-go/)
-  assert.equal(LLM_SUPPORTED_PROVIDERS.deepseek, undefined)
+await check('支持表：opencode-go / deepseek-official / sensenova（+ -vision 变体归一）；deepseek-account 不伪装', () => {
+  assert.deepEqual(Object.keys(LLM_SUPPORTED_PROVIDERS), ['opencode-go', 'deepseek-official', 'sensenova'])
+  const oc = LLM_SUPPORTED_PROVIDERS['opencode-go']
+  assert.equal(oc.baseUrl, OPENCODE_BASE)
+  assert.equal(oc.apiKeyRef, 'OPENCODE_GO_API_KEY')
+  assert.deepEqual([...oc.apiKeyRefs], ['OPENCODE_GO_API_KEY'])
+  assert.match(oc.label, /opencode-go/)
+  const ds = LLM_SUPPORTED_PROVIDERS['deepseek-official']
+  assert.equal(ds.baseUrl, 'https://api.deepseek.com/v1')
+  assert.equal(ds.apiKeyRef, 'CODEREF_API_KEY')
+  assert.deepEqual([...ds.apiKeyRefs], ['CODEREF_API_KEY', 'DEEPSEEK_API_KEY'])
+  const sn = LLM_SUPPORTED_PROVIDERS.sensenova
+  assert.equal(sn.baseUrl, 'https://token.sensenova.cn/v1')
+  assert.equal(sn.apiKeyRef, 'SENSENOVA_API_KEY')
+  assert.deepEqual([...sn.apiKeyRefs], ['SENSENOVA_API_KEY'])
+  // DeepSeek 账号走 x-dsh-auth-token，不是 API key → 不进支持表
+  assert.equal(LLM_SUPPORTED_PROVIDERS['deepseek-account'], undefined)
+  // -vision 变体归一到基础 provider
+  assert.equal(resolveLlmPlan({ provider: 'opencode-go-vision', model: 'deepseek-v4.1-flash' }).kind, 'ok')
+  assert.equal(resolveLlmPlan({ provider: 'opencode-go-vision', model: 'deepseek-v4.1-flash' }).spec.baseUrl, OPENCODE_BASE)
+  assert.equal(resolveLlmPlan({ provider: 'sensenova-vision', model: 'sensenova-6.9-flash' }).kind, 'ok')
+  assert.equal(resolveLlmPlan({ provider: 'deepseek-official-vision', model: 'deepseek-flash' }).kind, 'ok')
 })
 
 await check('任务声明常量：id=coderef、默认跟随默认辅助模型、effort 继承', () => {
@@ -147,6 +162,24 @@ await check('resolveLlmPlan：空目标 / 缺字段 → none', () => {
   assert.deepEqual(resolveLlmPlan({ provider: 'opencode-go', model: '  ' }), { kind: 'none' })
   assert.deepEqual(resolveLlmPlan('opencode-go/deepseek-v4.1-flash'), { kind: 'none' })
   assert.deepEqual(resolveLlmPlan(['opencode-go']), { kind: 'none' })
+})
+
+await check('resolveLlmPlan：deepseek-official / sensenova / -vision → ok；deepseek-account → unsupported 且给可执行提示', () => {
+  const ds = resolveLlmPlan({ provider: 'deepseek-official', model: 'deepseek-flash' })
+  assert.equal(ds.kind, 'ok')
+  assert.equal(ds.spec.baseUrl, 'https://api.deepseek.com/v1')
+  assert.equal(ds.spec.apiKeyRefs[0], 'CODEREF_API_KEY')
+  const sn = resolveLlmPlan({ provider: 'sensenova', model: 'sensenova-6.9-flash' })
+  assert.equal(sn.kind, 'ok')
+  assert.equal(sn.spec.baseUrl, 'https://token.sensenova.cn/v1')
+  const vis = resolveLlmPlan({ provider: 'deepseek-official-vision', model: 'deepseek-v4.1-flash' })
+  assert.equal(vis.kind, 'ok')
+  assert.equal(vis.target.provider, 'deepseek-official-vision')
+  const acct = resolveLlmPlan({ provider: 'deepseek-account', model: 'deepseek-flash' })
+  assert.equal(acct.kind, 'unsupported')
+  assert.match(acct.warning, /DeepSeek 账号/)
+  assert.match(acct.warning, /x-dsh-auth-token/)
+  assert.match(acct.warning, /deepseek-official/)
 })
 
 await check('buildLlmEnv：有凭据 → openai + baseUrl + model + key', () => {
@@ -392,6 +425,39 @@ await check('resolveLlmForHost：凭据解析为空 → env null、effective=env
   } finally {
     restoreEnv(prev)
   }
+})
+
+await check('resolveLlmForHost：deepseek-official 无 credentials 时回落 env CODEREF_API_KEY；sensenova-vision 走 credentials', async () => {
+  const prev = snapshotEnv(['CODEREF_API_KEY'])
+  try {
+    process.env.CODEREF_API_KEY = SECRET
+    const ctx = fakeCtx({ credentials: { async resolve() { return undefined } } })
+    const slot = { async resolve() { return { route: { provider: 'deepseek-official', model: 'deepseek-flash' } } } }
+    const res = await resolveLlmForHost({ ctx, slot })
+    assert.deepEqual(res.env, {
+      CODEREF_MODEL: 'deepseek-flash',
+      CODEREF_PROVIDER: 'openai',
+      CODEREF_BASE_URL: 'https://api.deepseek.com/v1',
+      CODEREF_API_KEY: SECRET,
+    })
+    assert.equal(res.view.effective.source, 'auxiliary')
+    assert.equal(res.view.effective.provider, 'deepseek-official')
+    assert.equal(JSON.stringify({ view: res.view, options: res.options }).includes(SECRET), false)
+  } finally {
+    restoreEnv(prev)
+  }
+
+  const refs = []
+  const ctx2 = fakeCtx({
+    credentials: { async resolve(ref) { refs.push(ref); return ref === 'SENSENOVA_API_KEY' ? { value: SECRET } : undefined } },
+  })
+  const slot2 = { async resolve() { return { route: { provider: 'sensenova-vision', model: 'sensenova-6.9-flash' } } } }
+  const res2 = await resolveLlmForHost({ ctx: ctx2, slot: slot2 })
+  assert.deepEqual(refs, ['SENSENOVA_API_KEY'])
+  assert.equal(res2.env.CODEREF_BASE_URL, 'https://token.sensenova.cn/v1')
+  assert.equal(res2.env.CODEREF_MODEL, 'sensenova-6.9-flash')
+  assert.equal(res2.view.effective.provider, 'sensenova-vision')
+  assert.equal(res2.view.effective.source, 'auxiliary')
 })
 
 await check('resolveLlmForHost：credentials.resolve 抛错 / 无 credentials 服务 → env null 不抛 + warning', async () => {

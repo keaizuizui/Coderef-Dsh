@@ -24,16 +24,35 @@
 import { readService } from './skill/host.js'
 
 /**
- * 宿主通道白名单：只有这里列出的 provider 才允许被翻译成内核 env。
- * 其它 DSH provider（官方 deepseek 等）一律 unsupported，不覆盖内核原有配置。
+ * 宿主通道白名单：只有这里列出的 provider（及其 `-vision` 变体，如 `opencode-go-vision`）
+ * 才允许被翻译成内核 env。`apiKeyRefs` 依次找：宿主 `credentials.resolve(ref)` → 环境变量 `env[ref]`。
+ * `deepseek-account`（DeepSeek 账号，x-dsh-auth-token）与其它未列 provider 一律 unsupported（不覆盖）。
  */
 export const LLM_SUPPORTED_PROVIDERS = Object.freeze({
   'opencode-go': Object.freeze({
     baseUrl: 'https://opencode.ai/inference/go/openai/v1',
     apiKeyRef: 'OPENCODE_GO_API_KEY',
+    apiKeyRefs: Object.freeze(['OPENCODE_GO_API_KEY']),
     label: 'opencode-go（OpenAI 兼容）',
   }),
+  'deepseek-official': Object.freeze({
+    // DSH 的 deepseek-official 适配器走 Messages（https://api.deepseek.com/anthropic）；
+    // CodeRef 内核是 OpenAI 兼容 SDK，走官方 OpenAI 兼容端点 /v1（同一个 API key）。
+    baseUrl: 'https://api.deepseek.com/v1',
+    apiKeyRef: 'CODEREF_API_KEY',
+    apiKeyRefs: Object.freeze(['CODEREF_API_KEY', 'DEEPSEEK_API_KEY']),
+    label: 'DeepSeek API（官方 OpenAI 兼容）',
+  }),
+  sensenova: Object.freeze({
+    baseUrl: 'https://token.sensenova.cn/v1',
+    apiKeyRef: 'SENSENOVA_API_KEY',
+    apiKeyRefs: Object.freeze(['SENSENOVA_API_KEY']),
+    label: 'SenseNova（OpenAI 兼容）',
+  }),
 })
+
+/** 「+ 自动识图」变体的 provider 后缀（dsh-vision-router 生成 `<provider>-vision`，模型 id 同源）。 */
+export const VISION_PROVIDER_SUFFIX = '-vision'
 
 /** 向 DSH 辅助模型声明的任务（task id 必须与 patch 行 `auxiliary-model-<id>` 的后缀一致）。 */
 export const CODEREF_AUXILIARY_TASK = Object.freeze({
@@ -46,8 +65,18 @@ export const CODEREF_AUXILIARY_TASK = Object.freeze({
 /** 单次 `slot.resolve` 的等待上限；超时按解析失败降级（env: null）。 */
 export const AUXILIARY_RESOLVE_TIMEOUT_MS = 8000
 
+function specForProvider(provider) {
+  if (typeof provider !== 'string') return null
+  if (Object.prototype.hasOwnProperty.call(LLM_SUPPORTED_PROVIDERS, provider)) return LLM_SUPPORTED_PROVIDERS[provider]
+  if (provider.endsWith(VISION_PROVIDER_SUFFIX)) {
+    const base = provider.slice(0, -VISION_PROVIDER_SUFFIX.length)
+    if (Object.prototype.hasOwnProperty.call(LLM_SUPPORTED_PROVIDERS, base)) return LLM_SUPPORTED_PROVIDERS[base]
+  }
+  return null
+}
+
 function isSupportedProvider(provider) {
-  return typeof provider === 'string' && Object.prototype.hasOwnProperty.call(LLM_SUPPORTED_PROVIDERS, provider)
+  return specForProvider(provider) !== null
 }
 
 function errorText(error) {
@@ -180,14 +209,15 @@ export async function collectLlmOptions({ ctx } = {}) {
 export function resolveLlmPlan(target) {
   const normalized = normalizeTarget(target)
   if (!normalized) return { kind: 'none' }
-  if (!isSupportedProvider(normalized.provider)) {
-    return {
-      kind: 'unsupported',
-      target: normalized,
-      warning: `provider "${normalized.provider}" 暂不支持由 CodeRef 插件侧接管（仅支持 ${Object.keys(LLM_SUPPORTED_PROVIDERS).join(' / ')}），未覆盖内核 LLM 配置`,
-    }
+  const spec = specForProvider(normalized.provider)
+  if (spec === null) {
+    const supported = Object.keys(LLM_SUPPORTED_PROVIDERS).join(' / ')
+    const warning = normalized.provider === 'deepseek-account'
+      ? 'provider "deepseek-account"（DeepSeek 账号）用账号登录凭据（x-dsh-auth-token），CodeRef 内核走 OpenAI 兼容 API key，暂无法直连；请在 DSH 设置里把「默认辅助模型」或 CodeRef 任务模型选为 DeepSeek API（deepseek-official）、opencode-go 或 SenseNova（当前回退到环境变量）'
+      : `provider "${normalized.provider}" 暂不支持由 CodeRef 插件侧接管（支持 ${supported} 及其 ${VISION_PROVIDER_SUFFIX} 变体），未覆盖内核 LLM 配置`
+    return { kind: 'unsupported', target: normalized, warning }
   }
-  return { kind: 'ok', target: normalized, spec: LLM_SUPPORTED_PROVIDERS[normalized.provider] }
+  return { kind: 'ok', target: normalized, spec }
 }
 
 /**
@@ -215,6 +245,29 @@ export function buildLlmEnv({ plan, credentialValue } = {}) {
 function extractCredentialValue(resolved) {
   if (typeof resolved === 'string') return resolved.trim()
   if (resolved && typeof resolved === 'object' && typeof resolved.value === 'string') return resolved.value.trim()
+  return ''
+}
+
+/**
+ * 按支持表的 apiKeyRefs 依次解析凭据：先宿主 `credentials.resolve(ref)`，再环境变量 `env[ref]`。
+ * 返回 '' 表示都没拿到（调用方按「不覆盖」处理）。绝不打印/落盘。
+ */
+async function resolveCredentialForSpec({ ctx, spec }) {
+  const refs = Array.isArray(spec?.apiKeyRefs) && spec.apiKeyRefs.length > 0
+    ? spec.apiKeyRefs
+    : (typeof spec?.apiKeyRef === 'string' && spec.apiKeyRef.length > 0 ? [spec.apiKeyRef] : [])
+  let credentials = null
+  try { credentials = readService(ctx, 'credentials') } catch { credentials = null }
+  for (const ref of refs) {
+    if (credentials && typeof credentials.resolve === 'function') {
+      try {
+        const value = extractCredentialValue(await credentials.resolve(ref))
+        if (value.length > 0) return value
+      } catch { /* 继续下一个来源 */ }
+    }
+    const fromEnv = envString(ref)
+    if (typeof fromEnv === 'string' && fromEnv.length > 0) return fromEnv
+  }
   return ''
 }
 
@@ -281,15 +334,15 @@ export async function resolveLlmForHost({ ctx, slot } = {}) {
   let credentialWarning = ''
   if (plan.kind === 'ok') {
     try {
-      const credentials = readService(ctx, 'credentials')
-      if (credentials && typeof credentials.resolve === 'function') {
-        credentialValue = extractCredentialValue(await credentials.resolve(plan.spec.apiKeyRef))
-      }
+      credentialValue = await resolveCredentialForSpec({ ctx, spec: plan.spec })
     } catch {
       credentialValue = ''
     }
     if (credentialValue.length === 0) {
-      credentialWarning = `未在宿主 credentials 中解析到凭据 ${plan.spec.apiKeyRef}，模型覆盖未生效`
+      const refs = Array.isArray(plan.spec.apiKeyRefs) && plan.spec.apiKeyRefs.length > 0
+        ? plan.spec.apiKeyRefs.join(' / ')
+        : String(plan.spec.apiKeyRef ?? '')
+      credentialWarning = `未在宿主 credentials / 环境变量中解析到凭据 ${refs}，模型覆盖未生效`
     }
   }
 

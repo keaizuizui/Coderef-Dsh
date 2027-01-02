@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/banner.svg" alt="CodeRef 6.7.11 — 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单" width="100%">
+<img src="assets/banner.svg" alt="CodeRef 6.7.12 — 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单" width="100%">
 
 # CodeRef
 
@@ -10,7 +10,7 @@ DeepSeek Harness（dsh）的常驻代码治理插件：回合结束它自己跑�
 
 6.7.0 起收口为一份对外契约：**确定性上下文供给层**——结论与证据成对（可定位 + 指纹 + 新鲜度）、成果带血统、证据不足会明说、判定可回放（见 [docs/context-supply.md](docs/context-supply.md)）。
 
-<a href="CHANGELOG.md"><img alt="version" src="https://img.shields.io/badge/version-6.7.11-1d4ed8"></a>
+<a href="CHANGELOG.md"><img alt="version" src="https://img.shields.io/badge/version-6.7.12-1d4ed8"></a>
 <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-LicenseRef--CodeRef--DSH-64748b"></a>
 <img alt="dsh engines" src="https://img.shields.io/badge/dsh_engines-0.2.3_~_0.4.0--rc.2-7c3aed">
 <img alt="node" src="https://img.shields.io/badge/Node-24-339933">
@@ -316,7 +316,7 @@ node scripts/install-skills.mjs --force      # 覆盖本地改动，先备份成
 ## 可靠性
 
 - **工具面**：模型可见 **66 条**工具 = 60 条内核声明（`KERNEL_TOOL_SPECS` 实测）+ 6 条宿主侧工具；开启治理阶段门后 67 条。可选 `toolPolicy`：`full`（默认，全部工具不变）/ `core`（只暴露核心 14 条）/ `auto`（开了治理闭环或配了角色 → full，否则 core）；`writing` 方向仍为 0 条（6.6.38）。
-- **测试基线（6.7.11）**：内核 `pytest` **1124 项通过 / 32 项跳过**（1 项 Windows 本机路径分隔符既有失败）；宿主侧 **214 个测试文件、3462 项断言通过**（3 项 Windows 本机既有失败与基线一致）；UI 侧 **24 个测试文件**；发布前全链路自检（doctor）通过。数字随版本变化，以当次输出为准。
+- **测试基线（6.7.12）**：内核 `pytest` **1124 项通过 / 32 项跳过**（1 项 Windows 本机路径分隔符既有失败）；宿主侧 **214 个测试文件、3464 项断言通过**（3 项 Windows 本机既有失败与基线一致）；UI 侧 **24 个测试文件**；发布前全链路自检（doctor）通过。数字随版本变化，以当次输出为准。
 - **诚实门**：两类情况判 **FAIL 而非警告**——① 空跑（0 条发现却说「项目健康」）② 假绿（断言形同虚设）。缺基线时打 `SKIP` 并写明缺什么，不伪装 `PASS`。
 - **失败可追溯**：
   - 守卫拒绝全部落 `.coderef/audit_log/dsh-guard.jsonl`（规则号、标的、判据、出路）；
@@ -331,6 +331,7 @@ node scripts/install-skills.mjs --force      # 覆盖本地改动，先备份成
   - **遗留收口（6.7.9）**：`coderef_verify_findings` 接入材料指纹守护（`material_guard {ok, checked, changed, missing}`；核验期间材料变了 → 标注「结论需复算」，不改 verdict）；`coderef_audit` 恢复可选 `with_dashboard`（返回 `dashboard_path` 提示）；新 `scripts/gov-pipeline.mjs` 人侧 CLI（默认 `auto_verified=false`，模型仍不暴露 `gov_pipeline`）；删除孤儿 `report/arch-digest.js` 与测试；`deniable.js` 保留并登记刻意未接线；`CODEREF_AUTO_SETUP=0` / G-E 口径与 `gov_report open_server` 维持不做的理由写入 `docs/context-supply.md`；
   - **侧栏模型设置（6.7.10）**：左侧「CodeRef 配置 → LLM 模型」可看 DSH 当前默认与 CodeRef 生效模型（含来源 / 警告），可「跟随 DSH 默认」或选 DSH 已配置的模型（`opencode-go` 的 OpenAI 兼容通道，凭据取自 DSH credentials，仅进内存 env）；偏好 `~/.coderef/dsh-llm.json`，保存后重启 DSH 生效；解析失败自动回退原 env、不坏启动；
   - **改用 DSH 辅助模型（6.7.11）**：CodeRef 的模型由 DSH 的**辅助模型**决定——在 DSH「设置 → 模型 → 默认辅助模型」里选，或在 CodeRef 插件设置页签的「任务模型」里单独选（任务 `coderef`，默认跟随默认辅助模型）；**不再保存本地模型偏好**（`~/.coderef/dsh-llm.json` 已废弃，6.7.10 的该做法被本版取代）；侧栏设置页只读展示当前模型 / 来源 / warning；解析失败回退原环境变量，不坏启动；
+  - **支持表扩全（6.7.12）**：CodeRef 的模型支持表按 DSH 可选 provider 扩全——`deepseek-official`（DeepSeek API，官方 OpenAI 兼容端点 `/v1`，凭据 `CODEREF_API_KEY` / `DEEPSEEK_API_KEY`）、`opencode-go`、`sensenova`（SenseNova），以及 `+ 自动识图` 变体（`<provider>-vision` 自动归一到基础 provider）；`deepseek-account`（DeepSeek 账号，账号 token 非 API key）不支持并提示改选；凭据先 `credentials.resolve` 再环境变量；
   - **可回放的事件日志（6.6.41 / 6.7.1 收紧）**：pre-step 的「相关性门 / 证据门槛」判定只追加到 `.coderef/dsh/events/events-YYYYMMDD.jsonl`（按天、按数值序号滚动；不再写入 `audit_log/`，避免被 metrics 当审计记录）；默认**不落用户消息原文**（只记长度 + sha1 + 判定）；`node scripts/replay-events.mjs <项目根>`：`evidence_gate` 用当前代码重算并 diff；`inject_relevance` 有原文（旧事件）才重算分类，默认无原文（不落原文）只做结构自洽校验——不一致即行为漂移（退出码 1），一致退出 0；
   - 评分卡带**口径指纹**（`criteria_digest`），口径变了旧分数标「按旧口径、需重算」；
   - 人的签字必须来自确认门记录的 `answeredBy`，未接入确认门明确拒绝；
@@ -359,7 +360,7 @@ node scripts/install-skills.mjs --force      # 覆盖本地改动，先备份成
 
 ## 为什么从 MCP 换到常驻插件
 
-> **当前版本 6.7.11。** 5.X 已于 2026-11-16 封板，最终版 5.21.22；5.X 的公开仓在 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
+> **当前版本 6.7.12。** 5.X 已于 2026-11-16 封板，最终版 5.21.22；5.X 的公开仓在 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
 
 5.X 对真实大型遗留工程做了完整实测，暴露出三条**交付形态本身**的限制——修代码修不掉：
 

@@ -1,10 +1,24 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.7.11** ｜ 判定层：**CodeRef 6.7.11** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.7.12** ｜ 判定层：**CodeRef 6.7.12** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
+
+## 6.7.12 更新（支持表按 DSH 可选 provider 全景扩全：DeepSeek API / SenseNova / opencode-go + `<provider>-vision`）
+
+6.7.11 只放了 `opencode-go` 一家；按 DSH 的模型选择器（DeepSeek 账号 / DeepSeek API / opencode-go / SenseNova 及各自「+ 自动识图」变体）扩全：
+
+- **支持表扩全**（`src/llm-model.js` 的 `LLM_SUPPORTED_PROVIDERS`）：
+  - `deepseek-official`（DeepSeek API）→ OpenAI 兼容 `https://api.deepseek.com/v1`，凭据 `CODEREF_API_KEY` / `DEEPSEEK_API_KEY`（`credentials.resolve` 或环境变量）；
+  - `opencode-go` → `https://opencode.ai/inference/go/openai/v1`，`OPENCODE_GO_API_KEY`（不变）；
+  - `sensenova`（SenseNova）→ `https://token.sensenova.cn/v1`，`SENSENOVA_API_KEY`；
+  - **`<provider>-vision`**（+ 自动识图 变体，dsh-vision-router 生成）→ 自动归一到基础 provider 的接入点/凭据（模型 id 同源）；
+  - `deepseek-account`（DeepSeek 账号）**不支持**——它用账号登录凭据（`x-dsh-auth-token`）不是 API key；warning 明确提示改选 DeepSeek API / opencode-go / SenseNova（当前回退环境变量）。
+- **凭据解析**：每个 provider 的 `apiKeyRefs` 依次 `credentials.resolve(ref)` → 环境变量 `ref`（取第一个非空）；缺凭据 warning 文案同步。
+- 测试：`test/llm-model.mjs` 27 → 29（支持表 / `-vision` 归一 / deepseek-official 走 env / sensenova-vision 走 credentials / deepseek-account 提示）。
+- 回归：宿主 214 个测试文件、3464 项断言通过（PASS 210 / FAIL 3 项 Windows 既有 / SKIP 1；违规 3 项既有）；内核未改（1124 passed / 32 skipped / 1 既有）；UI 24 个测试文件；doctor 通过。
 
 ## 6.7.11 更新（改用 DSH 辅助模型：任务 `coderef` bindSlot + slot 行；撤销本地偏好文件）
 
