@@ -129,11 +129,15 @@ export function createMetricsCollector({ root, days = DEFAULT_DAYS, gitRunner, l
     return out
   }
 
-  /** 内核审计记录（排除 guard 自己的 JSONL，避免与插件判定混算）。 */
+  /**
+   * 内核审计记录（6.7.1 收紧：只认内核按天写的 `YYYYMMDD.jsonl`）。
+   * 以前只排除 `dsh-guard.jsonl`、其余 `.jsonl` 全收——任何新塞进 audit_log/ 的
+   * 插件日志（例如 events-*.jsonl）都会被当成审计记录，灌水「规范遵守率」等指标。
+   */
   function auditRecords() {
     const out = []
     for (const name of filesIn(auditDir)) {
-      if (!name.endsWith('.jsonl') || name === GUARD_FILE) continue
+      if (!/^\d{8}\.jsonl$/.test(name)) continue
       for (const record of readJsonl(join(auditDir, name))) {
         if (inWindow(record)) out.push(record)
       }

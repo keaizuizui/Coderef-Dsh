@@ -1605,12 +1605,49 @@ const PROVENANCE_GENERATOR = {
 }
 
 const PROVENANCE_MAX_FILES = 3
+/** 超过这个大小的产物文件不哈希（只记 bytes；避免每次 artifacts 请求都整读 SQLite/大 JSONL）。 */
+const PROVENANCE_MAX_HASH_BYTES = 2 * 1024 * 1024
+
+/**
+ * 意图目录里用于血统的规则文件（最多 3 个；只认 `*.json`，根内约束；不认默认 `intent/` 之外的覆盖）。
+ * @param {{ root: string }} ctx
+ * @param {string} intentDir 生效的意图目录（空 = 默认 <root>/intent）
+ * @returns {{ rel: string }[]}
+ */
+function intentProvenanceFiles(ctx, intentDir) {
+  const explicit = typeof intentDir === 'string' && intentDir.trim().length > 0
+  const dir = explicit ? resolve(intentDir.trim()) : resolve(ctx.root, 'intent')
+  const relDirRaw = relative(ctx.root, dir)
+  // 根外 / 就是项目根本身 → 不枚举（避免把一堆无关 json 当意图文件）。
+  if (relDirRaw.startsWith('..') || isAbsolute(relDirRaw)) return []
+  const relDir = relDirRaw.split(sep).join('/')
+  if (relDir.length === 0) return []
+  try {
+    const names = readdirSync(dir, { withFileTypes: true })
+      .filter(entry => entry && typeof entry.name === 'string' && entry.name.endsWith('.json')
+        && typeof entry.isFile === 'function' && entry.isFile() === true)
+      .map(entry => entry.name)
+      .sort()
+      .slice(0, PROVENANCE_MAX_FILES)
+    // 走 probeFile 拿到 size/mtime（provenanceFile 依赖 size 决定是否哈希与记录 bytes）。
+    return names.map(name => probeFile(ctx, [...relDir.split('/'), name]))
+  } catch {
+    return []
+  }
+}
 
 /**
  * 把一个探测结果/文件项归一成 provenance.files 里的一项；不存在/越界/目录 → null。
  * 接受 probeFile 结果（rel/mtime/size/exists/isFile）或 walkMarkdown 项（abs/mtime/size）。
+ *
+ * 6.7.1 收紧：先看大小再决定要不要哈希（>2MB 的 `.db` / 大 JSONL 只记 `bytes` 不读全文）；
+ * `memo`（Map<rel, fingerprint|null>）在同一次收集内按路径记忆化，避免重复哈希同一文件。
+ *
+ * @param {any} ctx
+ * @param {any} entry
+ * @param {Map<string, string|null>} [memo]
  */
-function provenanceFile(ctx, entry) {
+function provenanceFile(ctx, entry, memo) {
   if (!entry || typeof entry !== 'object') return null
   if (entry.exists === false || entry.isFile === false) return null
   let rel = typeof entry.rel === 'string' && entry.rel.length > 0 ? entry.rel : ''
@@ -1620,13 +1657,22 @@ function provenanceFile(ctx, entry) {
   if (rel.length === 0 || rel.startsWith('..') || isAbsolute(rel)) return null
   let fingerprint = null
   let bytes = Number.isFinite(entry.size) ? entry.size : null
-  try {
-    const fp = fingerprintFile(ctx.root, rel)
-    if (fp.status === 'hashed') {
-      fingerprint = shortSha(fp.sha256)
-      if (bytes === null && Number.isFinite(fp.bytes)) bytes = fp.bytes
+  if (memo instanceof Map && memo.has(rel)) {
+    fingerprint = memo.get(rel)
+  } else {
+    const sizeForCap = bytes
+    // 不知道大小、或超过上限：不整读文件（大小上限是为了不在热路径上哈希 SQLite/大 JSONL）。
+    if (sizeForCap !== null && sizeForCap <= PROVENANCE_MAX_HASH_BYTES) {
+      try {
+        const fp = fingerprintFile(ctx.root, rel)
+        if (fp.status === 'hashed') {
+          fingerprint = shortSha(fp.sha256)
+          if (bytes === null && Number.isFinite(fp.bytes)) bytes = fp.bytes
+        }
+      } catch { /* 读不到指纹就不写 fingerprint，不猜 */ }
     }
-  } catch { /* 读不到指纹就不写 fingerprint，不猜 */ }
+    if (memo instanceof Map) memo.set(rel, fingerprint)
+  }
   return {
     path: rel,
     ...(fingerprint !== null ? { fingerprint } : {}),
@@ -1635,16 +1681,19 @@ function provenanceFile(ctx, entry) {
   }
 }
 
-/** 每类成果的「构成文件」候选（只做轻量探测，不读内容）。 */
-function provenanceFilesOf(ctx, id) {
+/**
+ * 每类成果的「构成文件」候选（只做轻量探测，不读内容）。
+ * @param {any} ctx
+ * @param {string} id
+ * @param {{ auditNewest?: any, intentFiles?: {rel:string}[] }} [memo]
+ */
+function provenanceFilesOf(ctx, id, memo) {
   try {
     switch (id) {
       case 'report-plain':
         return [probeFile(ctx, ['.coderef', 'report', 'plain', 'index.html']), probeFile(ctx, ['.coderef', 'report', 'plain', 'index.md'])]
-      case 'audit': {
-        const newest = newestMatching(ctx, ['.coderef'], /^audit_findings_.*\.json$/)
-        return [newest.found, probeFile(ctx, ['.coderef', 'scorecard.json'])]
-      }
+      case 'audit':
+        return [memo?.auditNewest ?? null, probeFile(ctx, ['.coderef', 'scorecard.json'])]
       case 'wiki': {
         const walk = walkMarkdown(ctx, ['docs', 'wiki'], { maxDepth: 2, maxFiles: 2 })
         const update = probeFile(ctx, ['docs', 'wiki', '.last-update.json'])
@@ -1672,7 +1721,7 @@ function provenanceFilesOf(ctx, id) {
           probeFile(ctx, ['.coderef', 'dsh', 'memory-episodes.jsonl']),
         ]
       case 'intent':
-        return [probeFile(ctx, ['intent', 'INTENT.md']), probeFile(ctx, ['intent', 'index.json'])]
+        return Array.isArray(memo?.intentFiles) ? memo.intentFiles : []
       case 'governance':
         return [
           probeFile(ctx, ['.coderef', 'governance.db']),
@@ -1690,14 +1739,17 @@ function provenanceFilesOf(ctx, id) {
 /**
  * 过期判定：只在有确定依据时才给 true/false，否则 'unknown'。
  * 当前唯一确定信号：人话报告页比「最新的审计结果」还旧 → 报告页已过期（true）。
+ * @param {any} ctx
+ * @param {string} id
+ * @param {{ auditNewest?: any }} [memo] 复用同一次收集里已查到的 audit_findings（不重复扫目录）
  */
-function provenanceStale(ctx, id) {
+function provenanceStale(ctx, id, memo) {
   if (id === 'report-plain') {
     try {
       const html = probeFile(ctx, ['.coderef', 'report', 'plain', 'index.html'])
-      const audit = newestMatching(ctx, ['.coderef'], /^audit_findings_.*\.json$/)
-      if (html.exists === true && Number.isFinite(html.mtime) && audit.found && Number.isFinite(audit.found.mtime)
-        && audit.found.mtime > html.mtime) {
+      const auditFound = memo?.auditNewest ?? null
+      if (html.exists === true && Number.isFinite(html.mtime) && auditFound && Number.isFinite(auditFound.mtime)
+        && auditFound.mtime > html.mtime) {
         return { stale: true, note: '有比人话报告更新的审计结果（audit_findings 晚于报告页），报告页可能已过期' }
       }
     } catch { /* 判不了就按 unknown */ }
@@ -1708,15 +1760,24 @@ function provenanceStale(ctx, id) {
   }
 }
 
-/** 给一组成果附上 provenance（不改原对象；缺失项不附）。 */
-function attachProvenance(ctx, artifacts) {
+/**
+ * 给一组成果附上 provenance（不改原对象；缺失项不附）。
+ * @param {any} ctx
+ * @param {any[]} artifacts
+ * @param {string} [intentDir] 生效的意图目录（空 = 默认 <root>/intent）
+ */
+function attachProvenance(ctx, artifacts, intentDir = '') {
+  // 同一次收集内共享：audit_findings 最新文件只查一次；指纹按路径记忆化；意图文件按生效目录枚举。
+  const memo = { auditNewest: null, intentFiles: intentProvenanceFiles(ctx, intentDir) }
+  try { memo.auditNewest = newestMatching(ctx, ['.coderef'], /^audit_findings_.*\.json$/).found ?? null } catch { memo.auditNewest = null }
+  const fpMemo = new Map()
   return artifacts.map(item => {
     if (!item || typeof item !== 'object' || item.status === 'missing') return item
     const id = typeof item.id === 'string' ? item.id : ''
     const seen = new Set()
     const files = []
-    for (const raw of provenanceFilesOf(ctx, id)) {
-      const f = provenanceFile(ctx, raw)
+    for (const raw of provenanceFilesOf(ctx, id, memo)) {
+      const f = provenanceFile(ctx, raw, fpMemo)
       if (f === null || seen.has(f.path)) continue
       seen.add(f.path)
       files.push(f)
@@ -1726,7 +1787,7 @@ function attachProvenance(ctx, artifacts) {
     const generatedAt = times.length > 0
       ? Math.max(...times)
       : (Number.isFinite(item.updatedAt) ? item.updatedAt : null)
-    const { stale, note } = provenanceStale(ctx, id)
+    const { stale, note } = provenanceStale(ctx, id, memo)
     return {
       ...item,
       provenance: {
@@ -1801,7 +1862,7 @@ export function collectArtifacts({ projectRoot, intentDir = '' } = {}) {
     }
   })
   // 成果血统（6.6.39）：给有产物的条目附 provenance（生成方 / 产物文件指纹 / 是否过期）。
-  const artifacts = attachProvenance(ctx, collected)
+  const artifacts = attachProvenance(ctx, collected, intentDir)
   const counts = { ready: 0, partial: 0, draft: 0, missing: 0, total: artifacts.length }
   for (const item of artifacts) {
     if (item.status === 'ready') counts.ready += 1

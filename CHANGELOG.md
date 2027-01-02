@@ -1,10 +1,26 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.7.0** ｜ 判定层：**CodeRef 6.7.0** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.7.1** ｜ 判定层：**CodeRef 6.7.1** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
+
+## 6.7.1 更新（深度 review 全量修复：事件日志 / 隐私 / 度量口径 / 相关性门）
+
+深度 review（本地五轴技能 + WSL CodeRabbit 18 条 + 实测复现）后的全量修复版，无新功能：
+
+- **事件日志不再污染度量**：事件改写 `.coderef/dsh/events/events-YYYYMMDD.jsonl`（原 `audit_log/` 会被 `metrics/collector.js` 的 `auditRecords()` 当内核审计记录读入，灌水规范遵守率）；`auditRecords()` 收紧为只认 `^\d{8}\.jsonl$`；补回归测试。
+- **事件日志不落用户消息原文（隐私）**：`inject_relevance` 只记 `latestChars` / `latestSha1` / `related`（不再写 `latest` 全文），同一回合（turn + 消息 sha1 + 判定）只记一条；`replay` 有原文（旧事件/opt-in）时重算分类，无原文时只做结构自洽校验（不假装重算）。
+- **事件日志滚动 / 序号 / 排序重写**：写到「数值最大序号」文件、放不下才新开下一个序号（不回头填旧文件）；先定目标+seq 再序列化（落盘 seq 与返回一致）；`event` 不能覆盖 `seq`/`ts`；`listEventFiles` 按（日期，数值序号）排序（`-10` 在 `-2` 后）；取上次 seq 只读文件尾部 16KB + 进程内缓存；单写者假设写入文档。
+- **事件按会话工作区落盘**：`onEvent` 用 `contextOf(event.session)` 的根（退回配置根）。
+- **`context-econ` 口径修正**：findings 超过 256KB 或非法 JSON → `ok:false` + 原因（不截断解析、不静默报 0）；有界读取；三路统一 **UTF-8 字节**（`injectionBytes`/`toolBytes`/`rawBytes`，字段改名）；token 粗估改「4 字节 ≈ 1」；`docs/experiments/context-economics-6.6.40.md` 单位/比值列/实测数字同步重测（ui-demo：A=643B / B=444B / C=470B，注入÷工具 1.45、注入÷原文 1.37——小夹具上注入更大，如实写明）。
+- **契约口径统一**：`docs/context-supply.md` §2 与 `docs/audit-agent.md` §10 改为「无记录指纹时以本次现算快照标 `fresh`（不代表与历史一致）；`unproven` 仅限根外/读不到/算不出指纹」，与 `claim-evidence.js` 一致。
+- **性能**：artifacts provenance 大文件（>2MB 如 governance.db）不哈希只记 bytes、同次收集按路径记忆化指纹、`newestMatching` 只查一次；`attachClaimEvidence` 同批共享指纹缓存；`directionGate.sync()` 每轮不再重复调（`isActive` 读 state）。
+- **相关性门**：英文补 `security/vulnerab*/exploit/injection/xss/csrf/owasp/sast/sandbox`（`Find security vulnerabilities` 恢复判相关）；中文补开发口语（页面/按钮/样式/组件/路由/渲染/白屏/逻辑…）；「报告」收窄（「今天写了个报告」不再误判）。
+- **其它**：`replay` 畸形已识别事件计 `skipped` 不计 `checked`；`isSameService` 改对象身份（同类新实例替换会重订 onChange）；provenance 意图文件用生效 `intentDir` 并列出 `*.json`（根外不列）；宿主不返回 disposer 时停用不谎报已注销（status 如实 + 只提醒一次）；`tech-plain` 复用 `unlocatedNote()`；删除死导出 `applyToolPolicy`；`docs/audit-agent.md` §6.1 澄清「插件层不提供 MCP 出口，内核仍自带 stdio MCP」。
+- 测试：`replay-events`（15 项）、`context-econ`（9 项）、`artifacts-provenance`（13 项）、`tool-policy`（14 项）、`inject-relevance`（新词表正反例）、`work-direction`（isActive 读 state 断言）更新。
+- 回归：宿主 197 个测试文件、3221 项断言通过（4 项 Windows 既有失败与基线一致）；UI 23 未变；内核未改；doctor 通过。
 
 ## 6.7.0 更新（收口：确定性上下文供给层对外契约）
 

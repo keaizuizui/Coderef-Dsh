@@ -2038,7 +2038,8 @@ export async function apply(ctx, config = {}) {
       oncePerTurn: options.oncePerTurn !== false,
       injectMode: options.injectMode,
       // 工作方向门（issue #38）：writing 等非编程方向下整段跳过注入（0 字节、不调用 reader）。
-      isActive: () => directionGate.active(),
+      // 读 state 不重复 sync：agent/pre-step 入口已先 sync 过一次（6.7.1 去重）。
+      isActive: () => directionGate.status().active,
       trace,
       // 梦的引用核验与生命周期账本按当前会话工作区定位（无会话时退回配置根）。
       projectRoot: activeRoot,
@@ -2194,11 +2195,20 @@ export async function apply(ctx, config = {}) {
         const status = typeof context.probe?.status === 'function' ? context.probe.status() : null
         return gateInputFromStatus(status)
       },
-      // 事件溯源（6.6.41）：把可回放的判定事件追加到 .coderef/audit_log/events-YYYYMMDD.jsonl；
-      // 写失败绝不打断 pre-step（try/catch 吞掉）。
+      // 事件溯源（6.6.41 / 6.7.1 收紧）：可回放的判定事件写入 <生效根>/.coderef/dsh/events/events-YYYYMMDD.jsonl。
+      //   - 独立目录：不放在 audit_log/ 里（那里会被 metrics 当内核审计记录读走）；
+      //   - 按会话工作区落盘（与 pre-step 的其它读者同根；解析不到退回配置根）；
+      //   - 写失败绝不打断 pre-step（try/catch 吞掉）。
       onEvent: event => {
         try {
-          appendEvent({ dir: join(projectRoot, '.coderef', 'audit_log'), event })
+          let root = projectRoot
+          try {
+            if (typeof event?.session === 'string' && event.session.length > 0 && event.session !== 'global') {
+              const ctxRoot = contextOf(event.session)?.context?.root
+              if (typeof ctxRoot === 'string' && ctxRoot.length > 0) root = ctxRoot
+            }
+          } catch { /* 退回配置根 */ }
+          appendEvent({ dir: join(root, '.coderef', 'dsh', 'events'), event })
         } catch { /* 事件写不下也不影响本轮注入 */ }
       },
       readSkill: async sessionId => {

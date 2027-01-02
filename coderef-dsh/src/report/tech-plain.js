@@ -31,7 +31,7 @@ import {
   isKnownFalsePositiveRule,
   ruleIdOfTitle,
 } from './known-false-positives.js'
-import { evidenceTag } from './claim-evidence.js'
+import { evidenceTag, unlocatedNote } from './claim-evidence.js'
 
 export { KNOWN_FALSE_POSITIVES } from './known-false-positives.js'
 
@@ -603,7 +603,8 @@ function renderFindingBlock(finding, index, matcher = null) {
   if (Number.isFinite(count) && count > 1) meta.push(`共 ${Math.trunc(count)} 处`)
   if (meta.length > 0) lines.push(`- **定位**：${meta.join(' · ')}`)
   if (claimEvidence === null) {
-    lines.push('- **证据**：未定位（没有可定位的文件，只作线索，不当作已核实的结论）')
+    // 口径统一走 claim-evidence 的 unlocatedNote（不再硬编码同一句话）。
+    lines.push(`- **证据**：${unlocatedNote(finding)}`)
   }
   if (info.detail) lines.push(`- **实际触发**：${ensureStop(info.detail)}`)
   lines.push(`- **风险**：${info.risk}`)

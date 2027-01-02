@@ -33,7 +33,7 @@
 }
 ```
 
-- **`freshness` 语义**：`fresh`（文件指纹与记录一致，或本次现算快照）；`stale`（记录的指纹与现在不一致 → 旧结论需复检）；`missing`（文件不在了）；`unproven`（根外/读不到/没有记录指纹，无法证明）。
+- **`freshness` 语义（6.7.1 统一口径）**：`fresh`（文件指纹与记录一致；**没有历史记录指纹时以本次现算快照标 `fresh`**——只表示此刻可读、指纹可算，不代表与过去一致）；`stale`（记录了指纹且与现在不一致 → 旧结论需复检）；`missing`（文件不在了）；`unproven`（根外/读不到/算不出可用指纹，无法给出可复算依据）。（`claim-evidence.js` 与本节一致：无记录指纹 → `fresh`。）
 - **无定位**（没有文件路径）：`located=false`、`evidence=null`，报告里写「证据：未定位（只作线索，不当作已核实的结论）」，**不冒充结论**。
 - 渲染规则：人话报告「定位」行附 `证据 sha256:xxxxxxxx · fresh`；注入里的架构身份证据引用附 `［sha256:xxxxxxxx · fresh］`。其余注入遵守既有口径「只报类别与件数，细节回工具取」。
 
@@ -74,7 +74,7 @@
 | 证据门槛 `evidence-gate` | 四态 `none`（没审计过）/ `insufficient`（过期或全无定位）/ `partial` / `sufficient`；只有前两态注入一行 `[证据不足] 原因 → 下一步：\`coderef_audit\`` | 不编结论、不沉默 |
 | 熔断 `circuit-breaker` | 连续失败 3 次 → 跳过 60 秒；冷却到期只放 1 个探针；成功关闭、失败重开 | 熔断期间 = 不做这道门（保持旧行为、不丢证据） |
 | 工具策略 `toolPolicy` | `full`（默认 66 条不变）/ `core`（核心 14 条）/ `auto`（开治理闭环或配角色 → full，否则 core） | 默认不变；`writing` 仍最优先 0 工具 |
-| 事件日志与回放（6.6.41） | `.coderef/audit_log/events-YYYYMMDD.jsonl` 只追加（`seq`/`ts`/`kind`/`payload`）；`scripts/replay-events.mjs` 重算 `evidence_gate` 与 `inject_relevance` 并 diff | 退出码 0 无漂移 / 1 有漂移 / 2 无日志；当前只覆盖 pre-step 两门，守卫事件与 fork 留 6.7.x |
+| 事件日志与回放（6.6.41 / 6.7.1 收紧） | `.coderef/dsh/events/events-YYYYMMDD.jsonl`（独立目录，不写 `audit_log/`）只追加（`seq`/`ts`/`kind`/`payload`；按天 + 数值序号滚动）；**默认不落用户消息原文**（`inject_relevance` 只记 `latestChars`/`latestSha1`/`related`）；`scripts/replay-events.mjs` 重算 `evidence_gate` 与 `inject_relevance` 并 diff（无原文时只做结构自洽校验） | 退出码 0 无漂移 / 1 有漂移 / 2 无日志；单写者假设（并发写不保证 seq 唯一）；当前只覆盖 pre-step 两门，守卫事件与 fork 留 6.7.x |
 
 ## 5. 可复跑验证（不用信我们的话）
 

@@ -76,11 +76,18 @@ export function evidenceOf(projectRoot, item, options = {}) {
 
   const recorded = normalizeSha(options?.recordedSha ?? item?.evidenceFingerprint?.sha256 ?? item?.evidence_sha256 ?? null)
 
+  // 同一次附件收集内按路径记忆化（6.7.1）：同一文件被多条 finding 引用时不重复整读+哈希。
+  const memo = options?.memo instanceof Map ? options.memo : null
   let fpInfo
-  try {
-    fpInfo = fingerprintFile(projectRoot, file)
-  } catch (error) {
-    fpInfo = { file, sha256: null, bytes: null, status: 'unreadable', reason: `读取指纹失败：${String(error?.message ?? error)}` }
+  if (memo !== null && memo.has(file)) {
+    fpInfo = memo.get(file)
+  } else {
+    try {
+      fpInfo = fingerprintFile(projectRoot, file)
+    } catch (error) {
+      fpInfo = { file, sha256: null, bytes: null, status: 'unreadable', reason: `读取指纹失败：${String(error?.message ?? error)}` }
+    }
+    if (memo !== null) memo.set(file, fpInfo)
   }
 
   /** @type {{ file: string, line?: number, sha256: string|null, fp: string|null, freshness: 'fresh'|'stale'|'missing'|'unproven', reason?: string }} */
@@ -152,9 +159,11 @@ export function evidenceTag(evidence) {
 export function attachClaimEvidence(projectRoot, items) {
   if (!Array.isArray(items)) return []
   if (typeof projectRoot !== 'string' || projectRoot.trim().length === 0) return items
+  // 同一批 findings 共享的指纹缓存：同一文件只读一次、算一次哈希。
+  const memo = new Map()
   return items.map(item => {
     if (item === null || typeof item !== 'object' || Array.isArray(item)) return item
-    return { ...item, claimEvidence: evidenceOf(projectRoot, item) }
+    return { ...item, claimEvidence: evidenceOf(projectRoot, item, { memo }) }
   })
 }
 

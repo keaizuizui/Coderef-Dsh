@@ -5,9 +5,12 @@
  * 用法：
  *   node scripts/replay-events.mjs [projectRoot] [--json]
  *
- * 读 `<projectRoot>/.coderef/audit_log/events-*.jsonl`，把里面记录的判定
+ * 读 `<projectRoot>/.coderef/dsh/events/events-*.jsonl`，把里面记录的判定
  * （`evidence_gate` 证据门槛 / `inject_relevance` 相关性门）用当前代码重算一遍，
  * 与记录的结果比对：不一致就是「行为漂移」的 diff（退出码 1）。
+ *
+ * 注（6.7.1）：事件日志不再放 `audit_log/`（那里会被 metrics 当内核审计记录读走）；
+ * `inject_relevance` 默认不落用户消息原文，无原文的事件只做结构一致性校验。
  *
  * 退出码：0 无漂移；1 有 diff（行为漂移）；2 没有事件日志（先把插件装上跑一轮真实会话）。
  */
@@ -21,11 +24,11 @@ const args = process.argv.slice(2)
 const asJson = args.includes('--json')
 const rootArg = args.find(arg => !arg.startsWith('--'))
 const projectRoot = resolve(rootArg ?? process.cwd())
-const dir = join(projectRoot, '.coderef', 'audit_log')
+const dir = join(projectRoot, '.coderef', 'dsh', 'events')
 
 const files = listEventFiles(dir)
 if (files.length === 0) {
-  console.error('replay-events: 没有事件日志（.coderef/audit_log/events-*.jsonl）；先跑一轮真实会话再来')
+  console.error('replay-events: 没有事件日志（.coderef/dsh/events/events-*.jsonl）；先跑一轮真实会话再来')
   process.exit(2)
 }
 const { events, bad } = readEventFiles(files)

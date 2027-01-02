@@ -331,8 +331,10 @@ Issue 场景请手动发起本流程，不要指望 Issue 事件自动触发。
   但**事件不能叫醒空闲 Agent**。后台命令 30 秒/300 秒会按时退出（exit 0），却不会起新回合；
   实际只有两种继续方式：前台值守（在一个回合内连续跑）或人再发一条消息。
   真自动起回合要接平台原生事件调度或外部 supervisor，当前未内置。
-- **6.X 没有 MCP 出口**：不要再找 MCP server 或端口。工具由 dsh 插件注册，模型可见 66 条，
-  治理阶段门开启 67 条；5.X 的 MCP 配置不适用于 6.X。
+- **6.X 插件层不提供 MCP 出口**：不要再找由插件暴露的 MCP server 或监听端口。工具由 dsh 插件注册，
+  模型可见 66 条，治理阶段门开启 67 条；5.X 的 MCP 配置不适用于 6.X。
+  （**内核层**仍自带 stdio MCP —— `python -m core.mcp_server` —— 供程序化/团队接入，见 §9/§10；两者不矛盾：
+  插件本身不走 MCP 交付，内核的 stdio MCP 是内部/机器接口。）
 - **常驻扫描单项目根**：插件按 profile 的 `projectRoot`（默认启动时的 `cwd`）观察一个项目，
   一个 profile 同时只盯一个根。多项目请分 profile / 多开宿主。画布清单支持多工作区，
   但常驻扫描不会因此同时盯多个根。
@@ -460,10 +462,10 @@ Issue 场景请手动发起本流程，不要指望 Issue 事件自动触发。
 （6.7.0 核对；对外契约全文见 `docs/context-supply.md`。）
 
 - **定位**：CodeRef 是面向 AI 的「确定性代码上下文供给层」——三层分工：模型理解与表达、harness（DSH）编排、CodeRef 供给编译过且可核验的事实。
-- **ClaimBundle**：结论 = 论断 + 证据指针（`file[:line]` + `sha256` 前 8 位短指纹 + `freshness` ∈ `fresh` / `stale` / `missing` / `unproven`）；没有可定位出处的 `located=false`，只当线索。人话报告「定位」行与注入里的架构身份证据引用按此渲染（6.6.36）。
+- **ClaimBundle**：结论 = 论断 + 证据指针（`file[:line]` + `sha256` 前 8 位短指纹 + `freshness` ∈ `fresh` / `stale` / `missing` / `unproven`）；`fresh` = 记录指纹一致，或**没有历史记录指纹时以本次现算快照标 `fresh`**（只表示此刻可读可算）；`unproven` 仅限根外/读不到/算不出指纹（6.7.1 与 `context-supply.md` 统一）；没有可定位出处的 `located=false`，只当线索。人话报告「定位」行与注入里的架构身份证据引用按此渲染（6.6.36）。
 - **成果血统**：artifacts 路由的 8 类产物非 missing 条目带 `provenance`：`generator`、`generatedAt`、`files[≤3]{path,fingerprint,bytes,mtime}`、`stale: true|false|'unknown'`、`note`；过期只在有依据时判 true（报告页旧于最新 audit findings），否则 `unknown`（6.6.39）。
 - **门槛与降级**：相关性门 `injectMode`（`auto` / `always` / `off`）；证据门槛四态 `none` / `insufficient` / `partial` / `sufficient`，只有前两态注入 `[证据不足] 原因 → 下一步：coderef_audit`；数据源连败 3 次熔断 60s、冷却后单探针、失败保旧行为（6.6.37）；工具策略 `toolPolicy`：`full`（默认，66 条不变）/ `core`（核心 14 条）/ `auto`（开治理或配角色 → full，否则 core）（6.6.38）。
-- **可回放**：`.coderef/audit_log/events-YYYYMMDD.jsonl` 只追加 `inject_relevance` / `evidence_gate` 事件（seq/ts/payload）；`scripts/replay-events.mjs [项目根] [--json]` 用当前代码重算并 diff（退出码 0 无漂移 / 1 有漂移 / 2 无日志）（6.6.41）。
+- **可回放**：`.coderef/dsh/events/events-YYYYMMDD.jsonl`（6.7.1 起独立目录，不写 `audit_log/`）只追加 `inject_relevance` / `evidence_gate` 事件（seq/ts/payload）；`inject_relevance` 默认不落用户消息原文（`latestChars`/`latestSha1`/`related`）；`scripts/replay-events.mjs [项目根] [--json]` 用当前代码重算并 diff（退出码 0 无漂移 / 1 有漂移 / 2 无日志）（6.6.41 / 6.7.1）。
 - **成本口径**：`scripts/context-econ.mjs <项目根>` 量「注入 / 工具返回 / 直接读原文」三路上下文成本（`docs/experiments/context-economics-6.6.40.md`；答对率一臂需真实模型、未测）。
 - **机器接入基线建议**：≥6.6.33（§9 机器接口）之上，建议 ≥6.7.0 以获得上述契约与字段；artifacts 路由结构向后兼容（新增字段不改旧字段语义）。
 - **6.6.34–6.6.41 相对 §9（6.6.33 核对）的主要变化**：默认 `injectMode: 'auto'`；`workDirection` 工作方向门（`writing` → 0 工具、0 注入、0 守卫）；claim–evidence 证据指针；证据门槛 + 熔断；`toolPolicy`；artifacts `provenance`；`context-econ` 与 `replay-events` 脚本；只追加事件日志与回放。

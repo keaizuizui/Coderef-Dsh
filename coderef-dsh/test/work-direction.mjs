@@ -811,7 +811,8 @@ await check('apply：方向停用时 autoAudit 关闭（自动审计不跑）', 
   // 直接验证 index.js 里的接线：autoAuditOn 被工作方向门控。
   const source = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8')
   assert.match(source, /directionGate === null \|\| directionGate\.active\(\)/, 'autoAuditOn 必须受工作方向门控')
-  assert.match(source, /isActive: \(\) => directionGate\.active\(\)/, 'pre-step handler 必须传入 isActive')
+  // 6.7.1：isActive 改读 state（entry 已先 sync 过一次，避免每轮 sync 两次）。
+  assert.match(source, /isActive: \(\) => directionGate\.status\(\)\.active/, 'pre-step handler 必须传入 isActive')
 })
 
 console.log(`\n${passed} checks passed\n`)

@@ -12,7 +12,7 @@
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url'
 import { appendEvent, listEventFiles, readEventFile, readEventFiles } from '../src/replay/event-log.js'
 import { replayEvents } from '../src/replay/replay.js'
 import { createPreStepHandler } from '../src/context/index.js'
+import { createMetricsCollector } from '../src/metrics/collector.js'
 
 let passed = 0
 const check = async (label, fn) => {
@@ -68,21 +69,46 @@ await check('坏行/空行读取时跳过并计数，不因一行坏拖垮全部
   assert.throws(() => appendEvent({ dir: '', event: { kind: 'k' } }), /目录/)
 })
 
-await check('超过 maxBytes 自动滚到 -2 文件，序号从 1 重新起；listEventFiles 递归排序', () => {
+await check('滚动：写到数值最大序号文件；放不下才新开 -2（seq 从 1 起）；落盘 seq 与返回一致', () => {
   const dir = makeTemp('coderef-events-roll-')
   const now = Date.UTC(2026, 11, 31, 10, 0, 0)
-  const first = appendEvent({ dir, event: { kind: 'a', payload: { text: 'x'.repeat(40) } }, now, maxBytes: 120 })
-  const second = appendEvent({ dir, event: { kind: 'b', payload: { text: 'y'.repeat(40) } }, now, maxBytes: 120 })
-  assert.equal(first.seq, 1)
-  assert.equal(second.seq, 1, '新文件序号从 1 起')
-  assert.notEqual(second.file, first.file)
-  assert.match(second.file, /events-20261231-2\.jsonl$/)
+  // 每条约 102 字节；maxBytes=210：主文件放得下 a#1 + b#2，放不下 c → -2 从 c#1 起，d 继续 -2#2。
+  const a = appendEvent({ dir, event: { kind: 'a', payload: { text: 'x'.repeat(40) } }, now, maxBytes: 210 })
+  const b = appendEvent({ dir, event: { kind: 'b', payload: { text: 'x'.repeat(40) } }, now, maxBytes: 210 })
+  const c = appendEvent({ dir, event: { kind: 'c', payload: { text: 'x'.repeat(40) } }, now, maxBytes: 210 })
+  const d = appendEvent({ dir, event: { kind: 'd' }, now, maxBytes: 210 })
+  assert.deepEqual([a.seq, b.seq, c.seq, d.seq], [1, 2, 1, 2])
+  assert.equal(a.file, b.file)
+  assert.match(a.file, /events-20261231\.jsonl$/)
+  assert.match(c.file, /events-20261231-2\.jsonl$/)
+  assert.equal(c.file, d.file)
   const files = listEventFiles(dir)
-  assert.equal(files.length, 2)
-  const all = readEventFiles(files)
-  assert.equal(all.events.length, 2)
-  assert.equal(all.bad, 0)
-  assert.equal(appendEvent({ dir, event: { kind: 'c' }, now, maxBytes: 120 }).file, second.file, '未满则继续写当前文件')
+  assert.deepEqual(files.map(f => f.split(/[\\/]/).pop()), ['events-20261231.jsonl', 'events-20261231-2.jsonl'])
+  const base = readEventFile(files[0])
+  assert.deepEqual(base.events.map(e => `${e.kind}#${e.seq}`), ['a#1', 'b#2'])
+  const rolled = readEventFile(files[1])
+  assert.deepEqual(rolled.events.map(e => `${e.kind}#${e.seq}`), ['c#1', 'd#2'], '新文件 seq 从 1 起且与返回值一致')
+  assert.equal(rolled.bad, 0)
+  assert.equal(rolled.events[0].seq, c.seq, '落盘 seq 必须等于返回的 seq')
+  assert.equal(readEventFiles(files).events.length, 4)
+})
+
+await check('listEventFiles：按（日期，数值序号）排序（-10 在 -2 后、滚动文件在主文件后）；event 不能覆盖 seq/ts', () => {
+  const dir = makeTemp('coderef-events-sort-')
+  for (const n of ['events-20261231.jsonl', 'events-20261231-2.jsonl', 'events-20261231-10.jsonl', 'events-20261230.jsonl']) {
+    writeFileSync(join(dir, n), '', 'utf8')
+  }
+  assert.deepEqual(listEventFiles(dir).map(f => f.split(/[\\/]/).pop()), [
+    'events-20261230.jsonl',
+    'events-20261231.jsonl',
+    'events-20261231-2.jsonl',
+    'events-20261231-10.jsonl',
+  ])
+  const d2 = makeTemp('coderef-events-order-')
+  const now = Date.UTC(2026, 11, 31, 10, 0, 0)
+  const r = appendEvent({ dir: d2, event: { kind: 'x', seq: 99, ts: 1 }, now })
+  assert.equal(r.seq, 1, 'event 自带的 seq 不能覆盖补齐值')
+  assert.equal(r.ts, now, 'event 自带的 ts 不能覆盖补齐值')
 })
 
 console.log('\n# 2. 判定回放（replay）')
@@ -138,6 +164,37 @@ await check('不认识的 kind / 畸形事件 → skipped（不假装通过、�
   assert.deepEqual(replayEvents(undefined), { checked: 0, skipped: 0, mismatched: 0, diffs: [] })
 })
 
+await check('畸形「已识别」事件（缺 payload / 非法 mode / 缺快照）→ skipped，不计 checked', () => {
+  const r = replayEvents([
+    { kind: 'inject_relevance' },
+    { kind: 'inject_relevance', payload: { mode: 'weird', related: true } },
+    { kind: 'inject_relevance', payload: { mode: 'auto', related: true } },
+    { kind: 'evidence_gate' },
+    { kind: 'evidence_gate', payload: { snapshot: { auditRan: false } } },
+  ])
+  assert.equal(r.checked, 0)
+  assert.equal(r.skipped, 5)
+  assert.equal(r.mismatched, 0)
+})
+
+await check('隐私格式（无原文，latestChars+sha1）：结构自洽通过；矛盾报 diff；不假装重算分类器', () => {
+  const ok = { kind: 'inject_relevance', payload: { mode: 'auto', latestChars: 8, latestSha1: 'a'.repeat(40), related: true } }
+  const rOk = replayEvents([ok])
+  assert.equal(rOk.checked, 1)
+  assert.equal(rOk.mismatched, 0)
+  const noSha = { kind: 'inject_relevance', payload: { mode: 'auto', latestChars: 8, latestSha1: '', related: true } }
+  const rSha = replayEvents([noSha])
+  assert.equal(rSha.mismatched, 1)
+  assert.equal(rSha.diffs[0].field, 'latestSha1')
+  const alwaysTrue = { kind: 'inject_relevance', payload: { mode: 'always', latestChars: 8, latestSha1: 'a'.repeat(40), related: true } }
+  const rMode = replayEvents([alwaysTrue])
+  assert.equal(rMode.mismatched, 1)
+  assert.equal(rMode.diffs[0].field, 'related')
+  assert.equal(rMode.diffs[0].expected, null)
+  assert.equal(replayEvents([{ kind: 'inject_relevance', payload: { mode: 'auto', latestChars: 0, latestSha1: '', related: null } }]).mismatched, 0)
+  assert.equal(replayEvents([{ kind: 'inject_relevance', payload: { mode: 'auto', latestChars: 0, latestSha1: '', related: true } }]).mismatched, 1)
+})
+
 console.log('\n# 3. pre-step 接线（onEvent）与 CLI')
 
 await check('pre-step 的 onEvent 收到 inject_relevance + evidence_gate 事件；回放零漂移', async () => {
@@ -160,9 +217,60 @@ await check('pre-step 的 onEvent 收到 inject_relevance + evidence_gate 事件
   assert.ok(kinds.includes('inject_relevance'))
   assert.ok(kinds.includes('evidence_gate'))
   assert.ok(res.messages?.[0]?.content?.[0]?.text.length > 0)
+  // 6.7.1 隐私：事件里不落用户消息原文，只留长度 + sha1 + 判定
+  const rel = events.find(e => e.kind === 'inject_relevance')
+  assert.equal(Object.prototype.hasOwnProperty.call(rel.payload, 'latest'), false, '默认不落用户消息原文')
+  assert.equal(rel.payload.latestChars > 0, true)
+  assert.match(rel.payload.latestSha1, /^[0-9a-f]{40}$/)
+  assert.equal(JSON.stringify(events).includes('审计结果'), false, '事件 JSON 里不得出现消息原文')
   const replay = replayEvents(events)
   assert.equal(replay.mismatched, 0, JSON.stringify(replay.diffs))
   assert.equal(replay.checked, events.length)
+})
+
+await check('同一回合多次 pre-step 只发一条 inject_relevance；换了消息/回合才再发', async () => {
+  const events = []
+  const EMPTY_SET = { dir: 'intent', missing: true, records: [], active: [], byId: new Map(), proposals: 0 }
+  const handler = createPreStepHandler({
+    intentSet: () => EMPTY_SET,
+    maxBytes: 8000,
+    oncePerTurn: false,
+    injectMode: 'auto',
+    onEvent: event => events.push(event),
+  })
+  const mk = (turn, content) => ({
+    agent: { session: { id: 'replay-dedupe' } }, turn, step: 1, signal: { aborted: false },
+    messages: [{ role: 'user', source: { kind: 'user' }, content }],
+  })
+  const next = async () => ({ kind: 'continue', messages: [] })
+  await handler(mk(1, '帮我看看这个项目的审计结果'), next)
+  await handler(mk(1, '帮我看看这个项目的审计结果'), next)
+  await handler(mk(1, '帮我看看这个项目的审计结果'), next)
+  assert.equal(events.filter(e => e.kind === 'inject_relevance').length, 1, '同 turn 同消息只记一条')
+  await handler(mk(2, '今天天气不错，随便聊聊'), next)
+  await handler(mk(2, '今天天气不错，随便聊聊'), next)
+  assert.equal(events.filter(e => e.kind === 'inject_relevance').length, 2, '换回合才再记一次（related=false）')
+  assert.equal(events.filter(e => e.kind === 'inject_relevance')[1].payload.related, false)
+})
+
+await check('事件日志不污染 metrics：auditRecords 只认 YYYYMMDD.jsonl（旧目录里塞 events-*.jsonl 也不收）', () => {
+  const root = makeTemp('coderef-events-metrics-')
+  const auditDir = join(root, '.coderef', 'audit_log')
+  mkdirSync(auditDir, { recursive: true })
+  writeFileSync(join(auditDir, '20261231.jsonl'), `${JSON.stringify({ ts: new Date().toISOString(), session: 's1', kind: 'audit' })}\n`, 'utf8')
+  // 真实接线：事件写在新目录 .coderef/dsh/events/
+  appendEvent({ dir: join(root, '.coderef', 'dsh', 'events'), event: GATE_EVENT, now: Date.now() })
+  appendEvent({
+    dir: join(root, '.coderef', 'dsh', 'events'),
+    event: { kind: 'inject_relevance', payload: { mode: 'auto', latestChars: 2, latestSha1: 'a'.repeat(40), related: true } },
+    now: Date.now(),
+  })
+  // 旧布局（audit_log/events-*.jsonl）也不该被当内核审计记录
+  writeFileSync(join(auditDir, 'events-20261231.jsonl'), `${JSON.stringify({ ts: 1, session: 's1', kind: 'inject_relevance' })}\n`, 'utf8')
+  const collector = createMetricsCollector({ root, days: 7 })
+  const records = collector.auditRecords()
+  assert.equal(records.length, 1, 'auditRecords 只收 8 位日期命名的内核审计文件')
+  assert.equal(records[0].kind, 'audit')
 })
 
 await check('onEvent 回调抛错不影响本轮注入（吞掉）', async () => {
@@ -188,7 +296,7 @@ await check('CLI：无日志退出 2；有日志 --json 退出 0（checked>0）�
   assert.equal(none.status, 2)
   assert.match(none.stderr, /replay-events:/)
 
-  const dir = join(root, '.coderef', 'audit_log')
+  const dir = join(root, '.coderef', 'dsh', 'events')
   appendEvent({ dir, event: GATE_EVENT, now: Date.UTC(2026, 11, 31, 10, 0, 0) })
   appendEvent({ dir, event: REL_EVENT, now: Date.UTC(2026, 11, 31, 10, 0, 0) })
   const ok = spawnSync(process.execPath, [SCRIPT, root, '--json'], { encoding: 'utf8' })

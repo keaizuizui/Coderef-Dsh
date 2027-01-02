@@ -18,10 +18,14 @@ const PROJECT_SIGNAL = new RegExp([
   '代码', '源码', '项目', '仓库', '文件', '目录', '函数', '模块', '接口', '依赖', '配置',
   '测试', '报错', '错误', '异常', '漏洞', '安全', '审计', '扫描', '检查', '审查', '修复',
   '修改', '重构', '优化', '排查', '调试', '实现', '构建', '部署', '安装', '升级', '提交',
-  '合并', '发布', '回滚', '守卫', '白名单', '误报', '规则', '意图', '治理', '画布', '文档', '报告',
+  '合并', '发布', '回滚', '守卫', '白名单', '误报', '规则', '意图', '治理', '画布', '文档',
+  // 中文「报告」收窄（6.7.1）：「今天写了个报告」这类闲聊不算；「看报告 / 审计报告 / 报告页」才算
+  '(?:审计|检查|体检|排查|风险|人话|测试)?报告(?:页|里|中)|看报告|看看报告|看下报告|写报告|出报告',
   '脚本', '命令', '日志', '权限', '补丁', '版本', '插件', '用例', '单元测试', '运行',
-  // 英文：编码/审计常见词（不含 issue：单纯讨论 issue 不算动代码）
-  '\\b(?:code|repo|repository|file|files|function|module|api|dependenc(?:y|ies)|config|test|tests|bug|error|exception|audit|scan|review|fix|refactor|implement|build|deploy|install|upgrade|commit|merge|release|rollback|guard|whitelist|false positive|rule|intent|governance|canvas|doc|docs|wiki|readme|script|command|log|permission|patch|version|plugin|pull request|lint|diff|git)\\b',
+  // 中文：界面/前端/开发口语（6.7.1 补：页面白屏 / 按钮样式 / 这块逻辑 之类不该被当成闲聊）
+  '页面', '界面', '按钮', '样式', '组件', '路由', '渲染', '白屏', '交互', '表单', '弹窗', '逻辑',
+  // 英文：编码/审计常见词（不含 issue：单纯讨论 issue 不算动代码）；6.7.1 补安全词（与 auditRouteLine 对齐）
+  '\\b(?:code|repo|repository|file|files|function|module|api|dependenc(?:y|ies)|config|test|tests|bug|error|exception|audit|scan|review|fix|refactor|implement|build|deploy|install|upgrade|commit|merge|release|rollback|guard|whitelist|false positive|rule|intent|governance|canvas|doc|docs|wiki|readme|script|command|log|permission|patch|version|plugin|pull request|lint|diff|git|security|vulnerab\\w*|exploit|injection|xss|csrf|owasp|sast|sandbox)\\b',
   // 明确文件路径/扩展名
   '[A-Za-z0-9_./-]+\\.(?:js|mjs|cjs|ts|tsx|jsx|py|json|md|yml|yaml|sh|css|html)\\b',
 ].join('|'), 'i')

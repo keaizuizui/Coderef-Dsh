@@ -133,10 +133,10 @@ export function createWorkDirectionGate({ ctx, options = {}, log } = {}) {
    * @returns {boolean}
    */
   function isSameService(a, b) {
-    if (a === b) return true
-    if (a === null || a === undefined || b === null || b === undefined) return false
-    if (typeof a !== 'object' || typeof b !== 'object') return false
-    return a.get === b.get && a.onChange === b.onChange && a.isProgramming === b.isProgramming
+    // 6.7.1：只认对象身份。以前按方法身份判同——同一服务类的两个实例方法引用相同，
+    // 换了实例会被误当「同一个服务」不重订 onChange（收不到方向变化）。宿主每次返回新
+    // 代理时退旧订新一遍即可（监听器数量仍是 1，不泄漏）。
+    return a === b
   }
 
   /**
@@ -341,20 +341,31 @@ export function createWorkDirectionGate({ ctx, options = {}, log } = {}) {
    */
   function suspend(direction) {
     appliedActive = false
-    const { tools, guards } = registeredCounts()
+    let tools = 0
+    let guards = 0
+    let stuck = 0
     for (const entry of entries) {
       if (entry.registered !== true) continue
-      entry.registered = false
       const dispose = entry.dispose
+      if (typeof dispose !== 'function') {
+        // 6.7.1：宿主没返回 disposer → 这条无法注销；保持 registered=true（不谎报 0），只提醒一次。
+        stuck += 1
+        continue
+      }
+      entry.registered = false
       entry.dispose = null
-      if (typeof dispose !== 'function') continue
       try {
         dispose()
       } catch (error) {
         log?.warn?.(`coderef-dsh: 停用 ${entry.label} 时注销失败（已忽略）：${String(error?.message ?? error)}`)
       }
+      if (entry.kind === 'tool') tools += 1
+      else guards += 1
     }
-    log?.info?.(`coderef-dsh: 工作方向=${direction}（非编程）：已停用 CodeRef，注销 ${tools} 条工具、${guards} 条守卫，跳过 pre-step 注入`)
+    if (stuck > 0) {
+      warnOnce('no-disposer', `宿主未返回注销 disposer：${stuck} 条工具/守卫停用后仍留在宿主上（运行时切换需 DSH 0.4+）`)
+    }
+    log?.info?.(`coderef-dsh: 工作方向=${direction}（非编程）：已停用 CodeRef，注销 ${tools} 条工具、${guards} 条守卫${stuck > 0 ? `（另有 ${stuck} 条无 disposer、无法注销）` : ''}，跳过 pre-step 注入`)
   }
 
   /**
@@ -593,6 +604,5 @@ export function createWorkDirectionGate({ ctx, options = {}, log } = {}) {
     registerTool,
     registerGuard,
     setToolFilter,
-    applyToolPolicy: applyToolPolicyNow,
   }
 }

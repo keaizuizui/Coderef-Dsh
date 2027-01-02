@@ -64,6 +64,8 @@ put(root, 'docs/wiki/OVERVIEW.md', wikiIndex, 1700000050)
 put(root, 'docs/wiki/.last-update.json', updateJson, 1700000060)
 put(root, '.coderef/arch/identity.json', '{"identity":[]}', 1700000070)
 put(root, '.coderef/dream/DREAM.md', '# dream\n', 1700000080)
+const intentJson = '{"id":"L0-0001","tier":"L0","status":"confirmed","title":"t"}'
+put(root, 'intent/RULE-1.json', intentJson, 1700000090)
 
 const collected = collectArtifacts({ projectRoot: root })
 const byId = Object.fromEntries(collected.artifacts.map(a => [a.id, a]))
@@ -116,12 +118,14 @@ await check('未记录来源指纹的成果：stale 一律 unknown（不猜「�
   }
 })
 
-await check('没有可枚举文件的成果（intent）：仍有 provenance（生成方 + unknown），files 为空数组', () => {
+await check('意图规则（intent）：provenance 指向生效意图目录里的规则文件（含指纹）', () => {
   const item = byId.intent
-  if (item.status === 'missing') return // 本夹具没写 intent 文件时跳过形状断言
+  assert.notEqual(item.status, 'missing', '夹具写了 intent/RULE-1.json，不应是 missing')
   const p = item.provenance
   assert.ok(p !== undefined, '非 missing 就应有 provenance')
-  assert.ok(Array.isArray(p.files))
+  assert.equal(p.files.length, 1)
+  assert.equal(p.files[0].path, 'intent/RULE-1.json')
+  assert.equal(p.files[0].fingerprint, `sha256:${sha8(intentJson)}`)
   assert.equal(p.stale, 'unknown')
 })
 
@@ -141,6 +145,37 @@ await check('报告在、审计不在 → stale=unknown（没得比不乱判）'
   put(root3, '.coderef/report/plain/index.html', reportHtml, 1700000100)
   const item = collectArtifacts({ projectRoot: root3 }).artifacts.find(a => a.id === 'report-plain')
   assert.equal(item.provenance.stale, 'unknown')
+})
+
+await check('intentDir 覆盖：provenance 指向生效目录（custom-intent）；目录在根外则 files 为空', () => {
+  const rootCustom = makeTemp('coderef-prov-intentdir-')
+  const rule2 = '{"id":"L1-0002","tier":"L1","status":"confirmed","title":"custom"}'
+  put(rootCustom, 'custom-intent/RULE-2.json', rule2, 1700000110)
+  const item = collectArtifacts({ projectRoot: rootCustom, intentDir: join(rootCustom, 'custom-intent') })
+    .artifacts.find(a => a.id === 'intent')
+  assert.notEqual(item.status, 'missing')
+  assert.equal(item.provenance.files.length, 1)
+  assert.equal(item.provenance.files[0].path, 'custom-intent/RULE-2.json', '不能再看默认 intent/ 目录')
+  assert.equal(item.provenance.files[0].fingerprint, `sha256:${sha8(rule2)}`)
+
+  const rootOut = makeTemp('coderef-prov-intent-out-')
+  const outside = makeTemp('coderef-prov-intent-outside-')
+  put(outside, 'RULE-9.json', '{"id":"L0-0009"}', 1700000120)
+  const outItem = collectArtifacts({ projectRoot: rootOut, intentDir: outside })
+    .artifacts.find(a => a.id === 'intent')
+  assert.equal(outItem.provenance.files.length, 0, '意图目录在项目根外：不把根外文件登记进 provenance')
+})
+
+await check('大文件不哈希：>2MB 的产物文件只记 bytes、不读全文算指纹', () => {
+  const rootBig = makeTemp('coderef-prov-big-')
+  const bigText = `# dream\n${'x'.repeat(2 * 1024 * 1024 + 32)}\n`
+  put(rootBig, '.coderef/dream/DREAM.md', bigText, 1700000130)
+  const item = collectArtifacts({ projectRoot: rootBig }).artifacts.find(a => a.id === 'memory')
+  assert.notEqual(item.status, 'missing')
+  const entry = item.provenance.files.find(f => f.path === '.coderef/dream/DREAM.md')
+  assert.ok(entry, 'DREAM.md 应出现在 memory 血统里')
+  assert.equal('fingerprint' in entry, false, '超过 2MB 不哈希（不整读大文件）')
+  assert.equal(entry.bytes, Buffer.byteLength(bigText, 'utf8'))
 })
 
 console.log('\n# 4. 不变量')

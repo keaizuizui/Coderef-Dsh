@@ -76,6 +76,11 @@ check('代码/审计/修复/白名单等消息判为相关', () => {
     'run the tests please',
     'review this PR',
     '检查一下 .coderef 报告',
+    'Find security vulnerabilities', // 6.7.1：英文安全词与 auditRouteLine 对齐
+    'please check the injection risk',
+    '帮我看看这个页面为什么白屏', // 6.7.1：中文开发口语不误判为闲聊
+    '把按钮颜色改成蓝色',
+    '这块逻辑有问题',
   ]) {
     assert.equal(isProjectRelated(text), true, `应判为相关：${text}`)
   }
@@ -88,6 +93,7 @@ check('闲聊/讨论/回复 issue 不判为相关', () => {
     '谢谢，辛苦了',
     '我们讨论一下晚饭吃什么',
     '说说你对这件事的看法',
+    '今天写了个报告，好累', // 6.7.1：单独的「报告」不再误判为相关
   ]) {
     assert.equal(isProjectRelated(text), false, `不应判为相关：${text}`)
   }

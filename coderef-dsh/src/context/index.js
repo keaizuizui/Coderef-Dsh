@@ -498,6 +498,8 @@ export function createContextMessage(text) {
 export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, readDream, readMemory, readResident, readHealth, readSkill, readExtra, readArchitecture, governanceStatus, projectRoot, injectMode, isActive, readEvidenceGate, onEvent }) {
   // 证据门槛数据源的熔断（6.6.37）：读取它失败到阈值就跳过冷却期（= 不做这道门、保持旧行为）。
   const evidenceGateBreaker = createCircuitBreaker()
+  // 相关性事件去重（6.7.1）：pre-step 每 step 触发一次，但同一回合只需记一次事件（key=会话）。
+  const relevanceEventKey = new Map()
   /** @type {Map<string, string>} session -> turn key already injected */
   const injected = new Map()
   // 注入模式：auto（默认，仅项目/代码相关回合注入）、always（旧行为每轮注入）、off（不注入）。
@@ -593,9 +595,21 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
       if (mode === 'auto') {
         const latest = latestUserText(payload.messages)
         const related = latest.length > 0 ? isProjectRelated(latest) : null
-        // 事件溯源（6.6.41）：记下相关性门的输入与判定，供 replay 复核（写事件失败不影响本轮）。
+        // 事件溯源（6.6.41 / 6.7.1 隐私收紧）：**不把用户消息原文落盘**，只记长度 + sha1 指纹 +
+        // 判定结果；同一回合（turn）同一消息只记一次（pre-step 每 step 会进来）。
         if (typeof onEvent === 'function') {
-          try { onEvent({ kind: 'inject_relevance', session, payload: { mode, latest, related } }) } catch { /* 记录失败忽略 */ }
+          const latestSha1 = latest.length > 0 ? createHash('sha1').update(latest, 'utf8').digest('hex') : ''
+          const key = `${String(payload.turn ?? '')}\u0000${latestSha1}\u0000${String(related)}`
+          if (relevanceEventKey.get(session) !== key) {
+            relevanceEventKey.set(session, key)
+            try {
+              onEvent({
+                kind: 'inject_relevance',
+                session,
+                payload: { mode, latestChars: latest.length, latestSha1, related },
+              })
+            } catch { /* 记录失败忽略 */ }
+          }
         }
         if (related === false) return decision
       }

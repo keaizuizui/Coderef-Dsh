@@ -278,4 +278,61 @@ await check('apply writing + core → 0 工具 0 守卫（方向门优先于工�
   cleanup(host)
 })
 
+console.log('\n# 4. review 修复回归（服务实例替换 / 宿主无 disposer）')
+
+class SwitchSvc {
+  constructor(dir) { this.dir = dir; this.listeners = new Set() }
+  get() { return this.dir }
+  onChange(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn) }
+  set(next) { this.dir = next; for (const fn of [...this.listeners]) fn() }
+}
+
+await check('同类新实例替换旧服务：退旧订新（旧实例切换不再影响，新实例切换生效）', () => {
+  const state = { tools: new Map(), guards: [] }
+  let current = new SwitchSvc('coding')
+  const old = current
+  const ctx = {
+    tools: {
+      register(def) { state.tools.set(def.name, def); return () => { if (state.tools.get(def.name) === def) state.tools.delete(def.name) } },
+      guard(fn) { state.guards.push(fn); return () => { const i = state.guards.indexOf(fn); if (i >= 0) state.guards.splice(i, 1) } },
+    },
+    get: name => (name === WORK_DIRECTION_SERVICE ? current : undefined),
+  }
+  const gate = createWorkDirectionGate({ ctx, options: {}, log: quietLog })
+  gate.sync()
+  gate.registerTool(toolDef('coderef_audit'))
+  assert.equal(old.listeners.size, 1)
+  current = new SwitchSvc('coding') // 同一类的新实例：方法引用相同
+  gate.sync()
+  assert.equal(old.listeners.size, 0, '旧实例的订阅必须退掉')
+  assert.equal(current.listeners.size, 1, '新实例必须被重新订阅')
+  old.set('writing')
+  assert.equal(state.tools.size, 1, '旧实例的改变不再影响本 gate')
+  current.set('writing')
+  assert.equal(state.tools.size, 0, '新实例的 onChange 生效')
+  current.set('coding')
+  assert.equal(state.tools.size, 1)
+})
+
+await check('宿主 register 不返回 disposer：停用时不谎报「已注销」、status 仍如实显示已注册', () => {
+  const state = { tools: new Map(), logs: [] }
+  const svc = new SwitchSvc('coding')
+  const ctx = {
+    tools: {
+      register(def) { state.tools.set(def.name, def) }, // 不返回 disposer
+      guard() { /* 同样不返回 */ },
+    },
+    get: name => (name === WORK_DIRECTION_SERVICE ? svc : undefined),
+  }
+  const log = { info: m => state.logs.push(String(m)), warn() {}, debug() {} }
+  const gate = createWorkDirectionGate({ ctx, options: {}, log })
+  assert.equal(gate.registerTool(toolDef('coderef_stage')), true)
+  assert.equal(gate.status().tools.registered, 1)
+  svc.set('writing')
+  assert.equal(gate.status().tools.registered, 1, '无 disposer 时仍登记在宿主上，状态不能谎报 0')
+  assert.equal(state.tools.size, 1)
+  assert.ok(state.logs.some(line => line.includes('无 disposer')), `日志应如实说明：${state.logs.join(' | ')}`)
+  gate.close()
+})
+
 console.log(`\n${passed} checks passed`)

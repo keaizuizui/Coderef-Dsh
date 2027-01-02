@@ -1,25 +1,24 @@
 #!/usr/bin/env node
 /**
- * 上下文经济学实测 CLI（6.6.40）。
+ * 上下文经济学实测 CLI（6.6.40 / 6.7.1 口径收紧：三路统一字节）。
  *
  * 用法：
  *   node scripts/context-econ.mjs [projectRoot] [--json]
  *
- * 量三路「拿到同样一份项目现状」的上下文成本（字符数；token 为 4 字符 ≈ 1 的粗估）：
+ * 量三路「拿到同样一份项目现状」的上下文成本（**字节（UTF-8）**；token 为 4 字节 ≈ 1 的
+ * 量级粗估，仅供量级参照，不是计费口径）：
  *   A 注入：pre-step 真实装配出的一份 digest（用该项目真实的 findings 计数构造读者输出，
  *           预算 4000 由真实 createPreStepHandler 裁剪）——是「样例注入」，不是宿主实录；
- *   B 工具返回：最新 audit_findings_*.json 的原样字节数（模型调 coderef_audit 时的底层数据）；
+ *   B 工具返回：最新 audit_findings_*.json 的原始字节数（模型调 coderef_audit 时的底层数据）；
  *   C 直接读原文：findings 指向的源文件合计字节数（模型自己读代码的代价）。
  *
  * 只量成本；「答对率」一臂需要真实模型，见 docs/experiments/context-economics-6.6.40.md。
  */
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { resolve } from 'node:path'
 
 import { createPreStepHandler } from '../src/context/index.js'
 import { economicsOf, measureProject } from '../src/report/context-econ.js'
 
-const ROOT = dirname(dirname(fileURLToPath(import.meta.url)))
 const args = process.argv.slice(2)
 const asJson = args.includes('--json')
 const rootArg = args.find(arg => !arg.startsWith('--'))
@@ -44,27 +43,28 @@ const decision = await handler(
   { agent: { session: { id: 'context-econ' } }, turn: 1, step: 1, signal: { aborted: false } },
   async () => ({ kind: 'continue', messages: [] }),
 )
-const injectionChars = (decision.messages?.[0]?.content ?? []).map(part => part.text ?? '').join('').length
+const injectionText = (decision.messages?.[0]?.content ?? []).map(part => part.text ?? '').join('')
+const injectionBytes = Buffer.byteLength(injectionText, 'utf8')
 
 const econ = economicsOf({
-  injectionChars,
-  toolChars: measured.findingsBytes,
-  rawChars: measured.rawBytes,
+  injectionBytes,
+  toolBytes: measured.findingsBytes,
+  rawBytes: measured.rawBytes,
 })
 
 if (asJson) {
-  console.log(JSON.stringify({ measured, injectionChars, economics: econ }, null, 2))
+  console.log(JSON.stringify({ measured, injectionBytes, economics: econ }, null, 2))
   process.exit(0)
 }
 
 const pct = ratio => (ratio === null ? '—' : `${Math.round(ratio * 100)}%`)
 console.log(`项目：${projectRoot}`)
-console.log(`最新 findings：${measured.findingsFile}（${measured.findingCount} 条：高 ${measured.high} / 中 ${measured.medium} / 低 ${measured.low}${measured.findingsTruncated ? '；文件超 256KB 已截断' : ''}）`)
+console.log(`最新 findings：${measured.findingsFile}（${measured.findingCount} 条：高 ${measured.high} / 中 ${measured.medium} / 低 ${measured.low}）`)
 console.log('')
-console.log('| 渠道 | 字符数 | token 粗估（÷4） | 相对注入 |')
+console.log('| 渠道 | 字节数（UTF-8） | token 量级粗估（÷4） | 注入 ÷ 该项 |')
 console.log('|---|---:|---:|---:|')
-console.log(`| A 注入（pre-step 样例 digest，上限 4000） | ${econ.injectionChars} | ${econ.injectionTokens} | 1× |`)
-console.log(`| B 工具返回（audit_findings JSON） | ${econ.toolChars ?? '—'} | ${econ.toolTokens ?? '—'} | ${pct(econ.injectionVsTool)} |`)
-console.log(`| C 直接读原文（${measured.rawFiles} 个被引源文件） | ${econ.rawChars} | ${econ.rawTokens} | ${pct(econ.injectionVsRaw)} |`)
+console.log(`| A 注入（pre-step 样例 digest，上限 4000 字节级） | ${econ.injectionBytes} | ${econ.injectionTokens} | 1× |`)
+console.log(`| B 工具返回（audit_findings JSON） | ${econ.toolBytes ?? '—'} | ${econ.toolTokens ?? '—'} | ${pct(econ.injectionVsTool)} |`)
+console.log(`| C 直接读原文（${measured.rawFiles} 个被引源文件） | ${econ.rawBytes ?? '—'} | ${econ.rawTokens ?? '—'} | ${pct(econ.injectionVsRaw)} |`)
 console.log('')
-console.log(`口径：A/B = ${econ.injectionVsTool ?? '—'}，A/C = ${econ.injectionVsRaw ?? '—'}（越小=注入越省；仅上下文成本，不含答对率）`)
+console.log(`口径：注入÷工具 = ${econ.injectionVsTool ?? '—'}，注入÷原文 = ${econ.injectionVsRaw ?? '—'}（<1 表示注入比该项省；仅上下文成本，不含答对率）`)

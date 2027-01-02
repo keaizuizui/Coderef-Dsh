@@ -1,5 +1,5 @@
 /**
- * 判定回放（replay，6.6.41 / 对标 RAGFlow ReplayEngine 的「重放 + diff」）。
+ * 判定回放（replay，6.6.41 / 对标 RAGFlow ReplayEngine 的「重放 + diff」；6.7.1 收紧）。
  *
  * 把事件日志里记录的「判定 + 输入快照」重新算一遍，与当时记录的结果比对——不一致就是
  * 行为漂移的证据（diff）。只重放**纯确定性**的判定（无 IO、无模型、无时间依赖）：
@@ -7,15 +7,27 @@
  *   - `evidence_gate`：payload `{ snapshot, state, line }`
  *       → 重算 `evaluateEvidenceGate(snapshot)` 与 `renderEvidenceGateLine(result)`，
  *         比对 `state` 与 `line`；
- *   - `inject_relevance`：payload `{ mode, latest, related }`
- *       → `mode === 'auto' && latest 非空` 时重算 `isProjectRelated(latest)`，比对 `related`；
- *         其它情况 `related` 必须为空（不适用，不参与判定）。
+ *   - `inject_relevance`：payload `{ mode, latestChars, latestSha1, related }`（6.7.1 起不落原文）
+ *       或旧格式 `{ mode, latest, related }`：
+ *       · 有原文（旧事件 / 显式 opt-in）：`mode==='auto' && latest 非空` 时重算
+ *         `isProjectRelated(latest)` 比对 `related`；其它情况 `related` 必须为 null；
+ *       · 无原文（隐私默认）：只做**结构一致性校验**——`always`/`off` 或 `latestChars===0` 时
+ *         `related` 必须为 null；`auto` 且有消息时 `related` 必须是布尔且 `latestSha1` 非空。
+ *         （不假装重算过分类器：文档写明这是结构校验。）
  *
- * 其它 kind 计 `skipped`（不认识就跳过，不假装通过）；畸形事件同样 skipped，不抛错。
+ * 识别了 kind 但缺必需字段的畸形事件 → `skipped`（不当成 checked 通过，不抛错）；
+ * 不认识的 kind → `skipped`。
  */
 
 import { evaluateEvidenceGate, renderEvidenceGateLine } from '../context/evidence-gate.js'
 import { isProjectRelated } from '../context/relevance.js'
+
+const INJECT_MODES = new Set(['auto', 'always', 'off'])
+
+/** @param {any} v */
+function isObj(v) {
+  return v !== null && typeof v === 'object' && !Array.isArray(v)
+}
 
 /**
  * @param {any[]} events
@@ -29,13 +41,17 @@ export function replayEvents(events) {
   let skipped = 0
 
   list.forEach((event, index) => {
-    if (event === null || typeof event !== 'object' || typeof event.kind !== 'string') {
+    if (!isObj(event) || typeof event.kind !== 'string') {
       skipped += 1
       return
     }
     if (event.kind === 'evidence_gate') {
+      const payload = event.payload
+      if (!isObj(payload) || !('snapshot' in payload) || typeof payload.state !== 'string' || typeof payload.line !== 'string') {
+        skipped += 1
+        return
+      }
       checked += 1
-      const payload = event.payload !== null && typeof event.payload === 'object' ? event.payload : {}
       const result = evaluateEvidenceGate(payload.snapshot)
       const line = renderEvidenceGateLine(result)
       if (result.state !== payload.state) {
@@ -47,16 +63,40 @@ export function replayEvents(events) {
       return
     }
     if (event.kind === 'inject_relevance') {
+      const payload = event.payload
+      if (!isObj(payload) || !INJECT_MODES.has(payload.mode)) {
+        skipped += 1
+        return
+      }
+      const relatedOk = payload.related === null || typeof payload.related === 'boolean'
+      const hasText = typeof payload.latest === 'string' && payload.latest.length > 0
+      const hasChars = typeof payload.latestChars === 'number' && Number.isFinite(payload.latestChars) && payload.latestChars >= 0
+      if (!relatedOk || (!hasText && !hasChars)) {
+        skipped += 1
+        return
+      }
       checked += 1
-      const payload = event.payload !== null && typeof event.payload === 'object' ? event.payload : {}
-      const mode = payload.mode === 'always' || payload.mode === 'off' ? payload.mode : 'auto'
-      const latest = typeof payload.latest === 'string' ? payload.latest : ''
-      const expectedRelated = mode === 'auto' && latest.length > 0 ? isProjectRelated(latest) : null
-      const actualRelated = payload.related === null || payload.related === undefined
-        ? null
-        : payload.related === true
-      if (actualRelated !== expectedRelated) {
-        diffs.push({ index, kind: event.kind, field: 'related', expected: expectedRelated, actual: actualRelated })
+      if (hasText) {
+        // 有原文（旧事件或显式 opt-in）：重算分类器并比对。
+        const expected = payload.mode === 'auto' ? isProjectRelated(payload.latest) : null
+        const actual = payload.related === null ? null : payload.related === true
+        if (actual !== expected) {
+          diffs.push({ index, kind: event.kind, field: 'related', expected, actual })
+        }
+        return
+      }
+      // 无原文（隐私默认）：只做结构一致性校验，不假装重算过分类器。
+      if (payload.mode !== 'auto' || payload.latestChars === 0) {
+        if (payload.related !== null) {
+          diffs.push({ index, kind: event.kind, field: 'related', expected: null, actual: payload.related })
+        }
+        return
+      }
+      if (typeof payload.related !== 'boolean') {
+        diffs.push({ index, kind: event.kind, field: 'related', expected: 'boolean', actual: payload.related })
+      }
+      if (typeof payload.latestSha1 !== 'string' || payload.latestSha1.length === 0) {
+        diffs.push({ index, kind: event.kind, field: 'latestSha1', expected: '非空 sha1', actual: payload.latestSha1 })
       }
       return
     }

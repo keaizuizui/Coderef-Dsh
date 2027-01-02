@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/banner.svg" alt="CodeRef 6.7.0 — 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单" width="100%">
+<img src="assets/banner.svg" alt="CodeRef 6.7.1 — 给编程 AI 一双确定性的眼睛，给非编程人员一张看得懂的工程体检单" width="100%">
 
 # CodeRef
 
@@ -10,7 +10,7 @@ DeepSeek Harness（dsh）的常驻代码治理插件：回合结束它自己跑�
 
 6.7.0 起收口为一份对外契约：**确定性上下文供给层**——结论与证据成对（可定位 + 指纹 + 新鲜度）、成果带血统、证据不足会明说、判定可回放（见 [docs/context-supply.md](docs/context-supply.md)）。
 
-<a href="CHANGELOG.md"><img alt="version" src="https://img.shields.io/badge/version-6.7.0-1d4ed8"></a>
+<a href="CHANGELOG.md"><img alt="version" src="https://img.shields.io/badge/version-6.7.1-1d4ed8"></a>
 <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-LicenseRef--CodeRef--DSH-64748b"></a>
 <img alt="dsh engines" src="https://img.shields.io/badge/dsh_engines-0.2.3_~_0.4.0--rc.2-7c3aed">
 <img alt="node" src="https://img.shields.io/badge/Node-24-339933">
@@ -316,13 +316,13 @@ node scripts/install-skills.mjs --force      # 覆盖本地改动，先备份成
 ## 可靠性
 
 - **工具面**：模型可见 **66 条**工具 = 60 条内核声明（`KERNEL_TOOL_SPECS` 实测）+ 6 条宿主侧工具；开启治理阶段门后 67 条。可选 `toolPolicy`：`full`（默认，全部工具不变）/ `core`（只暴露核心 14 条）/ `auto`（开了治理闭环或配了角色 → full，否则 core）；`writing` 方向仍为 0 条（6.6.38）。
-- **测试基线（6.7.0）**：内核 `pytest` **1097 项通过 / 32 项跳过**（1 项 Windows 本机路径分隔符既有失败）；宿主侧 **197 个测试文件、3212 项断言通过**（4 项 Windows 本机既有失败与基线一致）；UI 侧 **23 个测试文件**；发布前全链路自检（doctor）通过。数字随版本变化，以当次输出为准。
+- **测试基线（6.7.1）**：内核 `pytest` **1097 项通过 / 32 项跳过**（1 项 Windows 本机路径分隔符既有失败）；宿主侧 **197 个测试文件、3221 项断言通过**（4 项 Windows 本机既有失败与基线一致）；UI 侧 **23 个测试文件**；发布前全链路自检（doctor）通过。数字随版本变化，以当次输出为准。
 - **诚实门**：两类情况判 **FAIL 而非警告**——① 空跑（0 条发现却说「项目健康」）② 假绿（断言形同虚设）。缺基线时打 `SKIP` 并写明缺什么，不伪装 `PASS`。
 - **失败可追溯**：
   - 守卫拒绝全部落 `.coderef/audit_log/dsh-guard.jsonl`（规则号、标的、判据、出路）；
   - 论断带**证据指纹**（被引用文件的 `sha256`，三态：current / stale / unproven），文件一改旧结论自动标过期；人话报告与架构身份证据引用按「结论—证据成对」渲染：定位附 8 位短指纹 + 新鲜度（`fresh` / `stale` / `missing` / `unproven`），无定位的标「未定位，只作线索」（6.6.36）；成果清单每项附 `provenance`（生成方 / 产物文件短指纹 / 是否过期，判不了写 `unknown`，6.6.39）；
   - **证据门槛与熔断（6.6.37）**：审计没跑过 / 数据过期 / 发现全无定位时注入一行 `[证据不足]`（缺什么 + 下一步 `coderef_audit`，不编结论、不沉默），其余状态不打扰；门槛数据源连续失败 3 次熔断跳过 60 秒（冷却到期放 1 个探针），失败保旧行为、不丢证据；
-  - **可回放的事件日志（6.6.41）**：pre-step 的「相关性门 / 证据门槛」把输入快照与判定只追加到 `.coderef/audit_log/events-YYYYMMDD.jsonl`（按天、按大小滚动）；`node scripts/replay-events.mjs <项目根>` 用当前代码重算并 diff——不一致即行为漂移（退出码 1），一致退出 0；
+  - **可回放的事件日志（6.6.41 / 6.7.1 收紧）**：pre-step 的「相关性门 / 证据门槛」判定只追加到 `.coderef/dsh/events/events-YYYYMMDD.jsonl`（按天、按数值序号滚动；不再写入 `audit_log/`，避免被 metrics 当审计记录）；默认**不落用户消息原文**（只记长度 + sha1 + 判定）；`node scripts/replay-events.mjs <项目根>` 用当前代码重算并 diff——不一致即行为漂移（退出码 1），一致退出 0；
   - 评分卡带**口径指纹**（`criteria_digest`），口径变了旧分数标「按旧口径、需重算」；
   - 人的签字必须来自确认门记录的 `answeredBy`，未接入确认门明确拒绝；
   - `docs-claims.json` 里每条「已做到」都挂了证据文件 + 必须包含的字符串，对不上测试直接判「不可信声明」；
@@ -350,7 +350,7 @@ node scripts/install-skills.mjs --force      # 覆盖本地改动，先备份成
 
 ## 为什么从 MCP 换到常驻插件
 
-> **当前版本 6.7.0。** 5.X 已于 2026-11-16 封板，最终版 5.21.22；5.X 的公开仓在 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
+> **当前版本 6.7.1。** 5.X 已于 2026-11-16 封板，最终版 5.21.22；5.X 的公开仓在 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)。
 
 5.X 对真实大型遗留工程做了完整实测，暴露出三条**交付形态本身**的限制——修代码修不掉：
 

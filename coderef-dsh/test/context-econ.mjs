@@ -41,7 +41,7 @@ function put(root, rel, content) {
 
 console.log('\n# 1. 估算与比值（纯函数）')
 
-await check('estimateTokens：4 字符 ≈ 1 token；非法输入 → null', () => {
+await check('estimateTokens：4 字节 ≈ 1 token（量级粗估）；非法输入 → null', () => {
   assert.equal(estimateTokens(0), 0)
   assert.equal(estimateTokens(8), 2)
   assert.equal(estimateTokens(7), 2)
@@ -50,8 +50,11 @@ await check('estimateTokens：4 字符 ≈ 1 token；非法输入 → null', () 
   assert.equal(estimateTokens('12'), null)
 })
 
-await check('economicsOf：三路成本与比值（注入 ÷ 工具 / 注入 ÷ 原文）', () => {
-  const r = economicsOf({ injectionChars: 400, toolChars: 2000, rawChars: 8000 })
+await check('economicsOf：三路字节成本与比值（注入 ÷ 工具 / 注入 ÷ 原文），三路同一单位', () => {
+  const r = economicsOf({ injectionBytes: 400, toolBytes: 2000, rawBytes: 8000 })
+  assert.equal(r.injectionBytes, 400)
+  assert.equal(r.toolBytes, 2000)
+  assert.equal(r.rawBytes, 8000)
   assert.equal(r.injectionTokens, 100)
   assert.equal(r.toolTokens, 500)
   assert.equal(r.rawTokens, 2000)
@@ -60,17 +63,17 @@ await check('economicsOf：三路成本与比值（注入 ÷ 工具 / 注入 ÷ 
 })
 
 await check('economicsOf：分母缺失/为 0 → null；非数字/负数按缺失处理（不编比值）', () => {
-  const zero = economicsOf({ injectionChars: 100, toolChars: 0, rawChars: 500 })
+  const zero = economicsOf({ injectionBytes: 100, toolBytes: 0, rawBytes: 500 })
   assert.equal(zero.injectionVsTool, null)
   assert.equal(zero.injectionVsRaw, 0.2)
   const nothing = economicsOf({})
   assert.deepEqual(
-    { a: nothing.injectionChars, b: nothing.toolChars, c: nothing.rawChars, r1: nothing.injectionVsTool, r2: nothing.injectionVsRaw },
+    { a: nothing.injectionBytes, b: nothing.toolBytes, c: nothing.rawBytes, r1: nothing.injectionVsTool, r2: nothing.injectionVsRaw },
     { a: null, b: null, c: null, r1: null, r2: null },
   )
-  const bad = economicsOf({ injectionChars: -5, toolChars: 'x', rawChars: 10 })
-  assert.equal(bad.injectionChars, null)
-  assert.equal(bad.toolChars, null)
+  const bad = economicsOf({ injectionBytes: -5, toolBytes: 'x', rawBytes: 10 })
+  assert.equal(bad.injectionBytes, null)
+  assert.equal(bad.toolBytes, null)
   assert.equal(bad.injectionVsRaw, null)
 })
 
@@ -93,7 +96,8 @@ await check('兼容顶层数组 findings：计数、JSON 字节、被引源文�
   assert.equal(m.high, 1)
   assert.equal(m.medium, 1)
   assert.equal(m.low, 2, 'low + info 归到低优先（info 不算中高）')
-  assert.equal(m.findingsBytes, json.length)
+  assert.equal(m.findingsBytes, Buffer.byteLength(json, 'utf8'), 'findingsBytes 必须是 UTF-8 字节数（含中文时 > 字符串长度）')
+  assert.notEqual(m.findingsBytes, json.length, '夹具含中文：字节数应大于 UTF-16 码元数，防止回退成 text.length')
   assert.equal(m.rawFiles, 2, '同一文件出现两次只算一个')
   assert.equal(m.rawBytes, 150)
   assert.deepEqual(m.rawFileList.map(f => f.path).sort(), ['src/a.js', 'src/b.js'])
@@ -117,6 +121,21 @@ await check('兼容 {findings:[...]} 形状；根外路径（../）与不存在�
   assert.equal(m.rawBytes, 30)
   assert.deepEqual(m.rawFileList.map(f => f.path), ['src/real.js'])
   assert.match(m.findingsFile, /^\.coderef\/audit_findings_x\.json$/)
+})
+
+await check('超过 256KB 上限 / 非法 JSON → ok:false 且说明原因（不静默报 0）', () => {
+  const bigRoot = makeTemp('coderef-econ-big-')
+  put(bigRoot, '.coderef/audit_findings_big.json', JSON.stringify([{ severity: 'high', desc: 'x'.repeat(300 * 1024) }]))
+  put(bigRoot, 'a.js', 'a')
+  const big = measureProject(bigRoot)
+  assert.equal(big.ok, false, '超过读数上限不得返回 ok:true + findingCount:0')
+  assert.match(big.reason, /超过.*上限|未计量/)
+
+  const badRoot = makeTemp('coderef-econ-badjson-')
+  put(badRoot, '.coderef/audit_findings_bad.json', '{not-json')
+  const bad = measureProject(badRoot)
+  assert.equal(bad.ok, false)
+  assert.match(bad.reason, /JSON/)
 })
 
 await check('取 mtime 最新的 findings；没有 .coderef 或没有 findings → ok:false 且说清原因', () => {
@@ -144,19 +163,19 @@ await check('取 mtime 最新的 findings；没有 .coderef 或没有 findings �
 
 console.log('\n# 3. CLI（scripts/context-econ.mjs）')
 
-await check('--json：样例注入来自真实 pre-step 装配（字符数 > 0），三路比值与输出一致', () => {
+await check('--json：样例注入来自真实 pre-step 装配（字节数 > 0），三路同单位、比值与输出一致', () => {
   const root = makeTemp('coderef-econ-cli-')
   put(root, 'src/a.js', 'a'.repeat(80))
-  put(root, '.coderef/audit_findings_1.json', JSON.stringify([{ severity: 'high', file_path: 'src/a.js' }]))
+  put(root, '.coderef/audit_findings_1.json', JSON.stringify([{ severity: 'high', file_path: 'src/a.js', title: '审计标题' }]))
   const r = spawnSync(process.execPath, [SCRIPT, root, '--json'], { encoding: 'utf8' })
   assert.equal(r.status, 0, r.stderr)
   const out = JSON.parse(r.stdout)
   assert.equal(out.measured.ok, true)
-  assert.ok(out.injectionChars > 0, '注入字符数应为正数')
-  assert.equal(out.economics.injectionChars, out.injectionChars)
-  assert.equal(out.economics.toolChars, out.measured.findingsBytes)
-  assert.equal(out.economics.rawChars, out.measured.rawBytes)
-  assert.equal(out.economics.injectionVsRaw, Math.round((out.injectionChars / out.measured.rawBytes) * 100) / 100)
+  assert.ok(out.injectionBytes > 0, '注入字节数应为正数')
+  assert.equal(out.economics.injectionBytes, out.injectionBytes)
+  assert.equal(out.economics.toolBytes, out.measured.findingsBytes)
+  assert.equal(out.economics.rawBytes, out.measured.rawBytes)
+  assert.equal(out.economics.injectionVsRaw, Math.round((out.injectionBytes / out.measured.rawBytes) * 100) / 100)
 })
 
 await check('没有审计数据：退出码 2，stderr 说明原因（不打印假数字）', () => {
