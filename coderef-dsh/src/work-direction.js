@@ -97,6 +97,8 @@ export function createWorkDirectionGate({ ctx, options = {}, log } = {}) {
   let boundService
   /** @type {Function|null} */
   let boundServiceUnsub = null
+  // 是否正处在服务自己的 onChange 通知回调里（防止代理对象在通知期间被反复重订）。
+  let inServiceNotify = false
   /**
    * 工具暴露策略：`(name) => boolean`；null=全部工具（默认，旧行为）。只作用于工具，不改守卫。
    */
@@ -140,11 +142,32 @@ export function createWorkDirectionGate({ ctx, options = {}, log } = {}) {
   }
 
   /**
+   * 两个服务对象是否只是「方法身份相同」的代理（同一目标的不同代理）。
+   * 只用于通知回调期间的防抖判断（见 bindService 的 6.7.3 说明）。
+   * @param {any} a
+   * @param {any} b
+   * @returns {boolean}
+   */
+  function sameServiceMethods(a, b) {
+    if (a === null || a === undefined || b === null || b === undefined) return false
+    if (typeof a !== 'object' || typeof b !== 'object') return false
+    return a.get === b.get && a.onChange === b.onChange && a.isProgramming === b.isProgramming
+  }
+
+  /**
    * 订阅服务自身的 onChange（每个服务只订一次；回调里的异常不外溢）。
    * @param {any} service
    */
   function bindService(service) {
     if (isSameService(service, boundService)) {
+      boundService = service
+      return
+    }
+    // 6.7.3（review 修复）：宿主每次 ctx.get 返回新代理（方法身份相同）时，如果正处在
+    // 服务自己的 onChange 回调里，就先不重订——在「遍历活监听集合」的宿主上，退订 + 重订
+    // 会把新监听插进正在遍历的集合里，可能无限循环 / 卡死方向切换。回调结束后的正常
+    // sync（下一轮 pre-step 入口等）再退旧订新。
+    if (inServiceNotify && sameServiceMethods(service, boundService)) {
       boundService = service
       return
     }
@@ -156,7 +179,12 @@ export function createWorkDirectionGate({ ctx, options = {}, log } = {}) {
     if (typeof service?.onChange !== 'function') return
     try {
       const off = service.onChange(() => {
-        try { sync() } catch { /* 监听回调异常绝不回抛给宿主 */ }
+        inServiceNotify = true
+        try {
+          sync()
+        } catch { /* 监听回调异常绝不回抛给宿主 */ } finally {
+          inServiceNotify = false
+        }
       })
       if (typeof off === 'function') boundServiceUnsub = off
     } catch (error) {

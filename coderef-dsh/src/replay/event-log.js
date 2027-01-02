@@ -98,18 +98,40 @@ function readTail(abs, maxBytes = TAIL_BYTES) {
   }
 }
 
-/** 读文件最后一条可解析事件的 seq（只看尾部）；读不到/坏行 → 0。 */
-function lastSeqOf(abs) {
-  const tail = readTail(abs)
-  if (tail.length === 0) return 0
-  const lines = tail.split('\n')
+/** 从一段文本里找最后一条带 seq 的可解析记录；找不到返回 null。 */
+function seqFromText(text) {
+  const lines = text.split('\n')
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const trimmed = lines[i].trim()
     if (trimmed.length === 0) continue
     try {
       const parsed = JSON.parse(trimmed)
-      if (Number.isFinite(parsed?.seq)) return Math.trunc(parsed.seq)
+      // seq 只认非负整数（-0 / 负数 / 小数都当坏值跳过，避免把序号带歪）。
+      if (Number.isInteger(parsed?.seq) && parsed.seq >= 0) return parsed.seq
     } catch { /* 尾部第一行可能是半行，继续往前试 */ }
+  }
+  return null
+}
+
+/**
+ * 读文件最后一条可解析事件的 seq；空文件/读不到 → 0。
+ * 6.7.3（review 修复）：先只读尾部 16KB；若尾部没有完整记录（例如单条事件本身 >16KB），
+ * 再退回整文件读一次找回 seq——**不能**因为尾部没找到就从 1 重启序号。
+ */
+function lastSeqOf(abs) {
+  const tail = readTail(abs)
+  if (tail.length > 0) {
+    const fromTail = seqFromText(tail)
+    if (fromTail !== null) return fromTail
+    // 尾部没有完整记录：冷路径，整文件找一次。
+    let full = ''
+    try {
+      full = readFileSync(abs, 'utf8')
+    } catch {
+      return 0
+    }
+    const fromFull = seqFromText(full)
+    return fromFull === null ? 0 : fromFull
   }
   return 0
 }
@@ -191,6 +213,11 @@ export function appendEvent({ dir, event, now = Date.now(), maxBytes = DEFAULT_M
     bytes = Buffer.byteLength(line, 'utf8')
   }
   appendFileSync(file, line, 'utf8')
+  // 缓存上限 64 条（按 dir+日期）：跨很多天不清理会缓慢涨；超限淘汰最早的一条。
+  if (!appendCache.has(cacheKey) && appendCache.size >= 64) {
+    const oldest = appendCache.keys().next().value
+    appendCache.delete(oldest)
+  }
   appendCache.set(cacheKey, { index, file, size: baseSize + bytes, seq })
   return { ...record, file }
 }

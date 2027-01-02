@@ -335,4 +335,42 @@ await check('宿主 register 不返回 disposer：停用时不谎报「已注销
   gate.close()
 })
 
+/** 活监听集合：通知时直接遍历 Set（若回调里退订+重订，新监听会被继续访问 → 死循环）。 */
+class LiveSvc {
+  constructor(dir) { this.dir = dir; this.listeners = new Set() }
+  get() { return this.dir }
+  onChange(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn) }
+  set(next) {
+    this.dir = next
+    let guard = 0
+    for (const fn of this.listeners) {
+      if (++guard > 50) throw new Error('onChange dispatch loop：通知期间被反复重订')
+      fn()
+    }
+  }
+}
+
+await check('代理对象 + 活监听集合：每次 ctx.get 新代理时切换方向，不会无限重订/卡死', () => {
+  const state = { tools: new Map(), guards: [] }
+  const backing = new LiveSvc('coding')
+  const ctx = {
+    tools: {
+      register(def) { state.tools.set(def.name, def); return () => { if (state.tools.get(def.name) === def) state.tools.delete(def.name) } },
+      guard(fn) { state.guards.push(fn); return () => { const i = state.guards.indexOf(fn); if (i >= 0) state.guards.splice(i, 1) } },
+    },
+    get: name => (name === WORK_DIRECTION_SERVICE ? new Proxy(backing, {}) : undefined),
+  }
+  const gate = createWorkDirectionGate({ ctx, options: {}, log: quietLog })
+  gate.sync()
+  gate.registerTool(toolDef('coderef_audit'))
+  assert.equal(backing.listeners.size, 1)
+  backing.set('writing')
+  assert.equal(state.tools.size, 0, '方向切到 writing 生效（且通知没有死循环）')
+  assert.equal(backing.listeners.size, 1, '通知期间不产生重复订阅')
+  backing.set('coding')
+  assert.equal(state.tools.size, 1)
+  gate.sync()
+  assert.equal(backing.listeners.size, 1, '正常 sync 后也仍只有一份订阅')
+})
+
 console.log(`\n${passed} checks passed`)

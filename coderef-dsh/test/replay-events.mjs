@@ -93,6 +93,20 @@ await check('滚动：写到数值最大序号文件；放不下才新开 -2（s
   assert.equal(readEventFiles(files).events.length, 4)
 })
 
+await check('单条事件大于 16KB 尾部窗口：冷启动仍能从整文件找回 seq，不把序号重置为 1', () => {
+  const dir = makeTemp('coderef-events-bigrec-')
+  const now = Date.UTC(2026, 11, 31, 10, 0, 0)
+  // 直接写一条超大事件（>16KB）模拟「文件里只有一条大记录，尾部 16KB 看不到完整 JSON」。
+  const big = { seq: 1, ts: now, kind: 'big', payload: { text: 'x'.repeat(20 * 1024) } }
+  const file = join(dir, 'events-20261231.jsonl')
+  writeFileSync(file, `${JSON.stringify(big)}\n`, 'utf8')
+  // 新 dir 不在 append 缓存里 → 冷启动走 lastSeqOf（尾部 16KB 找不到完整行 → 回退整文件读）。
+  const next = appendEvent({ dir, event: { kind: 'after-big' }, now })
+  assert.equal(next.seq, 2, '不能因为尾部窗口截断就把 seq 重置为 1')
+  const lines = readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  assert.deepEqual(lines.map(e => e.seq), [1, 2])
+})
+
 await check('listEventFiles：按（日期，数值序号）排序（-10 在 -2 后、滚动文件在主文件后）；event 不能覆盖 seq/ts', () => {
   const dir = makeTemp('coderef-events-sort-')
   for (const n of ['events-20261231.jsonl', 'events-20261231-2.jsonl', 'events-20261231-10.jsonl', 'events-20261230.jsonl']) {
@@ -150,10 +164,16 @@ await check('inject_relevance：auto + 有消息时重算 related；无关/相�
   const r = replayEvents([tampered])
   assert.equal(r.mismatched, 1)
   assert.equal(r.diffs[0].field, 'related')
-  // 不适用：缺消息（related 应为 null）；always/off 不判
-  assert.equal(replayEvents([{ kind: 'inject_relevance', payload: { mode: 'auto', latest: '', related: null } }]).mismatched, 0)
-  assert.equal(replayEvents([{ kind: 'inject_relevance', payload: { mode: 'always', latest: '随便', related: null } }]).mismatched, 0)
+  // 旧格式带 latest（含空串）：仍要重放，不当成 skipped（6.7.3）
+  const emptyLegacy = replayEvents([{ kind: 'inject_relevance', payload: { mode: 'auto', latest: '', related: null } }])
+  assert.equal(emptyLegacy.checked, 1, '空 latest 的旧事件应计 checked')
+  assert.equal(emptyLegacy.skipped, 0)
+  assert.equal(emptyLegacy.mismatched, 0)
+  const alwaysLegacy = replayEvents([{ kind: 'inject_relevance', payload: { mode: 'always', latest: '随便', related: null } }])
+  assert.equal(alwaysLegacy.checked, 1)
+  assert.equal(alwaysLegacy.mismatched, 0)
   assert.equal(replayEvents([{ kind: 'inject_relevance', payload: { mode: 'always', latest: '随便', related: true } }]).mismatched, 1, 'always 下 related 应为 null')
+  assert.equal(replayEvents([{ kind: 'inject_relevance', payload: { mode: 'auto', latest: '', related: true } }]).mismatched, 1, '空 latest 时 related 应为 null')
 })
 
 await check('不认识的 kind / 畸形事件 → skipped（不假装通过、不抛错）', () => {

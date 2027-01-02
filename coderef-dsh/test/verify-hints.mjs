@@ -56,13 +56,14 @@ await check('AGENT-SEC-11/25/26/70 → boundary（阈值本身与两侧值各跑
   }
 })
 
-await check('注入 / 执行 / 路径穿越类 → hostile-input（特殊字符输入被当数据而非命令）', () => {
-  for (const id of ['AGENT-SEC-PT', 'AGENT-SEC-36', 'AGENT-SEC-37', 'AGENT-SEC-60', 'AGENT-SEC-LMEXEC', 'AGENT-SEC-07']) {
+await check('注入 / 执行 / 路径穿越 / 反序列化类 → hostile-input；SSRF（64）不误归（6.7.3）', () => {
+  for (const id of ['AGENT-SEC-PT', 'AGENT-SEC-36', 'AGENT-SEC-37', 'AGENT-SEC-60', 'AGENT-SEC-LMEXEC', 'AGENT-SEC-07', 'AGENT-SEC-62', 'AGENT-SEC-31']) {
     const info = verifyHintInfo(id)
     assert.equal(info?.check, 'hostile-input', `${id} 应命中 hostile-input`)
     assert.match(info.hint, /特殊字符/)
     assert.match(info.hint, /不是命令/)
   }
+  assert.equal(verifyHintInfo('AGENT-SEC-64'), null, 'SSRF 的验证不是「特殊字符输入」，宁缺勿编')
 })
 
 await check('五个检查类都至少有一个规则号命中（无空类）', () => {

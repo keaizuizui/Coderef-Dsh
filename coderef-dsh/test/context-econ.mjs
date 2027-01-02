@@ -7,7 +7,8 @@
  *   - measureProject：读最新 audit_findings_*.json，兼容数组与 {findings}；统计被引源文件字节；
  *     根外路径/不存在文件不计入；没有 findings → ok:false 且说清原因（不编数字）；
  *   - CLI `scripts/context-econ.mjs --json`：走真实 pre-step 装配出样例注入，输出的
- *     injectionChars 与文本一致，三路比值自洽；无审计数据时退出码 2。
+ *     injectionBytes 与文本字节一致，三路比值自洽；无审计数据时退出码 2。
+ *   - 配对 A/B（6.7.2）：summarizePairedAb 与 --pairs CLI 汇总（只统计，不声称结果）。
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -215,6 +216,31 @@ await check('summarizePairedAb：配对差 = A − B；均值/中位数/通过�
   assert.equal(s.pass.diff, 0)
 })
 
+await check('summarizePairedAb：通过率差值先算再取整（2/3 vs 1/3 → 0.33，不是 0.67−0.33=0.34）', () => {
+  const pairs = [
+    { A: { passed: true }, B: { passed: true } },
+    { A: { passed: true }, B: { passed: false } },
+    { A: { passed: false }, B: { passed: false } },
+  ]
+  const s = summarizePairedAb(pairs)
+  assert.equal(s.pass.aRate, 0.67)
+  assert.equal(s.pass.bRate, 0.33)
+  assert.equal(s.pass.diff, 0.33, '差值应先算 (2-1)/3=0.333… 再四舍五入')
+})
+
+await check('summarizePairedAb：数组形 A/B 计 dropped；负数指标不计入（不污染均值）', () => {
+  const s = summarizePairedAb([
+    { A: [], B: {} },
+    { A: { ms: -5 }, B: { ms: 10 } },
+    { A: { ms: 10 }, B: { ms: 20 } },
+  ])
+  assert.equal(s.total, 3)
+  assert.equal(s.valid, 2)
+  assert.equal(s.dropped, 1, 'A 是数组 → 不算有效对')
+  assert.equal(s.metrics.ms.n, 1, '负数 ms 的那对不进入该指标')
+  assert.equal(s.metrics.ms.meanDiff, -10)
+})
+
 await check('summarizePairedAb：空输入/全无效 → 计数 0、均值 null（不编数）', () => {
   for (const input of [[], null, [null, 42, {}]]) {
     const s = summarizePairedAb(input)
@@ -244,12 +270,21 @@ await check('CLI --pairs：输出汇总（表 / --json 可机读）；缺文件�
   assert.equal(table.status, 0)
   assert.match(table.stdout, /配对 A\/B 汇总/)
   assert.match(table.stdout, /功能通过/)
+  // 6.7.3：等号写法 --pairs=<file> 也要识别（不能落到默认模式去量 cwd）。
+  const eq = spawnSync(process.execPath, [SCRIPT, `--pairs=${pairsFile}`, '--json'], { encoding: 'utf8' })
+  assert.equal(eq.status, 0, eq.stderr)
+  assert.equal(JSON.parse(eq.stdout).total, 2)
 
   const missingArg = spawnSync(process.execPath, [SCRIPT, '--pairs'], { encoding: 'utf8' })
   assert.equal(missingArg.status, 2)
   const badFile = spawnSync(process.execPath, [SCRIPT, '--pairs', join(makeTemp('coderef-econ-pairs-bad-'), 'nope.json')], { encoding: 'utf8' })
   assert.equal(badFile.status, 2)
   assert.match(badFile.stderr, /context-econ:/)
+  const notArray = join(makeTemp('coderef-econ-pairs-obj-'), 'obj.json')
+  writeFileSync(notArray, JSON.stringify({ A: {}, B: {} }), 'utf8')
+  const obj = spawnSync(process.execPath, [SCRIPT, '--pairs', notArray], { encoding: 'utf8' })
+  assert.equal(obj.status, 2)
+  assert.match(obj.stderr, /JSON 数组/)
 })
 
 console.log(`\n${passed} checks passed`)

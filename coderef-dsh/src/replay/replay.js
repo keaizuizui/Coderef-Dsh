@@ -69,16 +69,18 @@ export function replayEvents(events) {
         return
       }
       const relatedOk = payload.related === null || typeof payload.related === 'boolean'
-      const hasText = typeof payload.latest === 'string' && payload.latest.length > 0
+      // 旧格式：带字符串 `latest`（哪怕空串）——「没有用户消息」的旧事件也要能重放（6.7.3）。
+      const hasLegacyLatest = typeof payload.latest === 'string'
       const hasChars = typeof payload.latestChars === 'number' && Number.isFinite(payload.latestChars) && payload.latestChars >= 0
-      if (!relatedOk || (!hasText && !hasChars)) {
+      if (!relatedOk || (!hasLegacyLatest && !hasChars)) {
         skipped += 1
         return
       }
       checked += 1
-      if (hasText) {
-        // 有原文（旧事件或显式 opt-in）：重算分类器并比对。
-        const expected = payload.mode === 'auto' ? isProjectRelated(payload.latest) : null
+      if (hasLegacyLatest) {
+        // 有原文（旧事件或显式 opt-in）：重算分类器并比对；空串 → 期望 related 为 null。
+        const latest = payload.latest
+        const expected = payload.mode === 'auto' && latest.length > 0 ? isProjectRelated(latest) : null
         const actual = payload.related === null ? null : payload.related === true
         if (actual !== expected) {
           diffs.push({ index, kind: event.kind, field: 'related', expected, actual })

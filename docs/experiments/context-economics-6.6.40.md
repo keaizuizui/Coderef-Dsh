@@ -25,7 +25,7 @@ node scripts/context-econ.mjs <项目根> --json   # 机器可读
 ```
 
 - 没有 `.coderef/audit_findings_*.json` 时退出码 2，并说明「还没跑过审计」——不打印假数字。
-- 度量代码在 `src/report/context-econ.js`（`measureProject` / `economicsOf` / `estimateTokens`），测试 `test/context-econ.mjs`（8 项）。
+- 度量代码在 `src/report/context-econ.js`（`measureProject` / `economicsOf` / `estimateTokens` / `summarizePairedAb`），测试 `test/context-econ.mjs`（13 项）。
 
 ## 三、本轮实测（示例夹具）
 
@@ -72,7 +72,7 @@ node scripts/context-econ.mjs --pairs pairs.json --json   # 机器可读
 
 ### 4.4 判读与局限
 - 局限声明：样本小、单模型、单仓库 → 只作方向性证据，不宣称统计显著。
-- 判读：若 B 组正确率不降而 A 组 token 更低 → 支持「常驻注入」；若 A 组正确率下降 → 回头调门槛 / 裁剪而不是硬吹。
+- 判读：若 **A 组正确率不低于 B 组**、且 A 组 token 更低 → 支持「常驻注入」；若 A 组正确率下降（低于 B 组）→ 回头调门槛 / 裁剪而不是硬吹。
 - 不引用外部自报数字（如他方 benchmark）当预期。
 
 ## 五、对标备注（不引用为自身结论）

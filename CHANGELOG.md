@@ -1,10 +1,24 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.7.2** ｜ 判定层：**CodeRef 6.7.2** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.7.3** ｜ 判定层：**CodeRef 6.7.3** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
+
+## 6.7.3 更新（对今天新设计的 review 修复：回放边界 / 相关性词表 / 代理重订 / 配对取整）
+
+对 6.7.1 + 6.7.2 做了一轮 review（本地自审 + 独立 review agent + WSL CodeRabbit 9 条），修复如下：
+
+- **代理对象 + 活监听集合死循环（major）**：`work-direction.js` 在服务的 `onChange` 通知回调里若读到「新代理」（方法身份相同）不再退订 + 重订（某些宿主直接遍历活 Set，重订会被反复访问造成死循环 / 卡死方向切换）；回调结束后的正常 sync 再退旧订新。补 LiveSvc 测试。
+- **回放边界**：`replay/event-log.js` 冷启动取 seq 时，若尾部 16KB 没有完整记录（单条事件 >16KB）回退整文件找回 seq，不把序号重置为 1；`replay/replay.js` 旧格式 `latest: ''` 事件仍计 `checked` 重放（期望 related=null），不 skipped。
+- **相关性词表**：补回「人话报告」短语（「报告」收窄后，「生成人话报告 / 打开人话报告」会误判无关）。
+- **成果血统**：intent provenance 名单对齐 `collectIntent` 的取文件规则（排除点开头的隐藏文件、`.json` 大小写不敏感、localeCompare 排序），不再把隐藏文件当规则文件。
+- **配对 A/B**：通过率差改为先算 `(aPassed−bPassed)/n` 再取整（避免 0.67−0.33=0.34 的二次舍入误差）；`--pairs` 传非数组 JSON 明确报错退出 2。
+- **文档口径**：README / `audit-agent.md` §10 写明「`evidence_gate` 完整重算；`inject_relevance` 默认无原文只做结构自洽校验、带原文才重算分类」；`docs/experiments/...md` §4.4 判读条件改为「A 组正确率不低于 B 组且 token 更低 → 支持注入」。
+- **规则评审纪律（astra ④ 采纳）**：`skills/coderef/references/rules.md`「可转正候选」增加「必须带正 / 反例夹具（`testedOn` 测试同时断言命中与不命中）；缺夹具不给转正」；同步 `skills/manifest.json` 的哈希。
+- **review 追加修复（agent + 自审）**：`--pairs=<file>` 等号写法也可用（不再落到默认模式量 cwd）；`summarizePairedAb` 只把「A/B 都是普通对象」计有效对（数组形 A/B 计 dropped），负数指标不进均值；`verify-hints` 去掉误归的 `AGENT-SEC-64`（SSRF 的验证不是特殊字符输入）、补同族 23/31/32/62；`relevanceEventKey` 改为 onEvent 成功后才记 key（写失败下一 step 重试）；event-log seq 只认非负整数、appendCache 上限 64 条；文档口径收紧——报告侧「怎么验」当前实际覆盖 `AGENT-SEC` 边界 / 注入两族，`PARAM-*` / `CHANGE-*` 映射属守卫码（README / context-supply / coderef-dsh README 同步）；docs 里 context-econ 测试项数与注释同步。
+- 回归：宿主 198 个测试文件、3240 项断言通过（4 项 Windows 既有失败与基线一致）；UI 23 未变；内核未改；doctor 通过。
 
 ## 6.7.2 更新（astra-playbook 借鉴落地：finding「怎么验」一行 + 配对 A/B 协议）
 

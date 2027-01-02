@@ -601,14 +601,15 @@ export function createPreStepHandler({ intentSet, maxBytes, oncePerTurn, trace, 
           const latestSha1 = latest.length > 0 ? createHash('sha1').update(latest, 'utf8').digest('hex') : ''
           const key = `${String(payload.turn ?? '')}\u0000${latestSha1}\u0000${String(related)}`
           if (relevanceEventKey.get(session) !== key) {
-            relevanceEventKey.set(session, key)
             try {
               onEvent({
                 kind: 'inject_relevance',
                 session,
                 payload: { mode, latestChars: latest.length, latestSha1, related },
               })
-            } catch { /* 记录失败忽略 */ }
+              // 写成功后才记 key：写失败下一 step 还能重试（不会静默丢事件）。
+              relevanceEventKey.set(session, key)
+            } catch { /* 记录失败忽略；不记 key */ }
           }
         }
         if (related === false) return decision

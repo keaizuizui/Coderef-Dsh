@@ -66,6 +66,10 @@ put(root, '.coderef/arch/identity.json', '{"identity":[]}', 1700000070)
 put(root, '.coderef/dream/DREAM.md', '# dream\n', 1700000080)
 const intentJson = '{"id":"L0-0001","tier":"L0","status":"confirmed","title":"t"}'
 put(root, 'intent/RULE-1.json', intentJson, 1700000090)
+// 点开头的文件：collectIntent 不读，血统也不能把它们当规则文件（6.7.3）。
+put(root, 'intent/.aaa.json', '{"id":"HIDDEN-A"}', 1700000091)
+put(root, 'intent/.bbb.json', '{"id":"HIDDEN-B"}', 1700000092)
+put(root, 'intent/.ccc.json', '{"id":"HIDDEN-C"}', 1700000093)
 
 const collected = collectArtifacts({ projectRoot: root })
 const byId = Object.fromEntries(collected.artifacts.map(a => [a.id, a]))

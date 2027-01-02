@@ -25,9 +25,11 @@ const args = process.argv.slice(2)
 const asJson = args.includes('--json')
 
 // 配对 A/B 汇总模式（6.7.2）：只做统计，不声称任何结果；见 docs/experiments/context-economics-6.6.40.md §四。
-const pairsIdx = args.indexOf('--pairs')
-if (pairsIdx >= 0) {
-  const pairsPath = args[pairsIdx + 1]
+// 同时支持 `--pairs <file>` 与 `--pairs=<file>` 两种写法（6.7.3）。
+const pairsEq = args.find(arg => arg.startsWith('--pairs='))
+const pairsIdx = pairsEq ? -1 : args.indexOf('--pairs')
+if (pairsEq || pairsIdx >= 0) {
+  const pairsPath = pairsEq ? pairsEq.slice('--pairs='.length) : args[pairsIdx + 1]
   if (!pairsPath || pairsPath.startsWith('--')) {
     console.error('context-econ: --pairs 需要一个 JSON 文件（配对数组：[{ A: {...}, B: {...} }, ...]）')
     process.exit(2)
@@ -37,6 +39,10 @@ if (pairsIdx >= 0) {
     pairs = JSON.parse(readFileSync(pairsPath, 'utf8'))
   } catch (error) {
     console.error(`context-econ: 读不了配对文件 ${pairsPath}：${String(error?.message ?? error)}`)
+    process.exit(2)
+  }
+  if (!Array.isArray(pairs)) {
+    console.error(`context-econ: 配对文件必须是 JSON 数组（[{ A: {...}, B: {...} }, ...]），收到 ${typeof pairs}`)
     process.exit(2)
   }
   const summary = summarizePairedAb(pairs)

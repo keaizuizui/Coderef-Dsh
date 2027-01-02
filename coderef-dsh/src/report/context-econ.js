@@ -237,9 +237,10 @@ export function summarizePairedAb(pairs) {
     const diffs = []
     for (const pair of list) {
       if (pair === null || typeof pair !== 'object') continue
-      const a = pair.A !== null && typeof pair.A === 'object' ? pair.A[metric] : undefined
-      const b = pair.B !== null && typeof pair.B === 'object' ? pair.B[metric] : undefined
-      if (typeof a !== 'number' || !Number.isFinite(a) || typeof b !== 'number' || !Number.isFinite(b)) continue
+      const a = pair.A !== null && typeof pair.A === 'object' && !Array.isArray(pair.A) ? pair.A[metric] : undefined
+      const b = pair.B !== null && typeof pair.B === 'object' && !Array.isArray(pair.B) ? pair.B[metric] : undefined
+      // 只收非负有限数（耗时 / 次数 / token 都应为 ≥0；负值当无效，不混进均值）。
+      if (typeof a !== 'number' || !Number.isFinite(a) || a < 0 || typeof b !== 'number' || !Number.isFinite(b) || b < 0) continue
       aValues.push(a)
       bValues.push(b)
       diffs.push(a - b)
@@ -259,7 +260,8 @@ export function summarizePairedAb(pairs) {
   let valid = 0
   for (const pair of list) {
     if (pair === null || typeof pair !== 'object') continue
-    const hasBoth = pair.A !== null && typeof pair.A === 'object' && pair.B !== null && typeof pair.B === 'object'
+    const hasBoth = pair.A !== null && typeof pair.A === 'object' && !Array.isArray(pair.A)
+      && pair.B !== null && typeof pair.B === 'object' && !Array.isArray(pair.B)
     if (hasBoth) valid += 1
     if (!hasBoth) continue
     if (typeof pair.A.passed === 'boolean' && typeof pair.B.passed === 'boolean') {
@@ -281,7 +283,8 @@ export function summarizePairedAb(pairs) {
       bPassed,
       aRate,
       bRate,
-      diff: aRate === null || bRate === null ? null : round2(aRate - bRate),
+      // 先算差值再取整（6.7.3）：避免 0.67 − 0.33 = 0.34 这种二次舍入误差。
+      diff: passN === 0 ? null : round2((aPassed - bPassed) / passN),
     },
   }
 }

@@ -1623,11 +1623,12 @@ function intentProvenanceFiles(ctx, intentDir) {
   const relDir = relDirRaw.split(sep).join('/')
   if (relDir.length === 0) return []
   try {
+    // 与 collectIntent 的选文件规则对齐（6.7.3）：忽略点开头的文件、大小写不敏感 .json。
     const names = readdirSync(dir, { withFileTypes: true })
-      .filter(entry => entry && typeof entry.name === 'string' && entry.name.endsWith('.json')
+      .filter(entry => entry && typeof entry.name === 'string' && !entry.name.startsWith('.') && /\.json$/i.test(entry.name)
         && typeof entry.isFile === 'function' && entry.isFile() === true)
       .map(entry => entry.name)
-      .sort()
+      .sort((a, b) => a.localeCompare(b))
       .slice(0, PROVENANCE_MAX_FILES)
     // 走 probeFile 拿到 size/mtime（provenanceFile 依赖 size 决定是否哈希与记录 bytes）。
     return names.map(name => probeFile(ctx, [...relDir.split('/'), name]))
