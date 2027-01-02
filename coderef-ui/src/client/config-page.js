@@ -1,5 +1,5 @@
 /**
- * CodeRef 左侧配置页（四态显示开关 + 两个策略开关统一管理）。
+ * CodeRef 左侧配置页（四态显示开关 + 两个策略开关统一管理 + LLM 只读展示）。
  *
  * 为什么自己写页面而不是导出宿主 Config schema：
  *   - L0-0005 禁止 src/ import 任何 @deepseek-ai/*；
@@ -9,13 +9,12 @@
  * 页面经 Host 的 /plugin/coderef/config 同源读写，保存后立即生效：
  *   - confirm / auditAuto 原地更新 Host 的 runtime；
  *   - hiddenStates 同步写进右侧栏 store 的全局默认，侧栏当场按新偏好显示；
- *   - llmChoice 只写 CodeRef 自己的 LLM 偏好（全局），Backend 不会即时重启内核，
- *     保存成功后提示「重启 DSH 后生效」。
+ *   - LLM 模型不再由 CodeRef 保存偏好：改由 DSH 的「辅助模型」设置决定（用户自己选），
+ *     本页只读展示当前生效模型与来源，并给出修改指引；POST 只带 confirm / auditAuto / hiddenStates。
  *
  * LLM 区的数据形状（GET 响应的 llm 字段，后端未升级时可能整体缺失）：
- *   { dshCurrent, preference, effective, options }，本页只读展示 + 选择，
- *   选择值用 `${provider}\u0000${model}` 编码（provider / model 都可能带 `-` 甚至 `/`，
- *   所以不用 `/` 之类可见字符做分隔符）。
+ *   { dshCurrent, preference, effective, options }，其中 effective.source 只有两种：
+ *   'auxiliary'（成功来自 DSH 辅助模型）或 'env-fallback'（未覆盖，内核沿用原环境变量）。
  *
  * 只用 harness-api.js 二次导出的宿主能力，不出现上游包名字面量。
  */
@@ -32,20 +31,15 @@ export const STATE_LABELS = Object.freeze({
   innovation: '创新传播',
 })
 
-/** 「跟随 DSH 当前默认」（清除 CodeRef 偏好）在下拉框里的特殊值。 */
-export const LLM_FOLLOW = '__follow__'
-/** provider 与 model 在 option value 里的分隔符：两者都可能含 `-` 或 `/`，用不可见控制字符最稳。 */
-export const LLM_CHOICE_SEP = '\u0000'
 /** GET 响应里没有 llm 字段（后端未升级）时的兜底文案。 */
 export const LLM_MISSING_TEXT = '未读取到模型信息'
 /** llm.effective.source → 中文来源文案。 */
 export const LLM_SOURCE_LABELS = Object.freeze({
-  preference: '侧栏选择',
-  'dsh-default': '跟随 DSH 默认',
-  'env-fallback': '回退到环境变量',
+  auxiliary: 'DSH 辅助模型（coderef 任务）',
+  'env-fallback': '回退到环境变量（DSH 辅助模型未生效）',
 })
-/** LLM 区说明文案（全局生效 + 重启生效 + 自动接入范围）。 */
-export const LLM_HINT = '改的是 CodeRef 自己的 LLM（用于梦 / Wiki / 人话报告等），全局生效（所有项目共用）；保存后需重启 DSH 生效；仅 OpenAI 兼容且已在 DSH 配置的 provider 可自动接入'
+/** LLM 区说明/指引文案：模型归 DSH 辅助模型设置管，CodeRef 不再保存自己的偏好。 */
+export const LLM_HINT = '模型由 DSH 的辅助模型设置决定：到 DSH 的『设置 → 模型』修改『默认辅助模型』；或在本插件的设置页签里，为 CodeRef 任务单独选模型（默认跟随默认辅助模型）。CodeRef 不保存自己的模型偏好。'
 
 export const CONFIG_CSS = `
 .coderef-config{padding:20px 24px;font-size:13px;line-height:1.6;color:inherit;display:flex;flex-direction:column;gap:16px;max-width:720px;min-height:0;overflow-y:auto}
@@ -78,28 +72,8 @@ function ensureConfigStyle() {
   document.head.appendChild(style)
 }
 
-const DEFAULTS = { confirm: 'auto', auditAuto: 'auto', hiddenStates: [], llmChoice: LLM_FOLLOW }
+const DEFAULTS = { confirm: 'auto', auditAuto: 'auto', hiddenStates: [] }
 const EMPTY_LLM = Object.freeze({ present: false, dshCurrent: null, preference: null, effective: null, options: [] })
-
-/** provider + model → 下拉框 option value（用 \u0000 分隔，避免 provider/model 里的 `-` `/` 拆错）。 */
-export function llmKey(provider, model) {
-  return `${provider}${LLM_CHOICE_SEP}${model}`
-}
-
-/**
- * 把下拉框的值还原成 POST 的 llmChoice：
- *   - 跟随 DSH 默认（或任何不认识的值）→ null（清除偏好）；
- *   - 具体选项 → { provider, model }。
- */
-export function parseLlmChoice(value) {
-  if (typeof value !== 'string' || value === '' || value === LLM_FOLLOW) return null
-  const idx = value.indexOf(LLM_CHOICE_SEP)
-  if (idx <= 0) return null
-  const provider = value.slice(0, idx)
-  const model = value.slice(idx + 1)
-  if (!provider || !model) return null
-  return { provider, model }
-}
 
 /** effective.source → 中文来源文案；未知来源原样展示，空值给「来源未知」。 */
 export function llmSourceLabel(source) {
@@ -147,41 +121,12 @@ export function normalizeLlmInfo(raw) {
   }
 }
 
-/** 从 llm 信息推下拉框初值：有偏好 → 偏好 key；无偏好 → 跟随 DSH 默认。 */
-export function choiceFromLlm(llm) {
-  const pref = llm && llm.preference
-  return pref && pref.provider && pref.model ? llmKey(pref.provider, pref.model) : LLM_FOLLOW
-}
-
-/** 下拉框选项：第一项「跟随 DSH 默认」，其后按 llm.options 逐个列出。 */
-export function llmSelectOptions(llm, currentChoice = LLM_FOLLOW) {
-  const current = llm && llm.present ? llm : EMPTY_LLM
-  const dshModel = current.dshCurrent ? current.dshCurrent.model : '无'
-  const options = [{ value: LLM_FOLLOW, label: `跟随 DSH 默认（${dshModel}）` }]
-  const seen = new Set([LLM_FOLLOW])
-  for (const item of current.options) {
-    const value = llmKey(item.provider, item.model)
-    if (seen.has(value)) continue
-    seen.add(value)
-    const name = item.name ? `（${item.name}）` : ''
-    const unsupported = item.supported === false ? '（暂不支持自动接入）' : ''
-    options.push({ value, label: `${item.provider} · ${item.model}${name}${unsupported}` })
-  }
-  // 已保存的偏好不在 options 里（例如 DSH 后来移除了该模型）：补一项，让下拉框如实显示当前偏好而不是跳到第一项。
-  if (typeof currentChoice === 'string' && currentChoice !== LLM_FOLLOW && !seen.has(currentChoice)) {
-    const chosen = parseLlmChoice(currentChoice)
-    if (chosen !== null) options.push({ value: currentChoice, label: `${chosen.provider} · ${chosen.model}` })
-  }
-  return options
-}
-
-export function normalizeForm(value, llm = EMPTY_LLM) {
+export function normalizeForm(value) {
   const raw = value && typeof value === 'object' ? value : {}
   return {
     confirm: ['auto', 'review', 'strict'].includes(raw.confirm) ? raw.confirm : DEFAULTS.confirm,
     auditAuto: ['auto', 'manual'].includes(raw.auditAuto) ? raw.auditAuto : DEFAULTS.auditAuto,
     hiddenStates: STATE_KEYS.filter(key => Array.isArray(raw.hiddenStates) && raw.hiddenStates.includes(key)),
-    llmChoice: choiceFromLlm(llm),
   }
 }
 
@@ -214,9 +159,8 @@ export function ConfigPage() {
         const body = await res.json().catch(() => ({}))
         if (!res.ok || body.ok !== true) throw new Error(body.error || `读取失败（HTTP ${res.status}）`)
         if (!alive) return
-        const llmInfo = normalizeLlmInfo(pickLlm(body))
-        setLlm(llmInfo)
-        setForm(normalizeForm(body.config, llmInfo))
+        setLlm(normalizeLlmInfo(pickLlm(body)))
+        setForm(normalizeForm(body.config))
         setStatus(body.source === 'settings' ? '已加载项目配置' : '当前使用默认配置')
         setError(false)
         setLoadError(false)
@@ -244,13 +188,11 @@ export function ConfigPage() {
     setStatus('正在保存…')
     setError(false)
     try {
-      // 只在后端认 llm（GET 里带了 llm 字段）时才附带 llmChoice；旧后端不接受未声明键。
-      const beforeChoice = choiceFromLlm(llm)
+      // 6.7.11 起 POST 只带这三个字段：旧的本地模型偏好字段已退场，带过去会被后端当未知键 400。
       const payload = {
         confirm: form.confirm,
         auditAuto: form.auditAuto,
         hiddenStates: form.hiddenStates,
-        ...(llm.present ? { llmChoice: parseLlmChoice(form.llmChoice) } : {}),
       }
       const res = await fetch(CONFIG_ROUTE, {
         method: 'POST',
@@ -260,22 +202,13 @@ export function ConfigPage() {
       })
       const body = await res.json().catch(() => ({}))
       if (!res.ok || body.ok !== true) throw new Error(body.error || `保存失败（HTTP ${res.status}）`)
+      // 保存成功后顺手刷新 LLM 只读展示（后端可能在响应里回显最新 llm）。
       const echoed = pickLlm(body)
-      let nextLlm = llm
-      if (echoed !== undefined) {
-        nextLlm = normalizeLlmInfo(echoed)
-        setLlm(nextLlm)
-      } else if (llm.present) {
-        // 后端保存成功但没回显 llm：偏好按刚提交的选择落定，effective 在重启前仍是旧值。
-        nextLlm = { ...llm, preference: parseLlmChoice(form.llmChoice) }
-        setLlm(nextLlm)
-      }
-      setForm(normalizeForm(body.config, nextLlm))
+      if (echoed !== undefined) setLlm(normalizeLlmInfo(echoed))
+      setForm(normalizeForm(body.config))
       // 同步右侧栏显示偏好：保存后当场按新勾选显示四态，不用刷新页面。
       setGlobalHidden(body.config?.hiddenStates ?? [])
-      const llmChanged = llm.present && beforeChoice !== choiceFromLlm(nextLlm)
-      setStatus('已保存（写入 .coderef/settings.json）：四态显示与审计策略立即生效；confirm 人闸挂载变更需重启宿主'
-        + (llmChanged ? '；LLM 模型：重启 DSH 后生效' : ''))
+      setStatus('已保存（写入 .coderef/settings.json）：四态显示与审计策略立即生效；confirm 人闸挂载变更需重启宿主')
     } catch (err) {
       setStatus(`保存失败：${String(err?.message ?? err)}`)
       setError(true)
@@ -286,28 +219,17 @@ export function ConfigPage() {
 
   const llmRows = llm.present
     ? [
-        createElement('div', { className: 'coderef-config__row', key: 'llm-dsh' },
-          createElement('span', { className: 'coderef-config__label' }, 'DSH 当前默认'),
-          createElement('span', { className: 'coderef-config__value' },
-            llm.dshCurrent ? `${llm.dshCurrent.provider} / ${llm.dshCurrent.model}` : '未读取到')),
         createElement('div', { className: 'coderef-config__row', key: 'llm-effective' },
-          createElement('span', { className: 'coderef-config__label' }, 'CodeRef 生效'),
+          createElement('span', { className: 'coderef-config__label' }, 'CodeRef 使用的模型：'),
           createElement('span', { className: 'coderef-config__value' },
-            llm.effective
-              ? `${llm.effective.provider} / ${llm.effective.model}（${llmSourceLabel(llm.effective.source)}）`
-              : '未读取到')),
+            llm.effective ? `${llm.effective.provider} / ${llm.effective.model}` : '未读取到')),
         ...(llm.effective?.warning
           ? [createElement('p', { className: 'coderef-config__warn', key: 'llm-warn' }, `提示：${llm.effective.warning}`)]
           : []),
-        createElement('div', { className: 'coderef-config__row', key: 'llm-choice' },
-          createElement('label', { className: 'coderef-config__label', for: 'coderef-llm' }, '使用模型'),
-          createElement('select', {
-            id: 'coderef-llm',
-            className: 'coderef-config__select',
-            value: form.llmChoice,
-            onChange: (e) => setForm(prev => ({ ...prev, llmChoice: e.target.value })),
-          }, ...llmSelectOptions(llm, form.llmChoice).map(opt =>
-            createElement('option', { key: opt.value, value: opt.value }, opt.label)))),
+        createElement('div', { className: 'coderef-config__row', key: 'llm-source' },
+          createElement('span', { className: 'coderef-config__label' }, '来源：'),
+          createElement('span', { className: 'coderef-config__value' },
+            llm.effective ? llmSourceLabel(llm.effective.source) : '未读取到')),
         createElement('p', { className: 'coderef-config__hint', key: 'llm-hint' }, LLM_HINT),
       ]
     : [createElement('p', { className: 'coderef-config__hint', key: 'llm-missing' }, LLM_MISSING_TEXT)]
@@ -315,7 +237,7 @@ export function ConfigPage() {
   return createElement('div', { className: 'coderef-config' },
     createElement('h2', { className: 'coderef-config__title' }, 'CodeRef 配置'),
     createElement('p', { className: 'coderef-config__desc' },
-      '一次管理确认策略、自动审计、LLM 模型与右侧「项目审计官」的四态显示。保存后写入当前项目的 .coderef/settings.json：四态显示与自动审计立即生效；confirm 人闸的挂载变更与 LLM 模型变更需重启宿主后生效。'),
+      '一次管理确认策略、自动审计与右侧「项目审计官」的四态显示。LLM 模型由 DSH 的辅助模型设置决定，本页只展示当前生效值。保存后写入当前项目的 .coderef/settings.json：四态显示与自动审计立即生效；confirm 人闸的挂载变更需重启宿主后生效。'),
 
     createElement('div', { className: 'coderef-config__group' },
       createElement('h3', { className: 'coderef-config__group-title' }, '治理策略'),

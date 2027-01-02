@@ -46,14 +46,21 @@ check('配置页只在保存成功后同步右侧栏全局偏好', () => {
   assert.ok(readFileSync(join(PKG, 'src', 'client', 'config-page.js'), 'utf8').includes('setGlobalHidden'))
 })
 
-check('配置页带「LLM 模型」区，产物里也带上（GET llm / POST llmChoice）', () => {
+check('配置页带「LLM 模型」区（6.7.11 只读展示 + 指引），产物里也带上', () => {
   const src = readFileSync(join(PKG, 'src', 'client', 'config-page.js'), 'utf8')
-  for (const needle of ['LLM 模型', 'llmChoice', 'llm.dshCurrent', 'llm.effective', 'llm.options', '未读取到模型信息']) {
+  for (const needle of ['LLM 模型', 'llm.effective', 'LLM_SOURCE_LABELS', 'auxiliary', 'env-fallback', '未读取到模型信息']) {
     assert.ok(src.includes(needle), `config-page.js 缺少 ${needle}`)
   }
+  // 6.7.11 起不再有本地模型偏好 / 下拉框：源码与产物都不应再出现这些旧标记。
+  for (const needle of ['llmChoice', '__follow__', 'coderef-llm', 'parseLlmChoice', 'llmSelectOptions']) {
+    assert.ok(!src.includes(needle), `config-page.js 不应再出现 ${needle}`)
+  }
   // 产物是压缩 + ASCII 转义的中文，只断言 ASCII 标记（中文文案由 config-llm.mjs 在源码/DOM 上钉）。
-  for (const needle of ['__follow__', 'llmChoice', 'dshCurrent', 'env-fallback']) {
+  for (const needle of ['auxiliary', 'env-fallback', 'effective']) {
     assert.ok(bundle.includes(needle), `lib/client.js 缺少 ${needle}（改完 src 要 npm run bundle）`)
+  }
+  for (const needle of ['__follow__', 'llmChoice']) {
+    assert.ok(!bundle.includes(needle), `lib/client.js 不应再含 ${needle}（改完 src 要 npm run bundle）`)
   }
 })
 

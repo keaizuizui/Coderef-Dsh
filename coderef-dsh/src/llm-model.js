@@ -1,20 +1,26 @@
 /**
- * CodeRef 的 LLM 模型「跟随 DSH 当前默认模型」：
+ * CodeRef 的 LLM 模型来自「DSH 辅助模型（auxiliary-model）」体系。
+ * 6.7.11 起插件**不再保存任何模型偏好**（旧的 `~/.coderef/dsh-llm.json` 概念已移除），
+ * 模型由用户在 DSH 设置里自己选：
  *
- *   - 用户偏好落 `~/.coderef/dsh-llm.json`（`{ provider, model }`），为空/不存在 = 跟随 DSH 默认；
- *   - DSH 默认取自 `agentDefaultModel.currentSelection()`；
- *   - 只有当目标 provider 在 `LLM_SUPPORTED_PROVIDERS` 里、且能从宿主
+ *   - 任务声明：`bindCoderefAuxiliary(ctx)` 经宿主自己的静态方法
+ *     `AuxiliaryModel.bindSlot(ctx, task, 'bundle')` 声明任务 `coderef`
+ *     （`defaultModel: 'auxiliary'` = 沿用 DSH 设置里的「默认辅助模型」）。
+ *     用户可在「设置 → 模型」改默认辅助模型，或在插件设置页的任务模型控件里
+ *     单独给 CodeRef 选；偏好行由组合包 cordis.patch.yml 的
+ *     `auxiliary-model-coderef`（`@deepseek-ai/dsh-auxiliary-model/slot`）提供。
+ *     L0-0005：这里不 import 任何 @deepseek-ai/*，只通过服务实例的
+ *     `svc.constructor.bindSlot` 调宿主已加载类上的方法。
+ *   - 解析：`slot.resolve(primary, signal)`（异步）→ `{ route: { provider, model } }`；
+ *     primary 取宿主 `agentDefaultModel.currentSelection()`（拿不到就不传）。
+ *   - 只有当路由的 provider 在 `LLM_SUPPORTED_PROVIDERS` 里、且能从宿主
  *     `credentials.resolve(apiKeyRef)` 解析出非空凭据时，才给内核 spawn 注入
  *     `CODEREF_MODEL / CODEREF_PROVIDER / CODEREF_BASE_URL / CODEREF_API_KEY`；
  *   - 其它情况一律不覆盖（`env: null`），内核走自己的 env / 配置文件 / 默认，绝不抛。
  *
  * 安全边界：凭据值只出现在内存 env 里，**不写盘、不打印、不进 view / HTTP 响应**。
- * 纯 Node，不 import 任何 @deepseek-ai/*（L0-0005）；读写文件只在函数调用时发生，
- * 模块顶层没有 I/O。
+ * 纯 Node，不 import 任何 @deepseek-ai/*（L0-0005）；模块顶层没有 I/O。
  */
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
 import { readService } from './skill/host.js'
 
 /**
@@ -28,6 +34,17 @@ export const LLM_SUPPORTED_PROVIDERS = Object.freeze({
     label: 'opencode-go（OpenAI 兼容）',
   }),
 })
+
+/** 向 DSH 辅助模型声明的任务（task id 必须与 patch 行 `auxiliary-model-<id>` 的后缀一致）。 */
+export const CODEREF_AUXILIARY_TASK = Object.freeze({
+  id: 'coderef',
+  label: 'CodeRef：梦 / Wiki / 人话报告等',
+  defaultModel: 'auxiliary',
+  defaultEffort: 'inherit',
+})
+
+/** 单次 `slot.resolve` 的等待上限；超时按解析失败降级（env: null）。 */
+export const AUXILIARY_RESOLVE_TIMEOUT_MS = 8000
 
 function isSupportedProvider(provider) {
   return typeof provider === 'string' && Object.prototype.hasOwnProperty.call(LLM_SUPPORTED_PROVIDERS, provider)
@@ -56,78 +73,22 @@ function normalizeTarget(value) {
   return { provider, model }
 }
 
-/** 模型偏好文件路径（可用 home 覆盖，便于测试）。 */
-export function llmPreferencePath(home = homedir()) {
-  return join(home, '.coderef', 'dsh-llm.json')
-}
-
-/** 读偏好：文件不存在 / 坏 JSON / 缺字段 → null（= 跟随 DSH 默认），从不抛。 */
-export function readLlmPreference(file = llmPreferencePath()) {
-  if (typeof file !== 'string' || file.trim().length === 0) return null
-  let text
+/**
+ * 向 DSH 声明 CodeRef 的辅助模型任务（`page='bundle'`：控件渲染在声明方组合包的设置页）。
+ * 宿主没有 auxiliaryModel 服务 / 类上没有 bindSlot / 调用抛错 → 返回 null（退化为不覆盖 env）。
+ * @param {any} ctx 插件上下文
+ * @returns {{ resolve: (primary?: any, signal?: AbortSignal) => Promise<any> } | null}
+ */
+export function bindCoderefAuxiliary(ctx) {
   try {
-    text = readFileSync(file, 'utf8')
+    const svc = readService(ctx, 'auxiliaryModel')
+    const bind = svc && svc.constructor && svc.constructor.bindSlot
+    if (typeof bind !== 'function') return null
+    const slot = bind.call(svc.constructor, ctx, { ...CODEREF_AUXILIARY_TASK }, 'bundle')
+    return slot && typeof slot.resolve === 'function' ? slot : null
   } catch {
     return null
   }
-  let parsed
-  try {
-    parsed = JSON.parse(text)
-  } catch {
-    return null
-  }
-  return normalizeTarget(parsed)
-}
-
-/**
- * 校验配置页提交的 `llmChoice`：`null`（跟随 DSH 默认）或 `{ provider, model }`（非空串）。
- * @returns {{ ok: true, value: { provider: string, model: string } | null } | { ok: false, error: string }}
- */
-export function validateLlmChoice(value) {
-  if (value === null) return { ok: true, value: null }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    return { ok: false, error: 'llmChoice 只能是 null（跟随 DSH 默认模型）或 { provider, model } 对象' }
-  }
-  const unknown = Object.keys(value).filter(key => key !== 'provider' && key !== 'model')
-  if (unknown.length > 0) return { ok: false, error: `llmChoice 不接受未声明的键：${unknown.join(', ')}` }
-  const provider = typeof value.provider === 'string' ? value.provider.trim() : ''
-  const model = typeof value.model === 'string' ? value.model.trim() : ''
-  if (provider.length === 0) return { ok: false, error: 'llmChoice.provider 必须是非空字符串' }
-  if (model.length === 0) return { ok: false, error: 'llmChoice.model 必须是非空字符串' }
-  return { ok: true, value: { provider, model } }
-}
-
-/**
- * 写偏好：`null` → 删除偏好文件（跟随 DSH 默认）；`{ provider, model }` → 校验后原子写入。
- * 非法入参抛清晰 Error（config-route 先 validateLlmChoice，再兜底 catch）。
- * @returns {{ ok: true, preference: { provider: string, model: string } | null }}
- */
-export function writeLlmPreference(pref, file = llmPreferencePath()) {
-  if (typeof file !== 'string' || file.trim().length === 0) throw new Error('模型偏好文件路径缺失')
-  if (pref === null) {
-    try {
-      rmSync(file, { force: true })
-    } catch (error) {
-      throw new Error(`清除模型偏好失败：${errorText(error)}`)
-    }
-    return { ok: true, preference: null }
-  }
-  const checked = validateLlmChoice(pref)
-  if (checked.ok !== true) throw new Error(checked.error)
-  const record = {
-    provider: checked.value.provider,
-    model: checked.value.model,
-    updatedAt: new Date().toISOString(),
-  }
-  try {
-    mkdirSync(dirname(file), { recursive: true })
-    const tmp = `${file}.tmp-${process.pid}`
-    writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, 'utf8')
-    renameSync(tmp, file)
-  } catch (error) {
-    throw new Error(`写入模型偏好失败：${errorText(error)}`)
-  }
-  return { ok: true, preference: { provider: record.provider, model: record.model } }
 }
 
 /** 归一 `listProviders()` 的松散形状（字符串或对象）为 `{ provider, providerName }`。 */
@@ -171,7 +132,8 @@ export function normalizeModels(list) {
 }
 
 /**
- * 收集宿主模型目录为下拉选项。读不到/出错不抛：尽量给 warning。
+ * 收集宿主模型目录为选项（通用工具，不参与模型选择——选择权在 DSH 辅助模型）。
+ * 读不到/出错不抛：尽量给 warning。
  * @param {{ ctx?: any }} [options]
  * @returns {Promise<{ options: Array<{ provider: string, providerName: string, model: string, name: string, supported: boolean }>, warning?: string }>}
  */
@@ -211,24 +173,21 @@ export async function collectLlmOptions({ ctx } = {}) {
 }
 
 /**
- * 纯函数：决定目标模型能不能被插件侧翻译成内核 env。
- *   pref 非空优先；pref 为 null 跟随 dshCurrent；两者皆空 → none；
- *   目标 provider 不在白名单 → unsupported（不回退到 dshCurrent：用户/宿主明确选了它）。
- * @param {{ pref?: any, dshCurrent?: any }} [input]
+ * 纯函数：决定辅助模型解析出的目标模型能不能被插件侧翻译成内核 env。
+ *   无目标 → none；provider 不在白名单 → unsupported（不悄悄改选别的模型）。
+ * @param {{ provider?: any, model?: any } | null | undefined} target
  */
-export function resolveLlmPlan({ pref, dshCurrent } = {}) {
-  const preference = normalizeTarget(pref)
-  const current = normalizeTarget(dshCurrent)
-  const target = preference ?? current
-  if (!target) return { kind: 'none' }
-  if (!isSupportedProvider(target.provider)) {
+export function resolveLlmPlan(target) {
+  const normalized = normalizeTarget(target)
+  if (!normalized) return { kind: 'none' }
+  if (!isSupportedProvider(normalized.provider)) {
     return {
       kind: 'unsupported',
-      target,
-      warning: `provider "${target.provider}" 暂不支持由 CodeRef 插件侧接管（仅支持 ${Object.keys(LLM_SUPPORTED_PROVIDERS).join(' / ')}），未覆盖内核 LLM 配置`,
+      target: normalized,
+      warning: `provider "${normalized.provider}" 暂不支持由 CodeRef 插件侧接管（仅支持 ${Object.keys(LLM_SUPPORTED_PROVIDERS).join(' / ')}），未覆盖内核 LLM 配置`,
     }
   }
-  return { kind: 'ok', target, spec: LLM_SUPPORTED_PROVIDERS[target.provider] }
+  return { kind: 'ok', target: normalized, spec: LLM_SUPPORTED_PROVIDERS[normalized.provider] }
 }
 
 /**
@@ -277,36 +236,46 @@ function envFallbackEffective() {
 }
 
 /**
- * 异步综合：读 DSH 当前默认模型 + 偏好 → plan → 宿主凭据 → env 与页面视图。
- * 任何宿主服务缺失/抛错都无害退化（env: null，不抛）。
- * 返回的 `view` 与 `options` 不含任何凭据值。
- *
- * @param {{ ctx?: any, pref?: any }} [input] pref 省略时读偏好文件；null 显式表示跟随 DSH 默认
+ * 经任务槽向 DSH 辅助模型要路由。绝不抛：失败时 { target: null, warning }。
+ * @param {{ slot?: any, primary?: { provider: string, model: string } | undefined }} [input]
+ * @returns {Promise<{ target: { provider: string, model: string } | null, warning: string }>}
  */
-export async function resolveLlmForHost({ ctx, pref } = {}) {
-  const preference = pref === undefined ? readLlmPreference() : normalizeTarget(pref)
+async function resolveAuxiliaryRoute({ slot, primary } = {}) {
+  if (!slot || typeof slot.resolve !== 'function') {
+    return { target: null, warning: 'DSH 辅助模型不可用（宿主未提供 auxiliaryModel 服务），模型覆盖未生效' }
+  }
+  try {
+    const resolved = await slot.resolve(primary, AbortSignal.timeout(AUXILIARY_RESOLVE_TIMEOUT_MS))
+    const route = resolved && typeof resolved === 'object' ? resolved.route : null
+    const target = normalizeTarget(route)
+    if (!target) return { target: null, warning: 'DSH 辅助模型未返回可用的 provider/model 路由，模型覆盖未生效' }
+    return { target, warning: '' }
+  } catch (error) {
+    return { target: null, warning: `解析 DSH 辅助模型失败：${errorText(error)}，模型覆盖未生效` }
+  }
+}
 
-  let dshCurrent = null
+/**
+ * 异步综合：读宿主当前主模型（供辅助模型回退用）→ 任务槽解析辅助模型路由 →
+ * 宿主凭据 → 内核 env 与页面视图。任何宿主服务缺失/抛错都无害退化（env: null，不抛）。
+ * 返回的 `view` 与 `options` 不含任何凭据值；`view.preference` 恒为 null（不再有本地偏好）。
+ *
+ * @param {{ ctx?: any, slot?: any }} [input] slot 来自 `bindCoderefAuxiliary(ctx)`
+ * @returns {Promise<{ env: Record<string, string> | null, view: { dshCurrent: { provider: string, model: string } | null, preference: null, effective: any }, options: any[] }>}
+ */
+export async function resolveLlmForHost({ ctx, slot } = {}) {
+  let primary
   try {
     const defaults = readService(ctx, 'agentDefaultModel')
     if (defaults && typeof defaults.currentSelection === 'function') {
-      dshCurrent = normalizeTarget(await defaults.currentSelection())
+      primary = normalizeTarget(await defaults.currentSelection()) ?? undefined
     }
   } catch {
-    dshCurrent = null
+    primary = undefined
   }
 
-  let options = []
-  let optionsWarning = ''
-  try {
-    const collected = await collectLlmOptions({ ctx })
-    options = Array.isArray(collected?.options) ? collected.options : []
-    if (typeof collected?.warning === 'string' && collected.warning.length > 0) optionsWarning = collected.warning
-  } catch {
-    options = []
-  }
-
-  const plan = resolveLlmPlan({ pref: preference, dshCurrent })
+  const { target, warning: routeWarning } = await resolveAuxiliaryRoute({ slot, primary })
+  const plan = resolveLlmPlan(target)
 
   let credentialValue = ''
   let credentialWarning = ''
@@ -324,28 +293,22 @@ export async function resolveLlmForHost({ ctx, pref } = {}) {
     }
   }
 
-  const built = plan.kind === 'ok' ? buildLlmEnv({ plan, credentialValue }) : null
-  const env = built?.env ?? null
+  const env = plan.kind === 'ok' ? (buildLlmEnv({ plan, credentialValue })?.env ?? null) : null
 
   let effective
-  if (env !== null && plan.kind === 'ok') {
+  if (env !== null) {
     effective = {
       provider: plan.target.provider,
       model: plan.target.model,
       baseUrl: plan.spec.baseUrl,
-      source: preference !== null ? 'preference' : 'dsh-default',
+      source: 'auxiliary',
     }
   } else {
     effective = envFallbackEffective()
-    const warning = plan.kind === 'unsupported' ? plan.warning : (plan.kind === 'ok' ? credentialWarning : '')
+    const warning = plan.kind === 'unsupported' ? plan.warning : (plan.kind === 'ok' ? credentialWarning : routeWarning)
     if (warning) effective.warning = warning
   }
 
-  const view = { dshCurrent, preference, effective }
-  return {
-    env,
-    view,
-    options,
-    ...(optionsWarning ? { warning: optionsWarning } : {}),
-  }
+  const view = { dshCurrent: target, preference: null, effective }
+  return { env, view, options: [] }
 }

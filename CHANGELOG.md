@@ -1,10 +1,22 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.7.10** ｜ 判定层：**CodeRef 6.7.10** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.7.11** ｜ 判定层：**CodeRef 6.7.11** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
+
+## 6.7.11 更新（改用 DSH 辅助模型：任务 `coderef` bindSlot + slot 行；撤销本地偏好文件）
+
+6.7.10 的「本地偏好文件 `~/.coderef/dsh-llm.json`」是越权设计（替用户写死模型）；本版按 DSH 的**辅助模型（auxiliary-model）**体系改造，让模型由用户在 DSH 设置里自己选：
+
+- **任务声明**：`coderef-dsh/src/llm-model.js` 新增 `bindCoderefAuxiliary(ctx)`——通过 `readService(ctx,'auxiliaryModel')` 取服务并用 `svc.constructor.bindSlot(ctx, { id:'coderef', label:'CodeRef：梦 / Wiki / 人话报告等', defaultModel:'auxiliary', defaultEffort:'inherit' }, 'bundle')` 声明任务（不 import `@deepseek-ai/*`，遵守 L0-0005）。
+- **组合包偏好行**：根 `cordis.patch.yml` 新增 `auxiliary-model-coderef` / `name: '@deepseek-ai/dsh-auxiliary-model/slot'`——DSH 会据此在 CodeRef 的设置页签里渲染「任务模型」控件（可为 CodeRef 单独选模型 / 推理等级；未设时跟随「设置 → 模型」的**默认辅助模型**，本机当前即 DeepSeek V4.1 Flash）。
+- **解析链**：`resolveLlmForHost({ ctx, slot })`：`slot.resolve(primary, signal)`（primary 取 `agentDefaultModel.currentSelection()`，超时 8s）→ `{route:{provider,model}}` → 支持表（目前仅 `opencode-go`：`https://opencode.ai/inference/go/openai/v1` + `OPENCODE_GO_API_KEY` 经 `credentials.resolve` 取）→ 生成 `CODEREF_MODEL` / `CODEREF_BASE_URL` / `CODEREF_PROVIDER='openai'` / `CODEREF_API_KEY` 注入 kernel env；任何失败退化为不覆盖（`view.effective.source='env-fallback'` + warning）。
+- **撤销本地偏好**：删 `llmPreferencePath` / `readLlmPreference` / `writeLlmPreference` / `validateLlmChoice`；POST `/plugin/coderef/config` 不再接受 `llmChoice`（未知键 → 400）；`llm.preference` 恒 null、`llm.options` 恒 []；`effective.source` 只有 `auxiliary` / `env-fallback`；`~/.coderef/dsh-llm.json` 不再读写（残留文件不生效）。
+- **侧栏设置页**：`config-page.js`「LLM 模型」组改为只读展示（CodeRef 使用的模型 / 来源 / warning + 指引：在 DSH「设置 → 模型」改默认辅助模型，或在本插件页签的任务模型里单独选）；删除下拉与 `llmChoice`；重建 `lib/client.js`。
+- 测试：`llm-model` 27、`config-route-llm` 13；UI `config-llm` 13、`config-page` 7；UI 24 文件全过。
+- 回归：宿主 214 个测试文件、3462 项断言通过（PASS 210 / FAIL 3 项 Windows 既有 / SKIP 1；违规 3 项既有）；内核未改（1124 passed / 32 skipped / 1 既有）；UI 24 个测试文件；doctor 通过。
 
 ## 6.7.10 更新（侧栏模型设置：CodeRef 跟随 DSH 当前默认 / 可选已配模型——对齐 v4.1 通道）
 

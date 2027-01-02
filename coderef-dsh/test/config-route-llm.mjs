@@ -1,16 +1,15 @@
 /**
- * 配置路由 × 模型偏好：GET 带 `llm` 结构、POST 接受 `llmChoice`（写/清偏好）、
- * 非法 llmChoice → 400 不落盘、未知键拒绝规则不变、llmView 抛错时永不 500。
+ * 配置路由 × LLM 视图（6.7.11：模型来自 DSH 辅助模型，插件不再保存偏好）：
+ *   - GET 仍带 `llm` 段（dshCurrent / preference:null / effective / options），形状与 6.7.10 一致；
+ *   - POST 只接受既有 settings 键；已撤回的 `llmChoice` 按未知键拒绝（400，不落盘、不改 runtime）；
+ *   - 响应里 preference 恒为 null，llmView 抛错时永不 500，effective 绝不透传 key 类字段。
  */
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 
 import { CONFIG_ROUTE_PATH, createConfigRouteHandler } from '../src/config-route.js'
 import { settingsPathOf } from '../src/config-store.js'
-import { readLlmPreference, writeLlmPreference } from '../src/llm-model.js'
+import { resolveLlmForHost } from '../src/llm-model.js'
 
 const SECRET = 'sk-route-secret-should-never-appear-77c1'
 const BASE = 'https://opencode.ai/inference/go/openai/v1'
@@ -27,26 +26,35 @@ const fs = {
   mkdirSync: () => {},
 }
 
-const work = mkdtempSync(join(tmpdir(), 'coderef-config-route-llm-'))
-const prefFile = join(work, '.coderef', 'dsh-llm.json')
-const preferenceAdapter = {
-  read: () => readLlmPreference(prefFile),
-  write: value => writeLlmPreference(value, prefFile),
+/** 模拟宿主 ctx：辅助模型槽固定解析到 opencode-go，凭据可解析。 */
+function hostCtx({ route = { provider: 'opencode-go', model: 'deepseek-v4.1-flash' } } = {}) {
+  const services = {
+    agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek', model: 'deepseek-chat' }) },
+    credentials: { async resolve(ref) { assert.equal(ref, 'OPENCODE_GO_API_KEY'); return { value: SECRET } } },
+  }
+  return {
+    reflect: {
+      get(name, required = true) {
+        if (Object.prototype.hasOwnProperty.call(services, name)) return services[name]
+        if (required) throw new Error(`cannot get property '${name}' without inject`)
+        return undefined
+      },
+    },
+    get(name) { return services[name] },
+    get slot() { return { resolve: async () => ({ route }) } },
+  }
 }
 
-/** 模拟 index.js 注入的 llmView：偏好从同一个临时文件读。 */
-async function llmViewFromPref() {
-  const pref = readLlmPreference(prefFile)
-  return {
-    dshCurrent: { provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
-    preference: pref,
-    effective: pref
-      ? { provider: pref.provider, model: pref.model, baseUrl: BASE, source: 'preference' }
-      : { provider: 'opencode-go', model: 'deepseek-v4.1-flash', baseUrl: BASE, source: 'dsh-default' },
-    options: [
-      { provider: 'opencode-go', providerName: 'opencode-go', model: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', supported: true },
-      { provider: 'deepseek', providerName: 'DeepSeek', model: 'deepseek-chat', name: 'DeepSeek Chat', supported: false },
-    ],
+/** 贴近 index.js 的 llmView：真实走 resolveLlmForHost，只回 view + options（绝不回 env）。 */
+function realLlmView(options = {}) {
+  const ctx = hostCtx(options)
+  return async () => {
+    const resolved = await resolveLlmForHost({ ctx, slot: ctx.slot })
+    return {
+      ...resolved.view,
+      options: resolved.options,
+      ...(resolved.warning ? { warning: resolved.warning } : {}),
+    }
   }
 }
 
@@ -56,7 +64,6 @@ function makeHandle(extra = {}) {
     projectRoot: 'C:/fake-project',
     runtime,
     fs,
-    llmPreference: preferenceAdapter,
     ...extra,
   })
   async function call(method, body) {
@@ -87,29 +94,25 @@ const check = async (label, fn) => {
   console.log(`  ok  ${label}`)
 }
 
-const resetAll = () => {
-  files.clear()
-  try { rmSync(prefFile, { force: true }) } catch { /* ignore */ }
-}
+const resetAll = () => { files.clear() }
 
-await check('无 llmView：GET 返回默认 llm 结构（preference 来自偏好文件），状态 200', async () => {
+await check('无 llmView：GET 返回默认 llm 结构（preference 恒为 null），状态 200', async () => {
   resetAll()
-  writeLlmPreference({ provider: 'opencode-go', model: 'deepseek-v4.1-flash' }, prefFile)
   const { call } = makeHandle()
   const r = await call('GET')
   assert.equal(r.status, 200)
   assert.deepEqual(r.body.llm, {
     dshCurrent: null,
-    preference: { provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
+    preference: null,
     effective: null,
     options: [],
   })
   assert.equal(r.raw.includes(SECRET), false)
 })
 
-await check('有 llmView：GET 带回 dshCurrent / preference / effective / options', async () => {
+await check('有 llmView（真实 resolveLlmForHost）：GET 带回 dshCurrent / preference:null / effective(auxiliary) / options', async () => {
   resetAll()
-  const { call } = makeHandle({ llmView: llmViewFromPref })
+  const { call } = makeHandle({ llmView: realLlmView() })
   const r1 = await call('GET')
   assert.equal(r1.status, 200)
   assert.deepEqual(r1.body.llm.dshCurrent, { provider: 'opencode-go', model: 'deepseek-v4.1-flash' })
@@ -118,14 +121,45 @@ await check('有 llmView：GET 带回 dshCurrent / preference / effective / opti
     provider: 'opencode-go',
     model: 'deepseek-v4.1-flash',
     baseUrl: BASE,
-    source: 'dsh-default',
+    source: 'auxiliary',
   })
-  assert.equal(r1.body.llm.options.length, 2)
-  assert.equal(r1.body.llm.options[0].supported, true)
-  assert.equal(r1.body.llm.options[1].supported, false)
+  assert.deepEqual(r1.body.llm.options, [])
+  assert.equal('warning' in r1.body.llm, false)
+  // 凭据值 / env 键名绝不能出现在响应里
+  assert.equal(r1.raw.includes(SECRET), false)
+  assert.equal(r1.raw.includes('CODEREF_API_KEY'), false)
+  assert.equal('env' in r1.body.llm, false)
   // 原有字段不变
   assert.deepEqual(r1.body.editable, ['confirm', 'auditAuto', 'hiddenStates'])
   assert.equal(r1.body.config.confirm, 'auto')
+})
+
+await check('有 llmView（不支持的 provider）：GET 回 env-fallback effective + warning，仍 200', async () => {
+  resetAll()
+  const { call } = makeHandle({ llmView: realLlmView({ route: { provider: 'deepseek', model: 'deepseek-chat' } }) })
+  const r = await call('GET')
+  assert.equal(r.status, 200)
+  assert.equal(r.body.llm.effective.source, 'env-fallback')
+  assert.match(r.body.llm.effective.warning, /deepseek/)
+  assert.deepEqual(r.body.llm.dshCurrent, { provider: 'deepseek', model: 'deepseek-chat' })
+  assert.equal(r.body.llm.preference, null)
+})
+
+await check('llmView 即使带了 preference 也会被强制为 null（插件不再保存偏好）', async () => {
+  resetAll()
+  const { call } = makeHandle({
+    llmView: async () => ({
+      dshCurrent: { provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
+      preference: { provider: 'opencode-go', model: 'stale-pref' },
+      effective: { provider: 'opencode-go', model: 'deepseek-v4.1-flash', baseUrl: BASE, source: 'auxiliary' },
+      options: [{ provider: 'opencode-go', providerName: 'opencode-go', model: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash', supported: true }],
+    }),
+  })
+  const r = await call('GET')
+  assert.equal(r.status, 200)
+  assert.equal(r.body.llm.preference, null)
+  assert.equal(r.body.llm.options.length, 1)
+  assert.equal(r.body.llm.options[0].supported, true)
 })
 
 await check('GET：llmView 抛错 → 仍 200（永不 500），带 warning 降级', async () => {
@@ -135,6 +169,7 @@ await check('GET：llmView 抛错 → 仍 200（永不 500），带 warning 降�
   assert.equal(r.status, 200)
   assert.equal(r.body.ok, true)
   assert.equal(r.body.llm.dshCurrent, null)
+  assert.equal(r.body.llm.preference, null)
   assert.equal(r.body.llm.effective, null)
   assert.deepEqual(r.body.llm.options, [])
   assert.match(r.body.llm.warning, /host down/)
@@ -146,7 +181,7 @@ await check('GET：effective 里被塞进来的 key 类字段不会透传', asyn
     llmView: async () => ({
       dshCurrent: null,
       preference: null,
-      effective: { provider: 'opencode-go', model: 'm', baseUrl: BASE, source: 'dsh-default', apiKey: SECRET, CODEREF_API_KEY: SECRET },
+      effective: { provider: 'opencode-go', model: 'm', baseUrl: BASE, source: 'auxiliary', apiKey: SECRET, CODEREF_API_KEY: SECRET },
       options: [],
     }),
   })
@@ -157,150 +192,113 @@ await check('GET：effective 里被塞进来的 key 类字段不会透传', asyn
   assert.equal('CODEREF_API_KEY' in r.body.llm.effective, false)
 })
 
-await check('POST llmChoice:{provider,model} → 写偏好、回显 llmChoice:saved 与新 preference，其余设置照旧', async () => {
+await check('POST llmChoice:{provider,model}（单独或搭配设置）→ 按未知键 400，不写文件、runtime 不变', async () => {
   resetAll()
-  const { call, runtime } = makeHandle({ llmView: llmViewFromPref })
-  const r = await call('POST', JSON.stringify({
-    confirm: 'review',
-    llmChoice: { provider: ' opencode-go ', model: ' deepseek-v4.1-flash ' },
-  }))
+  const { call, runtime } = makeHandle({ llmView: realLlmView() })
+  const bodies = [
+    { llmChoice: { provider: 'opencode-go', model: 'deepseek-v4.1-flash' } },
+    { confirm: 'review', llmChoice: { provider: 'opencode-go', model: 'deepseek-v4.1-flash' } },
+    { llmChoice: null },
+    { llmChoice: 'opencode-go/deepseek-v4.1-flash' },
+    { confirm: 'review', llmChoice: { provider: 'opencode-go', model: 'm' }, evil: 1 },
+  ]
+  for (const body of bodies) {
+    const r = await call('POST', JSON.stringify(body))
+    assert.equal(r.status, 400, `应拒绝：${JSON.stringify(body)}`)
+    assert.equal(r.body.ok, false)
+    assert.match(r.body.error, /不接受未声明的配置键/)
+    assert.match(r.body.error, /llmChoice/)
+    assert.equal('saved' in r.body, false)
+    assert.equal(runtime.confirm, 'auto', '被拒绝的请求不能顺手改 runtime')
+    assert.equal(files.has(SETTINGS), false, '被拒绝的请求不能写 settings.json')
+  }
+})
+
+await check('POST 未知键仍被拒绝 → 400 且不落盘', async () => {
+  resetAll()
+  const { call } = makeHandle({ llmView: realLlmView() })
+  const r = await call('POST', JSON.stringify({ confirm: 'auto', evil: 1 }))
+  assert.equal(r.status, 400)
+  assert.match(r.body.error, /不接受未声明的配置键/)
+  assert.equal(files.has(SETTINGS), false)
+})
+
+await check('POST 合法 settings（不带 llmChoice）→ 200 saved，响应无 llmChoice 字段，llm 段照常回', async () => {
+  resetAll()
+  const { call, runtime } = makeHandle({ llmView: realLlmView() })
+  const r = await call('POST', JSON.stringify({ confirm: 'strict' }))
   assert.equal(r.status, 200)
   assert.equal(r.body.ok, true)
   assert.equal(r.body.saved, true)
-  assert.equal(r.body.llmChoice, 'saved')
-  assert.equal(r.body.config.confirm, 'review')
-  assert.equal(runtime.confirm, 'review')
-  // 偏好文件真的写了，且进的是 dsh-llm.json 而不是 settings.json
-  assert.equal(existsSync(prefFile), true)
-  assert.deepEqual(readLlmPreference(prefFile), { provider: 'opencode-go', model: 'deepseek-v4.1-flash' })
-  assert.deepEqual(r.body.llm.preference, { provider: 'opencode-go', model: 'deepseek-v4.1-flash' })
-  assert.equal(r.body.llm.effective.source, 'preference')
+  assert.equal(r.body.config.confirm, 'strict')
+  assert.equal(runtime.confirm, 'strict')
+  assert.equal('llmChoice' in r.body, false, 'llmChoice 响应字段已撤回')
   const settings = JSON.parse(files.get(SETTINGS))
+  assert.equal(settings.confirm, 'strict')
   assert.equal('llmChoice' in settings, false)
-  assert.equal(settings.confirm, 'review')
-  // 响应里没有凭据/ key 名
+  assert.equal(r.body.llm.preference, null)
+  assert.equal(r.body.llm.effective.source, 'auxiliary')
   assert.equal(r.raw.includes(SECRET), false)
   // 再 GET 一次读回
   const g = await call('GET')
-  assert.deepEqual(g.body.llm.preference, { provider: 'opencode-go', model: 'deepseek-v4.1-flash' })
-  assert.equal(g.body.config.confirm, 'review')
+  assert.equal(g.body.config.confirm, 'strict')
+  assert.equal(g.body.llm.preference, null)
+  assert.deepEqual(g.body.llm.dshCurrent, { provider: 'opencode-go', model: 'deepseek-v4.1-flash' })
 })
 
-await check('POST 仅 llmChoice（没有其它设置键）→ 200 且不写 settings.json', async () => {
+await check('POST 空对象 {} → 200（不写文件），回显当前配置与 llm 段', async () => {
   resetAll()
-  const { call } = makeHandle({ llmView: llmViewFromPref })
-  const r = await call('POST', JSON.stringify({ llmChoice: { provider: 'opencode-go', model: 'deepseek-v4.1-flash' } }))
+  const { call } = makeHandle({ llmView: realLlmView() })
+  const r = await call('POST', '{}')
   assert.equal(r.status, 200)
-  assert.equal(r.body.llmChoice, 'saved')
+  assert.equal(r.body.saved, true)
   assert.equal(files.has(SETTINGS), false)
-  assert.deepEqual(readLlmPreference(prefFile), { provider: 'opencode-go', model: 'deepseek-v4.1-flash' })
-})
-
-await check('POST llmChoice:null → 清除偏好（跟随 DSH 默认），llm 反映 preference=null', async () => {
-  resetAll()
-  writeLlmPreference({ provider: 'opencode-go', model: 'deepseek-v4.1-flash' }, prefFile)
-  const { call } = makeHandle({ llmView: llmViewFromPref })
-  const r = await call('POST', JSON.stringify({ llmChoice: null }))
-  assert.equal(r.status, 200)
-  assert.equal(r.body.llmChoice, 'saved')
-  assert.equal(existsSync(prefFile), false)
   assert.equal(r.body.llm.preference, null)
-  assert.equal(r.body.llm.effective.source, 'dsh-default')
+})
+
+await check('POST 非法值（confirm:nope）→ 400 不落盘', async () => {
+  resetAll()
+  const { call, runtime } = makeHandle({ llmView: realLlmView() })
+  const r = await call('POST', JSON.stringify({ confirm: 'nope' }))
+  assert.equal(r.status, 400)
+  assert.match(r.body.error, /confirm/)
   assert.equal(files.has(SETTINGS), false)
-})
-
-await check('POST 非法 llmChoice → 400，偏好与设置均不变、不落盘', async () => {
-  resetAll()
-  writeLlmPreference({ provider: 'opencode-go', model: 'kept-model' }, prefFile)
-  const { call, runtime } = makeHandle({ llmView: llmViewFromPref })
-  const badChoices = [
-    { provider: 'opencode-go' },
-    { provider: '', model: 'm' },
-    { provider: 'opencode-go', model: '   ' },
-    { provider: 123, model: 'm' },
-    { provider: 'opencode-go', model: 'm', extra: 'nope' },
-    'opencode-go/deepseek-v4.1-flash',
-    42,
-    [],
-    true,
-  ]
-  for (const bad of badChoices) {
-    const r = await call('POST', JSON.stringify({ confirm: 'strict', llmChoice: bad }))
-    assert.equal(r.status, 400, `llmChoice=${JSON.stringify(bad)} 应被拒绝`)
-    assert.equal(r.body.ok, false)
-    assert.equal(typeof r.body.error, 'string')
-    assert.ok(r.body.error.length > 0)
-    assert.equal(runtime.confirm, 'auto', '非法 llmChoice 时不能顺手改 runtime')
-  }
-  assert.deepEqual(readLlmPreference(prefFile), { provider: 'opencode-go', model: 'kept-model' })
-  assert.equal(files.has(SETTINGS), false)
-})
-
-await check('POST 未知键仍被拒绝（含与 llmChoice 同时出现）→ 400 且偏好不被写', async () => {
-  resetAll()
-  const { call } = makeHandle({ llmView: llmViewFromPref })
-  const r1 = await call('POST', JSON.stringify({ confirm: 'auto', evil: 1 }))
-  assert.equal(r1.status, 400)
-  assert.match(r1.body.error, /不接受未声明的配置键/)
-  const r2 = await call('POST', JSON.stringify({ llmChoice: { provider: 'opencode-go', model: 'm' }, evil: 1 }))
-  assert.equal(r2.status, 400)
-  assert.match(r2.body.error, /不接受未声明的配置键/)
-  assert.equal(existsSync(prefFile), false, '未知键拒绝时 llmChoice 不能已落盘')
-})
-
-await check('POST 不带 llmChoice：响应无 llmChoice 字段，偏好不被改动', async () => {
-  resetAll()
-  writeLlmPreference({ provider: 'opencode-go', model: 'kept' }, prefFile)
-  const { call } = makeHandle({ llmView: llmViewFromPref })
-  const r = await call('POST', JSON.stringify({ confirm: 'strict' }))
-  assert.equal(r.status, 200)
-  assert.equal('llmChoice' in r.body, false)
-  assert.deepEqual(readLlmPreference(prefFile), { provider: 'opencode-go', model: 'kept' })
-  assert.equal(r.body.llm.preference.model, 'kept')
+  assert.equal(runtime.confirm, 'auto')
 })
 
 await check('POST 坏 JSON / 非对象 JSON → 400', async () => {
   resetAll()
-  const { call } = makeHandle({ llmView: llmViewFromPref })
+  const { call } = makeHandle({ llmView: realLlmView() })
   assert.equal((await call('POST', '{bad')).status, 400)
   assert.equal((await call('POST', '[]')).status, 400)
   assert.equal((await call('POST', '"x"')).status, 400)
   assert.equal((await call('POST', 'null')).status, 400)
+  assert.equal(files.has(SETTINGS), false)
 })
 
-await check('POST 偏好写入抛错（磁盘失败）→ 400 带错误，不崩', async () => {
+await check('llmView 每次现场求值（GET 与 POST 共用），POST 响应反映最新解析', async () => {
   resetAll()
-  const { call } = makeHandle({
-    llmView: llmViewFromPref,
-    llmPreference: {
-      read: () => null,
-      write: () => { throw new Error('disk full') },
+  let route = { provider: 'opencode-go', model: 'model-a' }
+  const ctx = {
+    reflect: { get() { return undefined } },
+    get(name) {
+      if (name === 'credentials') return { async resolve() { return SECRET } }
+      return undefined
     },
-  })
-  const r = await call('POST', JSON.stringify({ llmChoice: { provider: 'opencode-go', model: 'm' } }))
-  assert.equal(r.status, 400)
-  assert.match(r.body.error, /disk full/)
+  }
+  const llmView = async () => {
+    const resolved = await resolveLlmForHost({ ctx, slot: { resolve: async () => ({ route }) } })
+    return { ...resolved.view, options: resolved.options }
+  }
+  const { call } = makeHandle({ llmView })
+  const before = await call('GET')
+  assert.equal(before.body.llm.effective.model, 'model-a')
+  route = { provider: 'opencode-go', model: 'model-b' }
+  const after = await call('POST', JSON.stringify({ auditAuto: 'manual' }))
+  assert.equal(after.status, 200)
+  assert.equal(after.body.llm.effective.model, 'model-b')
+  assert.equal(after.body.llm.effective.source, 'auxiliary')
+  assert.equal(after.body.llm.preference, null)
 })
-
-await check('默认偏好适配器（不注入 llmPreference）：GET 只读真实偏好文件，不写盘', async () => {
-  resetAll()
-  // 不注入 llmPreference / llmView：走 readLlmPreference() 默认（只读 ~/.coderef/dsh-llm.json）
-  const handle = createConfigRouteHandler({ projectRoot: 'C:/fake-project', runtime: { confirm: 'auto', auditAuto: 'auto' }, fs })
-  const req = new EventEmitter()
-  req.method = 'GET'
-  req.url = CONFIG_ROUTE_PATH
-  const res = { statusCode: 0, headers: {}, setHeader(k, v) { this.headers[k] = v }, end(text) { this.text = text } }
-  await handle(req, res)
-  assert.equal(res.statusCode, 200)
-  const body = JSON.parse(res.text)
-  assert.deepEqual(Object.keys(body.llm).sort(), ['dshCurrent', 'effective', 'options', 'preference'].sort())
-  assert.equal(body.llm.dshCurrent, null)
-  assert.equal(body.llm.effective, null)
-  assert.deepEqual(body.llm.options, [])
-})
-
-try {
-  rmSync(work, { recursive: true, force: true })
-} catch { /* ignore */ }
 
 console.log(`\n${passed} checks passed`)

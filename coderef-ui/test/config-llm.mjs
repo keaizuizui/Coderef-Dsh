@@ -1,11 +1,12 @@
 /**
- * 配置页「LLM 模型」区（6.7.10）：
- *   - GET /plugin/coderef/config 的 llm 字段被消费：DSH 当前默认 / CodeRef 生效 / 来源文案 / warning / 选项；
- *   - 下拉框第一项是「跟随 DSH 默认」（value=__follow__），保存时 llmChoice 映射为 null；
- *   - 选具体项时 llmChoice = { provider, model }（value 用 \u0000 分隔，provider/model 含 `-` `/` 也不拆错）；
- *   - 保存成功且 LLM 选择变化 → 状态栏提示「LLM 模型：重启 DSH 后生效」；
+ * 配置页「LLM 模型」区（6.7.11，只读展示 + 指引）：
+ *   - 模型由 DSH 的「辅助模型」设置决定，CodeRef 不再保存自己的模型偏好；
+ *   - GET /plugin/coderef/config 的 llm.effective 被只读展示：provider / model、来源文案、warning；
+ *   - 来源只有两种：auxiliary →「DSH 辅助模型（coderef 任务）」/ env-fallback →「回退到环境变量（DSH 辅助模型未生效）」；
+ *   - 区内没有 select#coderef-llm（不再有下拉框），有指引文案 LLM_HINT；
+ *   - POST 只带 confirm / auditAuto / hiddenStates，不含 llmChoice；保存成功不再有 LLM 重启提示；
  *   - 后端 400 → 错误文案显示在状态栏；
- *   - GET 响应没有 llm（后端未升级）→ 显示「未读取到模型信息」，不崩，POST 不带 llmChoice。
+ *   - GET 响应没有 llm → 显示「未读取到模型信息」，不崩。
  *
  * 用 jsdom + react-dom 真挂载 ConfigPage（与 sidebar-redesign.mjs 同一套办法）。
  * 运行：node test/config-llm.mjs
@@ -36,8 +37,8 @@ const React = await import('react')
 const { createRoot } = await import('react-dom/client')
 const cfg = await import('../src/client/config-page.js')
 const {
-  ConfigPage, LLM_FOLLOW, LLM_CHOICE_SEP, LLM_MISSING_TEXT, LLM_HINT,
-  llmKey, parseLlmChoice, llmSourceLabel, normalizeLlmInfo, normalizeForm, llmSelectOptions,
+  ConfigPage, LLM_MISSING_TEXT, LLM_HINT, LLM_SOURCE_LABELS,
+  llmSourceLabel, normalizeLlmInfo, normalizeForm,
 } = cfg
 
 after(() => {
@@ -49,19 +50,15 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
 const LLM_FULL = {
   dshCurrent: { provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
-  preference: { provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
+  preference: null,
   effective: {
     provider: 'opencode-go',
     model: 'deepseek-v4.1-flash',
     baseUrl: 'https://opencode.ai/inference/go/openai/v1',
-    source: 'preference',
+    source: 'auxiliary',
     warning: '缺少 CODEDEPLOY_KEY，可能鉴权失败',
   },
-  options: [
-    { provider: 'opencode-go', providerName: 'opencode-go', model: 'deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash 1214', supported: true },
-    { provider: 'my-vendor', providerName: 'My Vendor', model: 'org/model-7b', name: '', supported: true },
-    { provider: 'legacy', providerName: 'legacy', model: 'old-chat', name: 'Old Chat', supported: false },
-  ],
+  options: [],
 }
 
 function configBody(extra = {}) {
@@ -83,17 +80,6 @@ async function mountWith(getBody) {
   return { container, root, unmount }
 }
 
-async function choose(container, value) {
-  const select = container.querySelector('#coderef-llm')
-  assert.ok(select, '找不到 LLM 下拉框 #coderef-llm')
-  await React.act(async () => {
-    // 绕过 React 的 value tracker（直接赋 select.value 会让 React 以为值没变、吞掉 onChange）。
-    const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value').set
-    setter.call(select, value)
-    select.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-  })
-}
-
 async function clickSave(container) {
   const button = container.querySelector('.coderef-config__save')
   await React.act(async () => { button.click() })
@@ -106,26 +92,23 @@ const groupByTitle = (container, title) =>
 
 // ── 纯函数契约 ────────────────────────────────────────────────────────────────
 
-test('choice 编解码：\\u0000 分隔，provider/model 含 `-` `/` 也不会拆错', () => {
-  assert.equal(LLM_CHOICE_SEP, '\u0000')
-  assert.notEqual(LLM_FOLLOW, '')
-  const key = llmKey('open-code/go', 'deepseek/v4.1-flash-x')
-  assert.equal(key, 'open-code/go\u0000deepseek/v4.1-flash-x')
-  assert.deepEqual(parseLlmChoice(key), { provider: 'open-code/go', model: 'deepseek/v4.1-flash-x' })
-  assert.equal(parseLlmChoice(LLM_FOLLOW), null)
-  assert.equal(parseLlmChoice(''), null)
-  assert.equal(parseLlmChoice(null), null)
-  assert.equal(parseLlmChoice(undefined), null)
-  assert.equal(parseLlmChoice(42), null)
-  assert.equal(parseLlmChoice('no-separator'), null)
+test('来源文案只有两种：auxiliary / env-fallback；未知原样、空值「来源未知」', () => {
+  assert.deepEqual({ ...LLM_SOURCE_LABELS }, {
+    auxiliary: 'DSH 辅助模型（coderef 任务）',
+    'env-fallback': '回退到环境变量（DSH 辅助模型未生效）',
+  })
+  assert.equal(llmSourceLabel('auxiliary'), 'DSH 辅助模型（coderef 任务）')
+  assert.equal(llmSourceLabel('env-fallback'), '回退到环境变量（DSH 辅助模型未生效）')
+  assert.equal(llmSourceLabel(''), '来源未知')
+  assert.equal(llmSourceLabel(null), '来源未知')
+  assert.equal(llmSourceLabel('future-source'), 'future-source')
+  assert.equal(llmSourceLabel('preference'), 'preference', '旧来源不再有中文标签')
 })
 
-test('来源文案：preference→侧栏选择 / dsh-default→跟随 DSH 默认 / env-fallback→回退到环境变量', () => {
-  assert.equal(llmSourceLabel('preference'), '侧栏选择')
-  assert.equal(llmSourceLabel('dsh-default'), '跟随 DSH 默认')
-  assert.equal(llmSourceLabel('env-fallback'), '回退到环境变量')
-  assert.equal(llmSourceLabel(''), '来源未知')
-  assert.equal(llmSourceLabel('future-source'), 'future-source')
+test('6.7.10 的下拉/偏好朋友已退场：不再导出 LLM_FOLLOW / parseLlmChoice / llmKey / llmSelectOptions', () => {
+  for (const name of ['LLM_FOLLOW', 'LLM_CHOICE_SEP', 'parseLlmChoice', 'llmKey', 'llmSelectOptions', 'choiceFromLlm']) {
+    assert.equal(name in cfg, false, `config-page.js 不应再导出 ${name}`)
+  }
 })
 
 test('normalizeLlmInfo：缺失 llm → present:false；有 llm → 字段归一', () => {
@@ -135,40 +118,24 @@ test('normalizeLlmInfo：缺失 llm → present:false；有 llm → 字段归一
   const info = normalizeLlmInfo(LLM_FULL)
   assert.equal(info.present, true)
   assert.deepEqual(info.dshCurrent, { provider: 'opencode-go', model: 'deepseek-v4.1-flash' })
-  assert.deepEqual(info.preference, { provider: 'opencode-go', model: 'deepseek-v4.1-flash' })
-  assert.equal(info.effective.source, 'preference')
+  assert.equal(info.preference, null)
+  assert.equal(info.effective.source, 'auxiliary')
   assert.equal(info.effective.baseUrl, 'https://opencode.ai/inference/go/openai/v1')
   assert.equal(info.effective.warning, LLM_FULL.effective.warning)
-  assert.equal(info.options.length, 3)
-  assert.equal(info.options[2].supported, false)
-  assert.equal(normalizeLlmInfo({}).preference, null)
+  assert.deepEqual(info.options, [])
+  assert.equal(normalizeLlmInfo({}).effective, null)
 })
 
-test('normalizeForm：有偏好 → 偏好 key；无偏好 → 跟随 DSH 默认', () => {
-  const withPref = normalizeForm({ confirm: 'strict' }, normalizeLlmInfo(LLM_FULL))
-  assert.equal(withPref.llmChoice, llmKey('opencode-go', 'deepseek-v4.1-flash'))
-  assert.equal(withPref.confirm, 'strict')
-  const noPref = normalizeForm({}, normalizeLlmInfo({ ...LLM_FULL, preference: null }))
-  assert.equal(noPref.llmChoice, LLM_FOLLOW)
-  const noLlm = normalizeForm({})
-  assert.equal(noLlm.llmChoice, LLM_FOLLOW)
+test('normalizeForm：只有 confirm / auditAuto / hiddenStates，不含 llmChoice', () => {
+  const form = normalizeForm({ confirm: 'strict', llmChoice: { provider: 'x', model: 'y' } })
+  assert.deepEqual(form, { confirm: 'strict', auditAuto: 'auto', hiddenStates: [] })
+  assert.deepEqual(normalizeForm(null), { confirm: 'auto', auditAuto: 'auto', hiddenStates: [] })
+  assert.deepEqual(normalizeForm({ hiddenStates: ['audit', 'bogus', 'report'] }).hiddenStates, ['audit', 'report'])
 })
 
-test('llmSelectOptions：首项跟随 DSH 默认；名称 / 不支持标注齐全', () => {
-  const llm = normalizeLlmInfo(LLM_FULL)
-  const options = llmSelectOptions(llm, llmKey('opencode-go', 'deepseek-v4.1-flash'))
-  assert.equal(options[0].value, LLM_FOLLOW)
-  assert.equal(options[0].label, '跟随 DSH 默认（deepseek-v4.1-flash）')
-  assert.equal(options[1].label, 'opencode-go · deepseek-v4.1-flash（DeepSeek V4.1 Flash 1214）')
-  assert.equal(options[2].label, 'my-vendor · org/model-7b')
-  assert.equal(options[3].label, 'legacy · old-chat（Old Chat）（暂不支持自动接入）')
-  const noDsh = llmSelectOptions(normalizeLlmInfo({ ...LLM_FULL, dshCurrent: null }))
-  assert.equal(noDsh[0].label, '跟随 DSH 默认（无）')
-})
+// ── 真挂载：只读展示 ──────────────────────────────────────────────────────────
 
-// ── 真挂载：读取与展示 ────────────────────────────────────────────────────────
-
-test('GET 的 llm 被消费：展示 DSH 默认 / 生效模型 + 来源文案 + warning，下拉框选中当前偏好', async () => {
+test('GET 的 llm 被只读展示：生效模型 + 来源（auxiliary）+ warning + 指引，且没有下拉框', async () => {
   const { container, unmount } = await mountWith(configBody({ llm: LLM_FULL }))
   try {
     assert.equal(requests[0].method, 'GET')
@@ -176,157 +143,158 @@ test('GET 的 llm 被消费：展示 DSH 默认 / 生效模型 + 来源文案 + 
     const group = groupByTitle(container, 'LLM 模型')
     assert.ok(group, '缺少「LLM 模型」分组')
     const text = group.textContent
-    assert.ok(text.includes('DSH 当前默认'), '缺少 DSH 当前默认行')
-    assert.ok(text.includes('opencode-go / deepseek-v4.1-flash'), '缺省展示 DSH 当前默认模型')
-    assert.ok(text.includes('CodeRef 生效'), '缺少 CodeRef 生效行')
-    assert.ok(text.includes('（侧栏选择）'), '缺少 preference 来源文案')
+    assert.ok(text.includes('CodeRef 使用的模型：'), '缺少「CodeRef 使用的模型：」行')
+    assert.ok(text.includes('opencode-go / deepseek-v4.1-flash'), '缺少 effective 的 provider / model 展示')
+    assert.ok(text.includes('来源：'), '缺少「来源：」行')
+    assert.ok(text.includes('DSH 辅助模型（coderef 任务）'), '缺少 auxiliary 来源文案')
     assert.ok(text.includes(LLM_FULL.effective.warning), '缺少 effective.warning 提示')
-    assert.ok(text.includes(LLM_HINT), '缺少 LLM 区说明文案')
-    const select = container.querySelector('#coderef-llm')
-    assert.ok(select, '缺少 #coderef-llm')
-    assert.ok(select.className.includes('coderef-config__select'))
-    const optionEls = [...select.querySelectorAll('option')]
-    assert.equal(optionEls[0].value, LLM_FOLLOW)
-    assert.equal(optionEls[0].textContent, '跟随 DSH 默认（deepseek-v4.1-flash）')
-    assert.equal(optionEls.length, 4)
-    assert.equal(select.value, llmKey('opencode-go', 'deepseek-v4.1-flash'))
+    assert.ok(text.includes(`提示：${LLM_FULL.effective.warning}`), 'warning 应以提示行展示')
+    assert.ok(text.includes(LLM_HINT), '缺少 LLM 区指引文案')
+    assert.ok(text.includes('CodeRef 不保存自己的模型偏好'), '指引应说明不再保存偏好')
+    assert.equal(container.querySelector('#coderef-llm'), null, '不应再有 #coderef-llm 下拉框')
+    assert.equal(group.querySelector('select'), null, 'LLM 区不应再有任何下拉框')
+    assert.equal(group.querySelector('input'), null, 'LLM 区不应再有任何可编辑控件')
+    assert.equal(group.querySelector('.coderef-config__warn').textContent, `提示：${LLM_FULL.effective.warning}`)
   } finally {
     await unmount()
   }
 })
 
-test('source=dsh-default / env-fallback 的来源文案分别显示', async () => {
-  for (const [source, label] of [['dsh-default', '跟随 DSH 默认'], ['env-fallback', '回退到环境变量']]) {
-    const llm = { ...LLM_FULL, preference: null, effective: { ...LLM_FULL.effective, source, warning: '' } }
-    const { container, unmount } = await mountWith(configBody({ llm }))
-    try {
-      const group = groupByTitle(container, 'LLM 模型')
-      assert.ok(group.textContent.includes(`（${label}）`), `source=${source} 应显示「${label}」`)
-      assert.ok(!group.textContent.includes('提示：'), '无 warning 时不显示提示行')
-      assert.equal(container.querySelector('#coderef-llm').value, LLM_FOLLOW, '无偏好时默认跟随 DSH')
-    } finally {
-      await unmount()
-    }
+test('source=env-fallback → 显示「回退到环境变量（DSH 辅助模型未生效）」，无 warning 不显示提示行', async () => {
+  const llm = { ...LLM_FULL, effective: { ...LLM_FULL.effective, source: 'env-fallback', warning: '' } }
+  const { container, unmount } = await mountWith(configBody({ llm }))
+  try {
+    const group = groupByTitle(container, 'LLM 模型')
+    assert.ok(group.textContent.includes('回退到环境变量（DSH 辅助模型未生效）'), '缺少 env-fallback 来源文案')
+    assert.ok(!group.textContent.includes('DSH 辅助模型（coderef 任务）'), 'env-fallback 不应显示 auxiliary 文案')
+    assert.equal(group.querySelector('.coderef-config__warn'), null, '无 warning 时不显示提示行')
+    assert.ok(group.textContent.includes('opencode-go / deepseek-v4.1-flash'), '仍应展示 effective 模型')
+    assert.ok(group.textContent.includes(LLM_HINT))
+  } finally {
+    await unmount()
+  }
+})
+
+test('llm.effective 为 null（有 llm 但未 resolve 出） → 显示「未读取到」，不崩，仍给指引', async () => {
+  const { container, unmount } = await mountWith(configBody({ llm: { dshCurrent: null, preference: null, effective: null, options: [] } }))
+  try {
+    const group = groupByTitle(container, 'LLM 模型')
+    assert.ok(group)
+    const values = [...group.querySelectorAll('.coderef-config__value')].map(el => el.textContent)
+    assert.deepEqual(values, ['未读取到', '未读取到'])
+    assert.equal(group.querySelector('.coderef-config__warn'), null)
+    assert.ok(group.textContent.includes(LLM_HINT))
+  } finally {
+    await unmount()
   }
 })
 
 // ── 真挂载：保存 payload ─────────────────────────────────────────────────────
 
-test('选「跟随 DSH 默认」保存 → POST llmChoice:null，并提示「LLM 模型：重启 DSH 后生效」', async () => {
-  const after = { ...LLM_FULL, preference: null, effective: { ...LLM_FULL.effective, source: 'dsh-default', warning: '' } }
+test('保存 → POST 只带 confirm / auditAuto / hiddenStates，不含 llmChoice；成功提示无 LLM 重启句', async () => {
   const { container, unmount } = await mountWith(configBody({ llm: LLM_FULL }))
   try {
-    mountWith.post = { body: configBody({ llm: after }) }
-    await choose(container, LLM_FOLLOW)
     await clickSave(container)
     const post = requests.find(r => r.method === 'POST')
     assert.ok(post, '没有发出 POST')
     assert.equal(post.url, cfg.CONFIG_ROUTE)
-    assert.equal(post.body.confirm, 'review')
-    assert.equal(post.body.auditAuto, 'manual')
-    assert.deepEqual(post.body.hiddenStates, ['audit'])
-    assert.ok('llmChoice' in post.body, 'POST body 缺少 llmChoice')
-    assert.equal(post.body.llmChoice, null, '跟随 DSH 默认必须映射为 null')
+    assert.deepEqual(post.body, { confirm: 'review', auditAuto: 'manual', hiddenStates: ['audit'] })
+    assert.equal('llmChoice' in post.body, false, 'POST body 不应含 llmChoice')
     const status = container.querySelector('.coderef-config__status')
     assert.ok(status.textContent.includes('已保存'), '缺少保存成功文案')
-    assert.ok(status.textContent.includes('LLM 模型：重启 DSH 后生效'), '缺少重启提示')
+    assert.ok(status.textContent.includes('confirm 人闸挂载变更需重启宿主'), '已有重启提示应保留')
+    assert.ok(!status.textContent.includes('LLM 模型'), '保存成功文案不应再提 LLM 模型')
+    assert.ok(!status.textContent.includes('重启 DSH 后生效'), '不应再有「重启 DSH 后生效」')
     assert.ok(!status.className.includes('is-error'))
-    assert.equal(container.querySelector('#coderef-llm').value, LLM_FOLLOW, '保存后下拉框回到跟随')
-    assert.ok(groupByTitle(container, 'LLM 模型').textContent.includes('（跟随 DSH 默认）'))
+  } finally {
+    await unmount()
+  }
+})
+
+test('改 confirm / auditAuto 后保存 → 字段如实进 POST，仍无 llmChoice', async () => {
+  const { container, unmount } = await mountWith(configBody({ llm: LLM_FULL }))
+  try {
+    const confirmSel = container.querySelector('#coderef-confirm')
+    const auditSel = container.querySelector('#coderef-audit')
+    await React.act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value').set
+      setter.call(confirmSel, 'strict')
+      confirmSel.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+      setter.call(auditSel, 'auto')
+      auditSel.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+    })
+    await clickSave(container)
+    const post = requests.find(r => r.method === 'POST')
+    assert.deepEqual(post.body, { confirm: 'strict', auditAuto: 'auto', hiddenStates: ['audit'] })
+    assert.equal('llmChoice' in post.body, false)
+  } finally {
+    await unmount()
+  }
+})
+
+test('POST 回显新 llm → 只读展示刷新为回显值', async () => {
+  const after = {
+    ...LLM_FULL,
+    effective: { ...LLM_FULL.effective, provider: 'my-vendor', model: 'org/model-7b', source: 'env-fallback', warning: '' },
+  }
+  const { container, unmount } = await mountWith(configBody({ llm: LLM_FULL }))
+  try {
+    mountWith.post = { body: configBody({ llm: after }) }
+    await clickSave(container)
+    const group = groupByTitle(container, 'LLM 模型')
+    assert.ok(group.textContent.includes('my-vendor / org/model-7b'), '未展示回显的新模型')
+    assert.ok(group.textContent.includes('回退到环境变量（DSH 辅助模型未生效）'))
+    assert.equal(group.querySelector('.coderef-config__warn'), null)
   } finally {
     mountWith.post = undefined
     await unmount()
   }
 })
 
-test('选具体选项保存 → POST llmChoice:{provider,model}（含 `-` `/` 的 provider/model 拆对）', async () => {
-  const pick = { provider: 'my-vendor', model: 'org/model-7b' }
-  const { container, unmount } = await mountWith(configBody({ llm: { ...LLM_FULL, preference: null } }))
-  try {
-    assert.equal(container.querySelector('#coderef-llm').value, LLM_FOLLOW)
-    mountWith.post = {
-      body: configBody({ llm: { ...LLM_FULL, preference: pick, effective: { ...LLM_FULL.effective, provider: pick.provider, model: pick.model, warning: '' } } }),
-    }
-    await choose(container, llmKey(pick.provider, pick.model))
-    await clickSave(container)
-    const post = requests.find(r => r.method === 'POST')
-    assert.deepEqual(post.body.llmChoice, pick)
-    const status = container.querySelector('.coderef-config__status')
-    assert.ok(status.textContent.includes('LLM 模型：重启 DSH 后生效'), 'LLM 选择变化时应提示重启')
-  } finally {
-    mountWith.post = undefined
-    await unmount()
-  }
-})
-
-test('LLM 选择没变 → 保存成功但不提示重启 DSH', async () => {
+test('后端返回 400 → 状态栏显示错误文案（is-error）', async () => {
   const { container, unmount } = await mountWith(configBody({ llm: LLM_FULL }))
   try {
-    await clickSave(container)
-    const post = requests.find(r => r.method === 'POST')
-    assert.deepEqual(post.body.llmChoice, { provider: 'opencode-go', model: 'deepseek-v4.1-flash' })
-    const status = container.querySelector('.coderef-config__status')
-    assert.ok(status.textContent.includes('已保存'))
-    assert.ok(!status.textContent.includes('重启 DSH 后生效'), '选择未变不应提示 LLM 重启')
-  } finally {
-    await unmount()
-  }
-})
-
-test('后端对 llmChoice 返回 400 → 状态栏显示错误文案（is-error）', async () => {
-  const { container, unmount } = await mountWith(configBody({ llm: LLM_FULL }))
-  try {
-    mountWith.post = { status: 400, body: { ok: false, error: 'llmChoice 不是已配置的 provider / model' } }
-    await choose(container, LLM_FOLLOW)
+    mountWith.post = { status: 400, body: { ok: false, error: '请求包含未知字段' } }
     await clickSave(container)
     const status = container.querySelector('.coderef-config__status')
     assert.ok(status.className.includes('is-error'), '错误状态缺少 is-error')
-    assert.ok(status.textContent.includes('llmChoice 不是已配置的 provider / model'), '未显示后端 400 文案')
+    assert.ok(status.textContent.includes('请求包含未知字段'), '未显示后端 400 文案')
   } finally {
     mountWith.post = undefined
     await unmount()
   }
 })
 
-// ── 后端未升级：没有 llm 字段 ────────────────────────────────────────────────
+// ── 后端未升级 / llm 缺失 ────────────────────────────────────────────────────
 
-test('GET 没有 llm 字段 → 显示「未读取到模型信息」，不崩，POST 不带 llmChoice', async () => {
+test('GET 没有 llm 字段 → 显示「未读取到模型信息」，不崩，保存仍可用且 POST 不含 llmChoice', async () => {
   const { container, unmount } = await mountWith(configBody())
   try {
     const group = groupByTitle(container, 'LLM 模型')
     assert.ok(group, '缺少「LLM 模型」分组')
     assert.ok(group.textContent.includes(LLM_MISSING_TEXT), '缺少未读取到模型信息提示')
-    assert.equal(group.querySelector('#coderef-llm'), null, '后端未提供 llm 时不应画下拉框')
+    assert.equal(group.querySelector('#coderef-llm'), null, '不应画下拉框')
+    assert.equal(group.querySelector('select'), null)
+    assert.equal(group.textContent.includes(LLM_HINT), false, '缺失时不展示指引（只给降级文案）')
     await clickSave(container)
     const post = requests.find(r => r.method === 'POST')
     assert.ok(post, '没有发出 POST')
-    assert.ok(!('llmChoice' in post.body), '旧后端不接受未声明键：不应带 llmChoice')
-    assert.equal(post.body.confirm, 'review')
+    assert.deepEqual(post.body, { confirm: 'review', auditAuto: 'manual', hiddenStates: ['audit'] })
+    assert.equal('llmChoice' in post.body, false, 'POST 不应带 llmChoice')
     assert.ok(container.querySelector('.coderef-config__status').textContent.includes('已保存'))
   } finally {
     await unmount()
   }
 })
 
-test('GET 的 llm 只有部分字段（effective 为 null / preference 指向已下架模型）也不崩', async () => {
-  const llm = {
-    dshCurrent: null,
-    preference: { provider: 'gone', model: 'removed-model' },
-    effective: null,
-    options: [
-      { provider: 'opencode-go', model: 'deepseek-v4.1-flash' },
-    ],
-  }
-  const { container, unmount } = await mountWith(configBody({ llm }))
-  try {
-    const group = groupByTitle(container, 'LLM 模型')
-    assert.ok(group.textContent.includes('未读取到'))
-    const select = container.querySelector('#coderef-llm')
-    assert.equal(select.querySelector('option').textContent, '跟随 DSH 默认（无）')
-    assert.equal(select.value, llmKey('gone', 'removed-model'), '已保存偏好不在选项里也要如实回显')
-    const labels = [...select.querySelectorAll('option')].map(o => o.textContent)
-    assert.ok(labels.includes('gone · removed-model'))
-  } finally {
-    await unmount()
+test('llm 为 null / 非对象 → 同样降级为「未读取到模型信息」，不崩', async () => {
+  for (const llm of [null, 'x', 42, []]) {
+    const { container, unmount } = await mountWith(configBody({ llm }))
+    try {
+      const group = groupByTitle(container, 'LLM 模型')
+      assert.ok(group.textContent.includes(LLM_MISSING_TEXT), `llm=${JSON.stringify(llm)} 应降级`)
+    } finally {
+      await unmount()
+    }
   }
 })

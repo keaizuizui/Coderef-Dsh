@@ -1,10 +1,13 @@
 /**
  * 左侧配置页的 Host HTTP 接缝：
- *   GET  /plugin/coderef/config —— 读当前生效的策略开关 + `llm`（DSH 当前默认模型 / 偏好 /
- *                                  生效回显 / 可选模型目录，永不 500、永不含凭据值）；
+ *   GET  /plugin/coderef/config —— 读当前生效的策略开关 + `llm`（DSH 辅助模型给 CodeRef
+ *                                  解析出的路由 / 生效回显 / 可选模型目录，永不 500、永不含凭据值）；
  *   POST /plugin/coderef/config —— 保存并立即生效（写入 <projectRoot>/.coderef/settings.json）；
- *                                  额外接受 `llmChoice`（null=跟随 DSH 默认，或 {provider,model}），
- *                                  写模型偏好文件，不进 settings.json。
+ *                                  只接受既有 settings 键（confirm / auditAuto / hiddenStates）。
+ *
+ * 6.7.11：插件不再保存任何模型偏好 —— 旧版的 `llmChoice` 键已撤回，POST 带上它按未知键
+ * 拒绝（400，不落盘）；模型由用户在 DSH 设置（辅助模型 / 任务模型控件）里自己选。
+ * 响应里的 `llm.preference` 固定为 null，只为保持 6.7.10 以来的 `llm` 形状供 UI 使用。
  *
  * 采用与画布清单路由同一套接缝：webServer.register(exact, auth:'required')，
  * Client 同源 fetch。不接受路径参数，不接受未声明键；只由已登录的人侧页面触发。
@@ -14,7 +17,6 @@
 import { resolveRequestRoot } from './canvas/route.js'
 import { createSessionRootResolver } from './canvas/session-root.js'
 import { EDITABLE_KEYS, readSettings, writeSettings } from './config-store.js'
-import { readLlmPreference, validateLlmChoice, writeLlmPreference } from './llm-model.js'
 import { readService } from './skill/host.js'
 
 export const CONFIG_ROUTE_PATH = '/plugin/coderef/config'
@@ -49,13 +51,6 @@ function readBody(req) {
   })
 }
 
-/** 模型偏好读写适配器：默认直接用 llm-model 的磁盘实现，测试可注入临时文件版本。 */
-function preferenceAdapterOf(llmPreference) {
-  const read = typeof llmPreference?.read === 'function' ? llmPreference.read : () => readLlmPreference()
-  const write = typeof llmPreference?.write === 'function' ? llmPreference.write : value => writeLlmPreference(value)
-  return { read, write }
-}
-
 /** 只把已知字段透出去：provider/model/baseUrl/source/warning，绝不透传 key 类字段。 */
 function sanitizeEffective(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
@@ -68,26 +63,16 @@ function sanitizeEffective(value) {
   return out
 }
 
+const EMPTY_LLM = Object.freeze({ dshCurrent: null, preference: null, effective: null, options: [] })
+
 /**
  * 组装响应里的 `llm` 段（GET 与 POST 共用）。永不抛、永不 500：
- *   - 没注入 llmView（无宿主/旧接线）→ 只回偏好文件，其余 null / 空数组；
- *   - llmView 抛错 → 降级为同一默认形状并带 warning。
+ *   - 没注入 llmView（无宿主/旧接线）→ 默认空形状；
+ *   - llmView 抛错 → 降级为同一默认形状并带 warning；
+ *   - `preference` 恒为 null（插件侧不再保存模型偏好）。
  */
-async function snapshotLlm({ llmView, preferenceAdapter }) {
-  let preference = null
-  try {
-    const raw = preferenceAdapter.read()
-    preference = raw && typeof raw === 'object'
-      && typeof raw.provider === 'string' && raw.provider.trim().length > 0
-      && typeof raw.model === 'string' && raw.model.trim().length > 0
-      ? { provider: raw.provider.trim(), model: raw.model.trim() }
-      : null
-  } catch {
-    preference = null
-  }
-  if (typeof llmView !== 'function') {
-    return { dshCurrent: null, preference, effective: null, options: [] }
-  }
+async function snapshotLlm({ llmView }) {
+  if (typeof llmView !== 'function') return { ...EMPTY_LLM, options: [] }
   try {
     const raw = await llmView()
     const view = raw && typeof raw === 'object'
@@ -101,16 +86,9 @@ async function snapshotLlm({ llmView, preferenceAdapter }) {
       && view.dshCurrent.provider.trim().length > 0 && view.dshCurrent.model.trim().length > 0
       ? { provider: view.dshCurrent.provider, model: view.dshCurrent.model }
       : null
-    const preferenceValue = view.preference === undefined
-      ? preference
-      : (view.preference && typeof view.preference === 'object'
-        && typeof view.preference.provider === 'string' && typeof view.preference.model === 'string'
-        && view.preference.provider.trim().length > 0 && view.preference.model.trim().length > 0
-        ? { provider: view.preference.provider, model: view.preference.model }
-        : null)
     const out = {
       dshCurrent: current,
-      preference: preferenceValue,
+      preference: null,
       effective: sanitizeEffective(view.effective),
       options,
     }
@@ -122,7 +100,7 @@ async function snapshotLlm({ llmView, preferenceAdapter }) {
   } catch (error) {
     return {
       dshCurrent: null,
-      preference,
+      preference: null,
       effective: null,
       options: [],
       warning: `读取宿主模型信息失败：${String(error?.message ?? error)}`,
@@ -131,8 +109,7 @@ async function snapshotLlm({ llmView, preferenceAdapter }) {
 }
 
 /** 生成路由 handler；runtime 是 index.js 里的可变策略对象，POST 成功后原地更新。 */
-export function createConfigRouteHandler({ projectRoot, sessionRoot = null, runtime = null, fs, llmView = null, llmPreference = null } = {}) {
-  const preferenceAdapter = preferenceAdapterOf(llmPreference)
+export function createConfigRouteHandler({ projectRoot, sessionRoot = null, runtime = null, fs, llmView = null } = {}) {
   return async function handle(req, res) {
     const method = typeof req?.method === 'string' ? req.method.toUpperCase() : 'GET'
     if (method !== 'GET' && method !== 'POST') {
@@ -147,7 +124,7 @@ export function createConfigRouteHandler({ projectRoot, sessionRoot = null, runt
     }
     if (method === 'GET') {
       const current = readSettings(root, fs ? { fs } : undefined)
-      const llm = await snapshotLlm({ llmView, preferenceAdapter })
+      const llm = await snapshotLlm({ llmView })
       sendJson(res, 200, {
         ok: true,
         config: { confirm: current.confirm, auditAuto: current.auditAuto, hiddenStates: current.hiddenStates },
@@ -171,25 +148,12 @@ export function createConfigRouteHandler({ projectRoot, sessionRoot = null, runt
       sendJson(res, 400, { ok: false, error: '配置必须是对象' })
       return
     }
-    // llmChoice 是唯一新增的合法键：不走 settings.json，而是写模型偏好文件；
-    // 校验失败直接 400，什么都不落盘。
-    let llmChoiceProvided = false
-    let llmChoiceValue = null
-    if (Object.prototype.hasOwnProperty.call(patch, 'llmChoice')) {
-      llmChoiceProvided = true
-      const checked = validateLlmChoice(patch.llmChoice)
-      if (checked.ok !== true) {
-        sendJson(res, 400, { ok: false, error: checked.error })
-        return
-      }
-      llmChoiceValue = checked.value
-    }
-    const settingsPatch = { ...patch }
-    delete settingsPatch.llmChoice
+    // 只接受既有 settings 键：未声明的键（含已撤回的 llmChoice）由 writeSettings 校验拒绝，
+    // 校验先于写盘，失败时什么都不落盘、runtime 不变。
     let saved
     try {
-      if (Object.keys(settingsPatch).length > 0) {
-        saved = writeSettings(root, settingsPatch, fs ? { fs } : undefined)
+      if (Object.keys(patch).length > 0) {
+        saved = writeSettings(root, patch, fs ? { fs } : undefined)
         if (runtime && typeof runtime === 'object') {
           runtime.confirm = saved.confirm
           runtime.auditAuto = saved.auditAuto
@@ -204,26 +168,24 @@ export function createConfigRouteHandler({ projectRoot, sessionRoot = null, runt
           warnings: current.warnings,
         }
       }
-      if (llmChoiceProvided) await preferenceAdapter.write(llmChoiceValue)
     } catch (error) {
       sendJson(res, 400, { ok: false, error: String(error?.message ?? error) })
       return
     }
-    const llm = await snapshotLlm({ llmView, preferenceAdapter })
+    const llm = await snapshotLlm({ llmView })
     sendJson(res, 200, {
       ok: true,
       config: { confirm: saved.confirm, auditAuto: saved.auditAuto, hiddenStates: saved.hiddenStates },
       source: saved.source,
       warnings: saved.warnings,
       saved: true,
-      ...(llmChoiceProvided ? { llmChoice: 'saved' } : {}),
       llm,
     })
   }
 }
 
 /** 在宿主注册配置路由；宿主没有 webServer（CLI/TUI）时如实返回 registered:false。 */
-export function registerConfigRoute({ ctx, projectRoot, log, runtime, sessionRoot = undefined, fs, llmView = null, llmPreference = null } = {}) {
+export function registerConfigRoute({ ctx, projectRoot, log, runtime, sessionRoot = undefined, fs, llmView = null } = {}) {
   const webServer = readService(ctx, 'webServer')
   if (webServer === null || webServer === undefined || typeof webServer.register !== 'function') {
     return { registered: false, reason: '宿主没有 webServer（CLI/TUI 下没有左侧配置页）' }
@@ -236,7 +198,7 @@ export function registerConfigRoute({ ctx, projectRoot, log, runtime, sessionRoo
       kind: 'exact',
       path: CONFIG_ROUTE_PATH,
       auth: 'required',
-      handler: createConfigRouteHandler({ projectRoot, sessionRoot: resolveRoot, runtime, fs, llmView, llmPreference }),
+      handler: createConfigRouteHandler({ projectRoot, sessionRoot: resolveRoot, runtime, fs, llmView }),
     })
     return typeof dispose === 'function' ? { registered: true, dispose } : { registered: true }
   } catch (error) {

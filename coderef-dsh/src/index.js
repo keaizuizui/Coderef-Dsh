@@ -26,7 +26,7 @@ import { createWorkDirectionGate } from './work-direction.js'
 import { resolveToolPolicy } from './tools/tool-policy.js'
 import { appendEvent } from './replay/event-log.js'
 import { readDream } from './dream/read.js'
-import { readLlmPreference, resolveLlmForHost } from './llm-model.js'
+import { bindCoderefAuxiliary, resolveLlmForHost } from './llm-model.js'
 import { createDreamProducer, producerGates } from './resident/dream-producer.js'
 import { createCapabilityProbe } from './health/capability.js'
 import { probeHost } from './health/host.js'
@@ -852,13 +852,16 @@ export async function apply(ctx, config = {}) {
   // audited project is not the judgment layer. If no kernel is installed the
   // bridge stays a stub whose error names what to set, instead of spawning
   // `python -m core.mcp_server` inside the user's repository.
-  // LLM 模型跟随宿主（DSH 当前默认 / 用户偏好）：只有目标 provider 在支持表里、
-  // 且能从宿主 credentials 解析到凭据时才产出 env；任何失败/旧宿主缺服务都退化成
-  // env=null（内核走自己的 env / ~/.coderef/config.json / 默认），绝不影响启动。
-  // 凭据只进 spawn env（内存），不打日志、不落盘。
+  // LLM 模型来自 DSH 辅助模型体系（6.7.11）：向宿主声明任务 `coderef`，由用户在
+  // DSH 设置里选模型（默认辅助模型 / 任务模型控件），插件不再保存偏好。
+  // 只有解析出的 provider 在支持表里、且能从宿主 credentials 解析到凭据时才产出 env；
+  // 任何失败/旧宿主缺服务都退化成 env=null（内核走自己的 env / ~/.coderef/config.json /
+  // 默认），绝不影响启动。凭据只进 spawn env（内存），不打日志、不落盘。
+  // auxSlot 同时供配置页的 llmView 复用（同一任务槽）。
+  const auxSlot = bindCoderefAuxiliary(ctx)
   let llmHost = null
   try {
-    llmHost = await resolveLlmForHost({ ctx, pref: readLlmPreference() })
+    llmHost = await resolveLlmForHost({ ctx, slot: auxSlot })
   } catch {
     llmHost = null
   }
@@ -1378,7 +1381,7 @@ export async function apply(ctx, config = {}) {
       // GET / POST 响应里的 `llm` 段：每次现场向宿主要（不缓存），只回 view + options，
       // 绝不回 env / 凭据值。
       llmView: async () => {
-        const resolvedLlm = await resolveLlmForHost({ ctx, pref: readLlmPreference() })
+        const resolvedLlm = await resolveLlmForHost({ ctx, slot: auxSlot })
         return {
           ...resolvedLlm.view,
           options: resolvedLlm.options,

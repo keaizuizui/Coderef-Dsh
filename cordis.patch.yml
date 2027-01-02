@@ -2,7 +2,14 @@
 # 插入行用相对路径 ./，dsh 会把它们锚定到本文件所在目录（转成 file:// URL）。
 # Client 由 dsh-client-modules 沿 ./coderef-ui/src/index.js 向上找到 coderef-ui/package.json
 # 的 dsh.client 与 exports["./client"]，侧栏随之加载现成的 coderef-ui/lib/client.js。
+#
+# 6.7.11：CodeRef 的 LLM 模型走 DSH 辅助模型（auxiliary-model）体系。第三方组合包要自行
+# 提供任务偏好行：name 为 @deepseek-ai/dsh-auxiliary-model/slot，行 ID 必须以
+# auxiliary-model- 开头并后接任务 ID（coderef-dsh 声明的任务 id 是 coderef），DSH 会在
+# 声明方组合包的设置页渲染「任务模型」控件，由用户自己选模型。
 - insert:
+    - id: auxiliary-model-coderef
+      name: '@deepseek-ai/dsh-auxiliary-model/slot'
     - id: coderef-dsh
       name: './coderef-dsh/src/index.js'
     - id: coderef-ui
