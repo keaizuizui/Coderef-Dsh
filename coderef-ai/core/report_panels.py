@@ -330,6 +330,5 @@ def tech_panel(project_path: str, card: Optional[dict], layout_link: str = "") -
             'border-radius:8px;background:#0f1117"></iframe></section>')
     else:
         parts.append('<section><h2>技术分区图 <span class="badge badge-missing">未生成</span></h2>'
-                     '<p class="empty">尚无技术分区图。运行 '
-                     '<code>coderef_architecture</code> 生成（产物前缀 arch_layout_）。</p></section>')
+                     '<p class="empty">尚无技术分区图。由架构分析管线生成（产物前缀 arch_layout_）。</p></section>')
     return "".join(parts)

@@ -45,7 +45,7 @@ globalThis.EventSource = undefined
 const React = await import('react')
 const { createRoot } = await import('react-dom/client')
 const { setElementFactory } = await import('../src/client/cards.js')
-const { AssistantBody } = await import('../src/client/sidebar.js')
+const { AssistantBody, EVAL_CONSOLE_REL, isEvalConsolePath, findEvalConsolePath } = await import('../src/client/sidebar.js')
 const store = await import('../src/client/store.js')
 const { ASSISTANT_CSS } = await import('../src/client/index.js')
 
@@ -523,6 +523,107 @@ test('报告页签：innovation 明细是对象数组（name/module）时展示�
   }
 })
 
+// ── 5b. 项目评估台入口（报告页签）────────────────────────────────────────────
+
+/** 把成果清单 mock 成「带评估台入口」的形状。 */
+function artifactsWithEvalConsole(path) {
+  return {
+    ok: true, project: 'p', rootSource: 'session', generatedAt: 0,
+    counts: { ready: 1, partial: 0, draft: 0, missing: 0, total: 1 },
+    artifacts: [{
+      id: 'report-plain', title: '人话报告', summary: '已生成', status: 'ready',
+      source: 'deterministic', coverage: 'full', updatedAt: 0, relativePath: '.coderef/report/plain/index.html',
+      actions: [{ label: '打开完整报告', type: 'open', path: path.replace(/report\/html\/index\.html$/, 'report/plain/index.html') },
+        { label: '打开评估台', type: 'open', path }],
+    }],
+  }
+}
+
+test('评估台入口：成果清单确认文件存在时（报告页签）点「打开评估台」真的走 openFile', async () => {
+  const evalPath = 'D:/proj/.coderef/report/html/index.html'
+  artifactsPayload = artifactsWithEvalConsole(evalPath)
+  const { container, opened, unmount } = await mountPanel({
+    setup: sessionId => { store.publishStates(sessionId, REPORT_STATES) },
+  })
+  try {
+    await click(tabOf(container, 'report'))
+    const card = panelOf(container, 'report').querySelector('.coderef-assistant__eval')
+    assert.ok(card, '报告页签应有项目评估台入口卡')
+    assert.equal(card.getAttribute('data-eval'), 'ready')
+    assert.ok(card.textContent.includes('项目评估台'))
+    assert.ok(card.textContent.includes(EVAL_CONSOLE_REL))
+    const open = buttonByText(card, '打开评估台')
+    assert.ok(open, '确认存在时应给「打开评估台」按钮')
+    await click(open)
+    assert.deepEqual(opened, [evalPath], '应把成果清单里的真实绝对路径交给宿主 openFile')
+  } finally {
+    await unmount()
+    artifactsPayload = {
+      ok: true, project: 'p', rootSource: 'session', generatedAt: 0,
+      counts: { ready: 0, partial: 0, draft: 0, missing: 0, total: 0 }, artifacts: [],
+    }
+  }
+})
+
+test('评估台入口：未生成时不画打开按钮，如实提示并可让助理生成一次', async () => {
+  artifactsPayload = {
+    ok: true, project: 'p', rootSource: 'session', generatedAt: 0,
+    counts: { ready: 0, partial: 0, draft: 0, missing: 0, total: 0 }, artifacts: [],
+  }
+  const { container, asked, opened, unmount } = await mountPanel({
+    setup: sessionId => { store.publishStates(sessionId, REPORT_STATES) },
+  })
+  try {
+    await click(tabOf(container, 'report'))
+    const card = panelOf(container, 'report').querySelector('.coderef-assistant__eval')
+    assert.ok(card)
+    assert.equal(card.getAttribute('data-eval'), 'missing')
+    assert.equal(buttonByText(card, '打开评估台'), null, '文件不存在时不应画点不到的打开按钮')
+    assert.match(card.textContent, /评估台还没生成/)
+    const ask = buttonByText(card, '生成一次评估台')
+    assert.ok(ask, '有 askAssistant 时应给生成入口')
+    await click(ask)
+    assert.equal(asked.length, 1)
+    assert.match(asked[0], /coderef_report/)
+    assert.deepEqual(opened, [])
+  } finally {
+    await unmount()
+  }
+})
+
+test('评估台入口：宿主没有 openFile 时不画「打开评估台」按钮', async () => {
+  artifactsPayload = artifactsWithEvalConsole('D:/proj/.coderef/report/html/index.html')
+  const { container, unmount } = await mountPanel({
+    open: false,
+    setup: sessionId => { store.publishStates(sessionId, REPORT_STATES) },
+  })
+  try {
+    await click(tabOf(container, 'report'))
+    const card = panelOf(container, 'report').querySelector('.coderef-assistant__eval')
+    assert.ok(card)
+    assert.equal(card.getAttribute('data-eval'), 'ready')
+    assert.equal(buttonByText(card, '打开评估台'), null)
+    assert.match(card.textContent, /当前宿主不支持打开文件/)
+  } finally {
+    await unmount()
+    artifactsPayload = {
+      ok: true, project: 'p', rootSource: 'session', generatedAt: 0,
+      counts: { ready: 0, partial: 0, draft: 0, missing: 0, total: 0 }, artifacts: [],
+    }
+  }
+})
+
+test('评估台路径判定：只认 .coderef/report/html/index.html（正反斜杠/相对绝对均可）', () => {
+  assert.equal(isEvalConsolePath(EVAL_CONSOLE_REL), true)
+  assert.equal(isEvalConsolePath('D:\\proj\\.coderef\\report\\html\\index.html'), true)
+  assert.equal(isEvalConsolePath('./.coderef/report/html/index.html'), true)
+  assert.equal(isEvalConsolePath('.coderef/report/plain/index.html'), false)
+  assert.equal(isEvalConsolePath('D:/proj/.coderef/report/html/index.htm'), false)
+  assert.equal(findEvalConsolePath(artifactsWithEvalConsole('D:/proj/.coderef/report/html/index.html').artifacts),
+    'D:/proj/.coderef/report/html/index.html')
+  assert.equal(findEvalConsolePath([]), '')
+})
+
 // ── 6. 样式与响应式规则 ──────────────────────────────────────────────────────
 
 test('浅色响应式样式：页签分段、tile 网格、面板隐藏、空态按钮可换行、窄栏不设死宽度', () => {
@@ -539,6 +640,9 @@ test('浅色响应式样式：页签分段、tile 网格、面板隐藏、空态
   assert.ok(ruleOf('.coderef-assistant__tiles').includes('repeat(auto-fit,minmax(132px,1fr))'), 'tile 应自适应成网格')
   assert.ok(ruleOf('.coderef-assistant__empty-actions').includes('flex-wrap:wrap'))
   assert.ok(ruleOf('.coderef-assistant__action').includes('white-space:normal'), '行动按钮文字可换行，不截断')
+  // 评估台入口卡：保持现有浅色卡片风格，按钮可换行
+  assert.ok(ruleOf('.coderef-assistant__eval').includes('var(--cr-surface)'), '评估台入口应是浅色卡片')
+  assert.ok(ruleOf('.coderef-assistant__eval-actions').includes('flex-wrap:wrap'), '评估台入口按钮可换行')
   assert.ok(ruleOf('.coderef-canvas-list__action').includes('cursor:pointer'))
   assert.ok(ASSISTANT_CSS.includes('.coderef-states__word.is-attention{'), '状态词应有注意色')
   assert.ok(ASSISTANT_CSS.includes('.coderef-states__word.is-ok{'), '状态词应有正常色')

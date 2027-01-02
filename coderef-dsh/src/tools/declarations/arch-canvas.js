@@ -19,7 +19,8 @@ import { createKernelTool } from '../factory.js'
 /** 产物目录（相对项目根）：所有画布 HTML 只能落在这里。 */
 export const CANVAS_DIR_SEGMENTS = ['.coderef', 'canvas']
 const DEFAULT_OUTPUT = 'arch_canvas.html'
-const VIEWS = ['modules', 'roles', 'deps', 'overview']
+/** 内核真实支持的模式：html=渲染交互式页面并落盘；data=只返回结构化数据（不渲染 HTML）。 */
+const FORMATS = ['html', 'data']
 
 /**
  * @param {object} options
@@ -47,7 +48,8 @@ export function archCanvasToolSpec({ backend, projectRoot, timeoutMs = 300_000 }
       '把架构节点与依赖边渲染成交互式 HTML 画布，写到文件，不把大段 HTML 返回给模型；',
       '工具只回产物路径和一句话摘要，HTML 正文请用 read 工具自己打开该文件。',
       '同步等待渲染完成再返回（completed + 产物路径），不会只给 running/task_id 让调用方反复重试。',
-      '纯静态、确定性渲染，不调用模型；缺省视角展示当前项目的架构总览。',
+      '纯静态渲染，不调用模型；默认 HTML 模式产出「决策者架构总览 + 业务树画布」并同时生成业务流程画布。',
+      'format=data 时不渲染 HTML，只回结构化数据（业务树 tree + 业务语义 semantics），可直接当数据读。',
     ].join(''),
     parameters: {
       type: 'object',
@@ -56,18 +58,14 @@ export function archCanvasToolSpec({ backend, projectRoot, timeoutMs = 300_000 }
           type: 'string',
           description: '要可视化的项目目录（相对项目根或绝对路径）。省略则分析项目根。',
         },
-        view: {
-          type: 'string',
-          enum: VIEWS,
-          description: '画布视角：modules=模块分层，roles=角色职责，deps=依赖边，overview=架构总览（默认）。',
-        },
         title: {
           type: 'string',
-          description: '画布标题（可选）。',
+          description: '画布页面标题（可选）；省略用内核默认标题。',
         },
-        output: {
+        format: {
           type: 'string',
-          description: '产物文件名，只能是 .coderef/canvas/ 下的纯 .html 文件名（默认 arch_canvas.html）。',
+          enum: FORMATS,
+          description: '输出模式：html=渲染交互式 HTML 画布并落盘（默认）；data=只回结构化数据（tree + semantics），不写 HTML、不调模型。',
         },
       },
       additionalProperties: false,
@@ -81,6 +79,7 @@ export function archCanvasToolSpec({ backend, projectRoot, timeoutMs = 300_000 }
         throw new Error('项目根缺失，无法确定画布落盘目录')
       }
       const rawPath = typeof args?.path === 'string' && args.path.length > 0 ? args.path : root
+      const format = FORMATS.includes(args?.format) ? args.format : 'html'
       /** @type {Record<string, any>} */
       const mapped = {
         project_path: rawPath && !isAbsolute(rawPath) ? resolve(root, rawPath) : rawPath,
@@ -88,11 +87,13 @@ export function archCanvasToolSpec({ backend, projectRoot, timeoutMs = 300_000 }
         // and does not accept output_path. We validate the returned result_path
         // in assert() instead of trying to dictate the filename here.
         output_dir: join(root, '.coderef', 'canvas'),
-        view: VIEWS.includes(args?.view) ? args.view : 'overview',
+        format,
         // 内核默认把重活放后台并立刻回 {status:'running',task_id}；画布 HTML 可能
         // 已落盘但没有终态。这里显式同步，调用方一次拿到 completed + 路径。
         background: false,
       }
+      // data 模式只读结构化数据：显式关闭语义 LLM 调用，保证确定性、不花额度。
+      if (format === 'data') mapped.flow_use_llm = false
       if (typeof args?.title === 'string' && args.title.length > 0) mapped.title = args.title
       return mapped
     },
@@ -146,9 +147,6 @@ export function assertArchCanvas(result, canvasDir) {
   if (result === null || typeof result !== 'object' || Array.isArray(result)) {
     return { ok: false, reason: '内核返回的不是结构化对象，无法确认画布是否真的生成' }
   }
-  if (typeof canvasDir !== 'string' || canvasDir.length === 0) {
-    return { ok: false, reason: '未配置 canvas 目录，无法确认产物是否落在允许范围内' }
-  }
   // The kernel reports status:"completed" on success. A running/no-status
   // answer is a progress message, never a finished canvas.
   if (result.status !== undefined && result.status !== 'completed') {
@@ -164,6 +162,18 @@ export function assertArchCanvas(result, canvasDir) {
     const message = typeof result.error === 'string' ? result.error
       : typeof result.message === 'string' ? result.message : '未知错误'
     return { ok: false, reason: `内核明确报错，画布未生成：${message}` }
+  }
+  // format=data：只回结构化数据（tree/semantics），不写 HTML，不校验 canvas 路径。
+  if (String(result.format ?? '').toLowerCase() === 'data') {
+    const hasTree = result.tree !== undefined && result.tree !== null
+    const hasSemantics = result.semantics !== undefined && result.semantics !== null
+    if (!hasTree && !hasSemantics) {
+      return { ok: false, reason: 'data 模式返回体缺少结构化数据（tree/semantics），无法确认已产出' }
+    }
+    return { ok: true, summary: '架构画布结构化数据（format=data）：业务树与业务语义' }
+  }
+  if (typeof canvasDir !== 'string' || canvasDir.length === 0) {
+    return { ok: false, reason: '未配置 canvas 目录，无法确认产物是否落在允许范围内' }
   }
   const htmlPath = artifactPath(result)
   if (htmlPath === null) {
@@ -192,6 +202,18 @@ export function assertArchCanvas(result, canvasDir) {
 export function renderArchCanvas(result) {
   if (result === null || typeof result !== 'object') {
     return [{ type: 'text', text: '画布未返回结果。' }]
+  }
+  // format=data：只回结构化数据（白名单：tree / semantics / usage），不带 HTML。
+  if (String(result.format ?? '').toLowerCase() === 'data') {
+    const lines = ['架构画布数据（format=data，只读结构化输出，未生成 HTML）：']
+    if (result.tree !== undefined && result.tree !== null) {
+      lines.push(`业务树 tree：${JSON.stringify(result.tree)}`)
+    }
+    if (result.semantics !== undefined && result.semantics !== null) {
+      lines.push(`业务语义 semantics：${JSON.stringify(result.semantics)}`)
+    }
+    if (typeof result.usage === 'string' && result.usage.length > 0) lines.push(result.usage)
+    return [{ type: 'text', text: lines.join('\n') }]
   }
   const htmlPath = artifactPath(result)
   const lines = [

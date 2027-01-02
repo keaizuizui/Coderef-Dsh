@@ -1,12 +1,13 @@
 /**
  * 架构画布声明的测试（`coderef_arch_canvas`）。
  *
- * 重点不是"工具能调通"，而是三件事：
+ * 重点不是"工具能调通"，而是：
  *   1. 大段 HTML 真的写到 `<项目根>/.coderef/canvas/` 下的真实文件；
  *   2. render 只回路径 + 摘要，不把 HTML 正文塞进模型上下文；
- *   3. buildArgs 拒绝越界输出路径（../、绝对路径、子目录、非 .html）。
+ *   3. 声明参数与内核真实支持对齐：不宣称 view/output 等空转参数；title 透传；
+ *      format=data 只回结构化数据（tree/semantics）。
  *
- * 假 backend 模拟内核：按 buildArgs 传来的 output_path 写一份几十 KB 的 HTML，
+ * 假 backend 模拟内核：按 buildArgs 传来的参数写一份几十 KB 的 HTML，
  * 并**故意**把整份 HTML 塞回返回体——渲染层必须无视它。
  *
  * 零依赖：只用 node: 内置模块 + 假 backend。
@@ -49,8 +50,22 @@ process.on('exit', () => rmSync(projectRoot, { recursive: true, force: true }))
 
 console.log('\n# coderef_arch_canvas: HTML 落盘 / 渲染脱敏 / 越界防护')
 
-// 假内核：把 HTML 真正写到 output_path，并把整份 HTML 故意塞回返回体。
+// 假内核：记录收到的参数；把 HTML 真正写到 output_dir，并把整份 HTML 故意塞回返回体。
+const seen = []
 const { call } = tool((name, args) => {
+  seen.push(args)
+  if (args.format === 'data') {
+    return {
+      status: 'completed',
+      tool: name,
+      format: 'data',
+      project_path: projectRoot,
+      tree: { modules: ['ui', 'core'], edges: [['ui', 'core']] },
+      semantics: { lanes: [{ name: '业务' }], nodes: [], edges: [], clusters: [] },
+      html_body: BIG_HTML,
+      usage: '可直接读取 semantics.lanes / semantics.edges',
+    }
+  }
   mkdirSync(canvasDir, { recursive: true })
   // Mimic the real kernel: it takes output_dir and generates its own filename.
   mkdirSync(args.output_dir, { recursive: true })
@@ -64,19 +79,21 @@ const { call } = tool((name, args) => {
     message: '架构画布：12 个模块、18 条依赖边',
     nodes: 12,
     edges: 18,
-    view: args.view,
+    title: args.title,
     html_body: BIG_HTML,
     graph_html: BIG_HTML,
   }
 }, projectRoot)
 
-const outcome = await call({ view: 'deps', output: 'arch_canvas.html' })
+const outcome = await call({ title: '采购系统架构' })
 
-await check('1. HTML 真的写成 .coderef/canvas/ 下的文件', () => {
+await check('1. HTML 真的写成 .coderef/canvas/ 下的文件；title 透传、默认 format=html', () => {
   assert.equal(outcome.isError, false, `调用不应失败：${outcome.content?.[0]?.text}`)
   const file = join(canvasDir, 'arch_canvas.html')
   assert.equal(existsSync(file), true, `产物文件应存在：${file}`)
   assert.match(readFileSync(file, 'utf8'), /^<!doctype html>/)
+  assert.equal(seen[0].format, 'html')
+  assert.equal(seen[0].title, '采购系统架构')
 })
 
 await check('2. render 只回路径 + 摘要，不含大段 HTML', () => {
@@ -88,18 +105,19 @@ await check('2. render 只回路径 + 摘要，不含大段 HTML', () => {
   assert.ok(text.length < 500, `渲染长度 ${text.length} 过大，疑似夹带 HTML`)
 })
 
-await check('3. 非法输出路径被拒（防越界写）', () => {
+await check('3. 声明与内核真实参数对齐：只剩 path/title/format，不宣称 view/output', () => {
+  const spec = archCanvasToolSpec({ backend: {}, projectRoot })
+  assert.deepEqual(Object.keys(spec.parameters.properties).sort(), ['format', 'path', 'title'])
+  assert.deepEqual(spec.parameters.properties.format.enum, ['html', 'data'])
+  // 模型仍传旧参数（view/output）时：既不报错也不透传给内核（内核本来就不读）。
+  const mapped = spec.buildArgs({ view: 'deps', output: '../evil.html' }, { projectRoot })
+  assert.equal('view' in mapped, false)
+  assert.equal('output' in mapped, false)
+  assert.equal(mapped.output_dir, canvasDir)
+  // 输出文件名越界防护仍保留在导出的 resolveCanvasOutput（canvas-board / canvas/write 共用）。
   for (const bad of ['../evil.html', '/tmp/evil.html', 'sub/evil.html', 'evil.js', '..\\evil.html']) {
     assert.throws(() => resolveCanvasOutput(projectRoot, bad), /越界|非法/, `应拒绝：${bad}`)
   }
-  // 经工具调用也必须在触达内核前被拦下。
-  const { call: badCall } = tool(() => {
-    throw new Error('非法路径不应触达内核')
-  }, projectRoot)
-  return badCall({ output: '../evil.html' }).then(badOutcome => {
-    assert.equal(badOutcome.isError, true)
-    assert.match(badOutcome.content[0].text, /越界|非法/)
-  })
 })
 
 await check('4. assert 只认 canvas 目录下的产物路径', () => {
@@ -129,6 +147,21 @@ await check('6. isCanvasPath 已导出，供 flow-canvas 复用同一套边界�
   assert.equal(isCanvasPath(join(tmpdir(), 'not.coderef', 'canvas', 'a.html'), canvasDir), false)
   assert.equal(isCanvasPath(join(`${canvasDir}-evil`, 'a.html'), canvasDir), false)
   assert.equal(isCanvasPath(join(canvasDir, 'sub', 'a.html'), canvasDir), false)
+})
+
+await check('7. format=data 只回结构化数据（tree/semantics），不要求产物路径、不调用模型', async () => {
+  const dataOutcome = await call({ format: 'data' })
+  assert.equal(dataOutcome.isError, false, `data 模式不应失败：${dataOutcome.content?.[0]?.text}`)
+  const mapped = seen[seen.length - 1]
+  assert.equal(mapped.format, 'data')
+  assert.equal(mapped.flow_use_llm, false, 'data 模式必须显式关闭语义 LLM 调用')
+  const text = dataOutcome.content[0].text
+  assert.match(text, /format=data/)
+  assert.match(text, /"modules":\["ui","core"\]/)
+  assert.match(text, /"lanes":\[\{"name":"业务"\}\]/)
+  assert.doesNotMatch(text, /架构画布正文/)
+  assert.equal(assertArchCanvas({ status: 'completed', format: 'data', tree: {} }, canvasDir).ok, true)
+  assert.equal(assertArchCanvas({ status: 'completed', format: 'data' }, canvasDir).ok, false)
 })
 
 console.log(`\n${passed} passed`)

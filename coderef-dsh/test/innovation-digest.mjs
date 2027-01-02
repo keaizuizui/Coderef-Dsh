@@ -9,7 +9,7 @@
  */
 import assert from 'node:assert/strict'
 
-import { mineInnovation } from '../src/report/innovation-digest.js'
+import { classifyInnScan, mineInnovation } from '../src/report/innovation-digest.js'
 
 let passed = 0
 const check = (label, fn) => {
@@ -111,6 +111,88 @@ check('接受 findings 数组或带 findings 的对象两种入参', () => {
 check('建议全空时不当成材料（避免 key 为空串）', () => {
   const r = mineInnovation([{ suggestion: '' }, { suggestion: '   ' }])
   assert.equal(r.state, 'unknown')
+})
+
+// ── 聚合口径（内核 _burst_merge 后）在消费端的判读 ──
+console.log('\n# 聚合后返回体与驱动量闸门')
+
+/** 与内核 _burst_merge 聚合后 + _scan_tool 输出同形的返回体。 */
+const aggregatedBody = (overrides = {}) => ({
+  status: 'completed',
+  tool: 'coderef_scan',
+  dimension: 'inn',
+  project_path: '/proj',
+  findings: [{
+    id: 'inn-0',
+    category: 'propagation_gap',
+    severity: 'medium',
+    tier: 'medium',
+    kind: 'advice',
+    file: '/proj/config/settings.py',
+    line: 0,
+    title: '同类 30 条（代表：settings 缺少 输入校验链（validate → sanitize → normaliz…、arch_framework 缺少 输入校验链（validate → sanitize → no… 等，共 30 个不同实体）',
+    detail: '模块 settings 缺少「输入校验链（validate → sanitize → normalize）」。\n（此项为爆发式重复，共 30 次，涉及 30 个文件、30 个不同实体）',
+    suggestion: '模块 settings 缺少「输入校验链（validate → sanitize → normalize）」。',
+    count: 30,
+    locations: ['/proj/config/settings.py:0'],
+  }],
+  summary: {
+    total_files: 250,
+    total_lines: 114349,
+    findings: 1,
+    findings_weighted: 30,
+    analyzed_modules: 239,
+    clusters: 1,
+    high: 0,
+    medium: 1,
+    low: 0,
+    elapsed: 12.1,
+  },
+  errors: [],
+  ...overrides,
+})
+
+check('聚合返回体：缺口数取 findings_weighted/count（30），不是 findings.length（1）', () => {
+  const v = classifyInnScan(aggregatedBody(), { at: 123 })
+  assert.equal(v.kind, 'attention')
+  assert.equal(v.gaps, 30)
+  assert.equal(v.summary.startsWith('发现 30 处传播缺口：'), true)
+  assert.match(v.scope, /传播缺口 30 处/)
+})
+
+check('聚合标题不被误拆：module=settings，pattern=完整输入校验链，不混入第二个模块名', () => {
+  const v = classifyInnScan(aggregatedBody(), { at: 123 })
+  assert.equal(v.items.length, 1)
+  assert.equal(v.items[0].module, 'settings')
+  assert.equal(v.items[0].pattern, '输入校验链（validate → sanitize → normalize）')
+  assert.equal(v.items[0].count, 30)
+  assert.doesNotMatch(v.items[0].module, /同类|代表/)
+  assert.doesNotMatch(v.items[0].pattern, /arch_framework/)
+})
+
+check('驱动量为 0 且有文件：判未评估/无法判断，不判「正常 0 处」', () => {
+  const v = classifyInnScan(aggregatedBody({
+    findings: [],
+    summary: {
+      total_files: 474, total_lines: 174790, findings: 0, findings_weighted: 0,
+      analyzed_modules: 0, clusters: 0, high: 0, medium: 0, low: 0, elapsed: 2.3,
+    },
+  }), { at: 123 })
+  assert.equal(v.kind, 'failed')
+  assert.equal(v.status, 'unknown')
+  assert.equal(v.gaps, null)
+  assert.match(v.summary, /未评估/)
+  assert.doesNotMatch(v.summary, /没发现传播缺口/)
+})
+
+check('缺驱动量字段：default-deny 判无法判断，不冒充正常', () => {
+  const body = aggregatedBody()
+  delete body.summary.analyzed_modules
+  delete body.summary.clusters
+  const v = classifyInnScan(body, { at: 123 })
+  assert.equal(v.kind, 'failed')
+  assert.equal(v.gaps, null)
+  assert.match(v.summary, /驱动量/)
 })
 
 console.log(`\n  ${passed} checks passed`)

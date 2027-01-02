@@ -66,6 +66,9 @@ _VERDICT_CONFIRMED = "confirmed"         # 真问题
 _COMPLEXITY_NODE_THRESHOLD = 80   # 图谱节点数
 _CROSS_MODULE_EDGE_THRESHOLD = 60  # 跨模块边数
 
+# 创新传播确定性信号：prompt/降级里最多列出几条代表缺口
+_INN_MAX_SIGNALS = 5
+
 # 功能维度定义（label + 检查要点）
 FUNCTIONAL_DIMENSIONS = {
     "innovation_propagation": {
@@ -135,8 +138,48 @@ class FunctionalReviewer:
                 cross += cnt
         signals["cross_module_edges"] = cross
         signals["cross_module_warning"] = cross > _CROSS_MODULE_EDGE_THRESHOLD
+        # 创新传播确定性信号（同 architecture_complexity 的 signals 通道）：
+        # 只在该维度被列为重点时跑一次纯结构检测器（use_llm=False，无 LLM/网络）。
+        focus = [d.get("dimension", "") for d in (ctx.get("dimensions_focus") or [])
+                 if isinstance(d, dict)]
+        if "innovation_propagation" in focus:
+            signals.update(self._collect_inn_signals(project_path))
         ctx["signals"] = signals
         return ctx
+
+    def _collect_inn_signals(self, project_path: str) -> dict:
+        """创新传播确定性信号：纯结构检测路径（不调用 LLM / 网络）。
+
+        驱动量是「被检测器分析的模块签名数 / 有效聚类数（≥2 模块）」：
+        模块或聚类不足时 inn_assessed=False，表示没评估过，不能当成 0 缺口。
+        """
+        out = {
+            "inn_assessed": False,
+            "inn_analyzed_modules": 0,
+            "inn_clusters": 0,
+            "inn_gap_count": 0,
+            "inn_top_gaps": [],
+        }
+        try:
+            from core.innovation_propagation_detector import InnovationPropagationDetector
+            detector = InnovationPropagationDetector()
+            detector.detect(project_path, use_llm=False)
+            sigs = detector.collect_signatures(project_path)
+            clusters = [c for c in detector.cluster_modules(sigs) if len(c) >= 2]
+            gaps = list(getattr(detector, "gaps", []) or [])
+            out["inn_analyzed_modules"] = len(sigs)
+            out["inn_clusters"] = len(clusters)
+            out["inn_gap_count"] = len(gaps)
+            out["inn_assessed"] = len(sigs) >= 2 and len(clusters) >= 1
+            tops = []
+            for g in gaps[:_INN_MAX_SIGNALS]:
+                pname = getattr(getattr(g, "pattern", None), "pattern_name", "") or ""
+                tops.append(f"{getattr(g, 'target_module', '')} 缺少 {pname} 模式")
+            out["inn_top_gaps"] = tops
+        except Exception as e:  # noqa: BLE001
+            # 检测失败按未评估处理：不抛、不把失败读成「0 缺口」
+            logger.warning(f"[FunctionalReview] 创新传播确定性检测失败，按未评估处理: {e}")
+        return out
 
     def _summarize_findings(self, pipe_result) -> List[dict]:
         """把 11 工具 findings 汇总为精简列表（按 tier 高优先截断）。
@@ -189,6 +232,21 @@ class FunctionalReviewer:
             f"  [{f['tier']}] {f['tool']}/{f['category']}: {f['title']} @ {f['file']}"
             for f in findings) or "  （无发现）"
 
+        # 创新传播确定性信号（检测器纯结构结果）：只在本次收集过时展示。
+        inn_sec = ""
+        signals = ctx.get("signals", {})
+        if "inn_assessed" in signals:
+            assessed = bool(signals.get("inn_assessed"))
+            tops = "；".join(signals.get("inn_top_gaps") or []) or "（无）"
+            inn_sec = (
+                "\n## 创新传播确定性信号（纯结构检测，无 LLM）\n"
+                f"分析模块数: {signals.get('inn_analyzed_modules', 0)}, "
+                f"有效聚类数: {signals.get('inn_clusters', 0)}, "
+                f"传播缺口: {signals.get('inn_gap_count', 0)} 处, "
+                f"是否完成评估: {'是' if assessed else '否（可对比的同类模块不足，不等于 0 缺口）'}\n"
+                f"代表缺口: {tops}\n"
+            )
+
         return f"""请对以下项目做一次"功能层面"审查（不是逐行代码审查，而是判断各功能维度是否健康）。
 
 项目路径: {project_path}
@@ -202,7 +260,7 @@ class FunctionalReviewer:
 跨模块边数: {ctx['signals']['cross_module_edges']}
 复杂度告警: {"是" if ctx['signals']['complexity_warning'] else "否"}
 跨模块耦合告警: {"是" if ctx['signals']['cross_module_warning'] else "否"}
-
+{inn_sec}
 ## 本次审计重点功能维度
 {chr(10).join(dim_lines)}
 
@@ -280,13 +338,39 @@ class FunctionalReviewer:
                     "suggestion": "优先做结构重构/拆分高耦合模块" if warn else "维持现状",
                 })
             elif dim in ("innovation_propagation",):
-                dim_reviews.append({
-                    "dimension": dim, "label": d.get("label", dim),
-                    "verdict": "attention",
-                    "summary": "创新传播需人工结合设计文档核验",
-                    "detail": "创新传播依赖语义判断，LLM 不可用时降级为人工核验。",
-                    "suggestion": "结合创新设计文档人工核对传播一致性",
-                })
+                # 与 architecture_complexity 同通道：用确定性 inn 检测器的 signals
+                # 给结构化结论；没评估过（模块/聚类不足）如实标 unknown，不说 healthy。
+                assessed = bool(signals.get("inn_assessed"))
+                gaps_n = int(signals.get("inn_gap_count") or 0)
+                mods = int(signals.get("inn_analyzed_modules") or 0)
+                cls_n = int(signals.get("inn_clusters") or 0)
+                tops = [t for t in (signals.get("inn_top_gaps") or []) if t]
+                if not assessed:
+                    dim_reviews.append({
+                        "dimension": dim, "label": d.get("label", dim),
+                        "verdict": "unknown",
+                        "summary": "可对比的同类模块不足，创新传播未评估",
+                        "detail": (f"确定性检测只分析了 {mods} 个模块、{cls_n} 个有效聚类；"
+                                   "没有可对比的同类模块不等于没有传播缺口。"),
+                        "suggestion": "指向包含多个 Python 模块的项目根后重试，或结合设计文档人工核验",
+                    })
+                elif gaps_n > 0:
+                    dim_reviews.append({
+                        "dimension": dim, "label": d.get("label", dim),
+                        "verdict": "attention",
+                        "summary": f"检测到 {gaps_n} 处创新传播缺口",
+                        "detail": (f"分析 {mods} 个模块 / {cls_n} 个有效聚类；代表缺口："
+                                   + "；".join(tops[:3])),
+                        "suggestion": "参考同类模块已有实现，统一传播缺失的设计模式",
+                    })
+                else:
+                    dim_reviews.append({
+                        "dimension": dim, "label": d.get("label", dim),
+                        "verdict": "healthy",
+                        "summary": "未检测到创新传播缺口",
+                        "detail": f"分析 {mods} 个模块 / {cls_n} 个有效聚类，纯结构检测未发现缺口",
+                        "suggestion": "维持现状",
+                    })
             elif dim == "regression_risk":
                 dim_reviews.append({
                     "dimension": dim, "label": d.get("label", dim),
@@ -297,8 +381,10 @@ class FunctionalReviewer:
                 })
         # 整体结论
         high = sum(1 for f in findings if f.get("tier") == "high")
+        # 维度未评估（unknown）也不能把整体读成 healthy：宁可说需关注，不说过关。
+        needs_attention = any(r.get("verdict") in ("attention", "unknown") for r in dim_reviews)
         overall = {
-            "verdict": "attention" if (high or any(r["verdict"] == "attention" for r in dim_reviews)) else "healthy",
+            "verdict": "attention" if (high or needs_attention) else "healthy",
             "summary": f"静态发现 HIGH {high} 条" + (f"，{len(dim_reviews)} 个维度需关注" if dim_reviews else ""),
         }
         return {
@@ -306,6 +392,7 @@ class FunctionalReviewer:
             "dimension_reviews": dim_reviews,
             "overall": overall,
             "recommendation": "LLM 不可用，已降级为静态功能审查。建议配置 API Key 后重跑以获得语义级功能结论。",
+            "signals": signals,
             "degraded": True,
         }
 
@@ -494,6 +581,7 @@ class FunctionalReviewer:
             "dimension_reviews": dim_reviews,
             "overall": overall,
             "recommendation": str(data.get("recommendation", "") or ""),
+            "signals": ctx.get("signals", {}),
             "degraded": False,
             "screen": screen,
         }

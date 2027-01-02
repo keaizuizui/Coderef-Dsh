@@ -123,7 +123,21 @@
     }
   },
   {
-    "claim": "6.7.5 trustgraph 借鉴四块已实现：规则本体 17 条登记与漂移校验、门三态字段、PROV 映射、可校验上下文包（digest 防篡改）",
+    "claim": "6.7.5 规则本体 17 条登记与双向漂移校验已实现（与 param-rules.json / CHANGE 规则 / verify-hints 检查类交叉比对，漂移即报错）",
+    "evidence": {
+      "test": "coderef-dsh/test/rules-ontology.mjs",
+      "label": "真实真源交叉校验通过：17 条登记、PARAM/CROSS + CHANGE + 5 个提示类全部对齐"
+    }
+  },
+  {
+    "claim": "6.7.5 门三态口径已落到 pre-step 事件：inject_relevance / evidence_gate 事件只增 policy + determination 字段",
+    "evidence": {
+      "test": "coderef-dsh/test/policy-tri.mjs",
+      "label": "事件带 policy + determination：相关回合 allowed、无关回合 filtered；证据不足 filtered、充分 allowed"
+    }
+  },
+  {
+    "claim": "6.7.5 PROV 映射与可校验上下文包（digest 防篡改）已实现",
     "evidence": {
       "test": "coderef-dsh/test/context-bundle.mjs",
       "label": "bundle 结构：schema、8 条产物含 prov、规则本体摘要含 observed FALSY-01、digest 可验"

@@ -61,6 +61,12 @@ export const ASSISTANT_CSS = `
 .coderef-assistant__sub-title{font-size:11.5px;font-weight:700;color:var(--cr-muted);letter-spacing:.02em}
 .coderef-assistant__env{font-size:12px;color:var(--cr-muted);padding:0 0 8px;border-bottom:1px solid var(--cr-line);margin-bottom:10px}
 .coderef-assistant__card{border:1px solid var(--cr-line);border-radius:10px;background:var(--cr-surface);padding:9px 10px;display:flex;flex-direction:column;gap:6px;min-width:0}
+/* 项目评估台入口卡（报告页签）：浅色同风格卡片，按钮复用 __action */
+.coderef-assistant__eval{border:1px solid var(--cr-line);border-radius:10px;background:var(--cr-surface);padding:9px 10px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.coderef-assistant__eval-title{font-size:12.5px;font-weight:700;line-height:1.4;color:var(--cr-ink)}
+.coderef-assistant__eval-note{font-size:11.5px;line-height:1.5;color:var(--cr-muted);word-break:break-word}
+.coderef-assistant__eval-path{font-size:11px;line-height:1.45;color:var(--cr-faint);word-break:break-all}
+.coderef-assistant__eval-actions{display:flex;flex-wrap:wrap;gap:6px}
 /* 指标块：体检单式 tile 网格（窄栏自动折成两列；数值与分子分母都来自原文） */
 .coderef-assistant__tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:8px}
 .coderef-assistant__tile{display:flex;flex-direction:column;gap:4px;padding:9px 10px;border:1px solid var(--cr-line);border-radius:10px;background:var(--cr-surface);min-width:0}

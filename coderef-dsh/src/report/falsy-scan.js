@@ -151,8 +151,8 @@ function collectFiles(root) {
  * 扫一个项目，返回观察候选（不是 findings）。
  *
  * @param {string} projectRoot
- * @param {{ lookup?: (id: string) => any }} [options] 规则本体查询（默认 getRule；测试用于模拟未登记 / deprecated）
- * @returns {{ ok: true, project: string, scannedFiles: number, skippedLarge: number, truncatedFiles: boolean, truncatedHits: boolean, candidates: { file: string, line: number, name: string, defaultValue: string, snippet: string }[] } | { ok: false, reason: string }}
+ * @param {{ lookup?: (id: string) => any }|null} [options] 规则本体查询（默认 getRule；测试用于模拟未登记 / 非 observed）
+ * @returns {{ ok: true, disabled: boolean, rule: { id: string, status: string, kind: string }|null, project: string, scannedFiles: number, skippedLarge: number, truncatedFiles: boolean, truncatedHits: boolean, candidates: { file: string, line: number, name: string, defaultValue: string, snippet: string }[] } | { ok: false, reason: string }}
  */
 export function scanProject(projectRoot, options = {}) {
   const raw = typeof projectRoot === 'string' ? projectRoot.trim() : ''
@@ -167,11 +167,13 @@ export function scanProject(projectRoot, options = {}) {
   if (typeof info.isDirectory !== 'function' || info.isDirectory() !== true) {
     return { ok: false, reason: `项目根不是目录：${root}` }
   }
-  // 规则本体（6.7.5）：FALSY-01 必须登记在观察态；本体里被标 deprecated 时本扫描自动停用。
+  // 规则本体（6.7.5）：FALSY-01 必须登记为 observation/observed 才扫描；未登记（null/undefined/非对象）、
+  // kind 不是 observation、status 不是 observed（deprecated 或误写成 active）→ 停用不扫描。
   const lookup = typeof options?.lookup === 'function' ? options.lookup : getRule
   const rule = lookup(FALSY_RULE_ID)
-  const ruleInfo = rule === null ? null : { id: rule.id, status: rule.status, kind: rule.kind }
-  if (rule === null || rule.kind !== 'observation' || rule.status === 'deprecated') {
+  const isRuleObject = rule !== null && typeof rule === 'object'
+  const ruleInfo = isRuleObject ? { id: rule.id, status: rule.status, kind: rule.kind } : null
+  if (!isRuleObject || rule.kind !== 'observation' || rule.status !== 'observed') {
     return {
       ok: true,
       disabled: true,

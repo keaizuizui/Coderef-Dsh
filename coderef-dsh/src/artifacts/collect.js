@@ -281,6 +281,11 @@ function collectReportPlain(ctx) {
   const md = probeFile(ctx, ['.coderef', 'report', 'plain', 'index.md'])
   const htmlOk = readable(html)
   const mdOk = readable(md)
+  // 评估台（五 Tab 技术深挖页，产品 F 轨 / UX U 轨结论在其中）：文件在才给「打开评估台」，
+  // 不在就不给打开按钮，绝不指向不存在的页面。
+  const evalHtml = probeFile(ctx, ['.coderef', 'report', 'html', 'index.html'])
+  const evalOk = readable(evalHtml)
+  const evalActions = evalOk ? [{ label: '打开评估台', type: 'open', path: evalHtml.path }] : []
   const askRefresh = {
     label: '刷新一次人话报告',
     type: 'ask',
@@ -308,6 +313,7 @@ function collectReportPlain(ctx) {
       meta,
       actions: [
         { label: '打开完整报告', type: 'open', path: html.path },
+        ...evalActions,
         askRefresh,
       ],
     })
@@ -324,7 +330,7 @@ function collectReportPlain(ctx) {
       path: md.path,
       relativePath: md.rel,
       meta: [{ label: '更新时间', value: formatTime(md.mtime) }],
-      actions: [askRefresh],
+      actions: [...evalActions, askRefresh],
     })
   }
   const notes = []
@@ -345,7 +351,7 @@ function collectReportPlain(ctx) {
     coverage: broken ? 'partial' : 'none',
     updatedAt: null,
     ...(broken ? { meta: notes.map((note, index) => ({ label: `读取异常${index + 1}`, value: note })) } : {}),
-    actions: [askGenerate],
+    actions: [...evalActions, askGenerate],
   })
 }
 
@@ -923,7 +929,7 @@ function collectKnowledge(ctx) {
   const ask = {
     label: '重新构建架构与身份',
     type: 'ask',
-    prompt: '请为这个项目构建知识图谱与架构身份（运行 coderef_architecture 与 coderef_arch_identity），然后用一句话说明结果。',
+    prompt: '请为这个项目构建知识图谱与架构身份（运行 coderef_audit 与 coderef_arch_identity），然后用一句话说明结果。',
   }
 
   const htmlCandidates = [

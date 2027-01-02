@@ -36,10 +36,15 @@ export function toProvArtifact(item) {
   if (item === null || typeof item !== 'object') return null
   const id = String(item.id ?? '')
   if (id.length === 0) return null
-  const prov = item.provenance !== null && typeof item.provenance === 'object' ? item.provenance : null
+  // provenance 必须是普通对象（数组不算血统）；files 只保留带非空 path 字符串的项——不编 undefined 源文件实体。
+  const prov = item.provenance !== null && typeof item.provenance === 'object' && !Array.isArray(item.provenance)
+    ? item.provenance
+    : null
   const activityId = `coderef:activity/${id}/${prov && prov.generatedAt !== null && prov.generatedAt !== undefined ? String(prov.generatedAt) : 'unknown'}`
   const agentSlug = slugOf(prov ? prov.generator : '', 'unknown')
-  const files = Array.isArray(prov?.files) ? prov.files : []
+  const files = Array.isArray(prov?.files)
+    ? prov.files.filter(f => f !== null && typeof f === 'object' && typeof f.path === 'string' && f.path.length > 0)
+    : []
   return {
     '@id': `coderef:entity/artifact/${id}`,
     '@type': 'prov:Entity',

@@ -156,6 +156,24 @@ def _scan_tool(a: dict) -> str:
     pp = a["project_path"]
     r = Pipe().run_single(pp, tool)
     from core.result_envelope import for_scan
+    summary = {
+        "total_files": r.total_files, "total_lines": r.total_lines,
+        "findings": len(r.findings),
+        # 加权总数：把聚合条目的 count 展开回真实违规数，
+        # 与 findings（聚合后的条目数）互补，供调用方估算真实规模。
+        "findings_weighted": sum(getattr(f, "count", 1) for f in r.findings),
+        "high": sum(1 for f in r.findings if f.tier.value == "high"),
+        "medium": sum(1 for f in r.findings if f.tier.value == "medium"),
+        "low": sum(1 for f in r.findings if f.tier.value == "low"),
+        "elapsed": r.elapsed,
+    }
+    # inn 驱动量：被检测器真正分析过的模块签名数 / 有效聚类数（≥2 模块）。
+    # total_files 是审计扫描的文件数，不能代表检测器评估过模块；消费端用这两个
+    # 字段区分「扫过且 0 缺口」与「0 模块被分析（未评估）」。
+    inn_stats = getattr(r, "inn_stats", None)
+    if isinstance(inn_stats, dict):
+        summary["analyzed_modules"] = int(inn_stats.get("analyzed_modules", 0) or 0)
+        summary["clusters"] = int(inn_stats.get("clusters", 0) or 0)
     return json.dumps({
         "status": "completed",
         "tool": "coderef_scan",
@@ -168,6 +186,8 @@ def _scan_tool(a: dict) -> str:
                 "line_label": f.line_label, "title": f.title,
                 "detail": f.detail, "suggestion": f.suggestion,
                 "xval_by": f.xval_by,
+                # 缺陷/建议语义：defect=缺陷/缺失；advice=工程化改进建议（非缺陷）。
+                "kind": getattr(f, "kind", "defect"),
                 # 降噪聚合保留的追溯字段：count=该 finding 代表的同规则违规数，
                 # locations=代表位置（其余位置数见 detail 文案）。硬约束：工具结果
                 # 必须完整收集，禁止静默丢弃管道层精心保留的结构化字段。
@@ -176,17 +196,7 @@ def _scan_tool(a: dict) -> str:
             }
             for f in r.findings
         ],
-        "summary": {
-            "total_files": r.total_files, "total_lines": r.total_lines,
-            "findings": len(r.findings),
-            # 加权总数：把聚合条目的 count 展开回真实违规数，
-            # 与 findings（聚合后的条目数）互补，供调用方估算真实规模。
-            "findings_weighted": sum(getattr(f, "count", 1) for f in r.findings),
-            "high": sum(1 for f in r.findings if f.tier.value == "high"),
-            "medium": sum(1 for f in r.findings if f.tier.value == "medium"),
-            "low": sum(1 for f in r.findings if f.tier.value == "low"),
-            "elapsed": r.elapsed,
-        },
+        "summary": summary,
         "errors": r.errors,
         "envelope": _env_with_freshness(
             for_scan(len(r.findings), tool, r.errors), pp, ["kg_db"]),

@@ -1125,7 +1125,13 @@ class InnovationPropagationDetector:
         return signatures
 
     def _is_code_dir(self, dirpath: str) -> bool:
-        """判断目录是否为代码目录（非文档/资料/配置等非代码目录）"""
+        """判断目录是否应下钻扫描（本层像代码目录，或还有子目录可能含代码）。
+
+        修复：旧实现只按「本层 .py 占文件数比例 >= 0.20」判定是否下钻，仓库根/单仓
+        多包根（顶层 README/LICENSE/配置多、代码都在子目录）会被整棵剪掉——实测仓库
+        根 0 签名、0 聚类，不是「没有传播缺口」而是根本没扫。文件本来就会按 .py 过滤，
+        这里只决定是否下钻：只有「叶子目录且 .py 占比过低」才剪掉。
+        """
         try:
             entries = list(os.scandir(dirpath))
         except (OSError, PermissionError):
@@ -1133,11 +1139,14 @@ class InnovationPropagationDetector:
         if not entries:
             return False
         files = [e for e in entries if e.is_file()]
+        dirs = [e for e in entries if e.is_dir()]
         if not files:
             return True  # 空目录或只有子目录，继续递归
         py_count = sum(1 for e in files if e.name.endswith(".py"))
         ratio = py_count / len(files)
-        return ratio >= self.NON_CODE_DIR_THRESHOLD
+        if ratio >= self.NON_CODE_DIR_THRESHOLD:
+            return True
+        return bool(dirs)
 
     def _read_file(self, file_path: str) -> Optional[str]:
         """安全读取文件"""

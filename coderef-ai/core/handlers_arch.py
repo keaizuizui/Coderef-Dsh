@@ -439,8 +439,11 @@ def _arch_canvas(a: dict) -> str:
         }, ensure_ascii=False)
 
     output_dir = a.get("output_dir")
+    title = a.get("title")
+    title = title.strip() if isinstance(title, str) and title.strip() else None
     filepath = render_arch_view(project_path=pp, target_arch=ta,
-                                output_dir=output_dir)
+                                output_dir=output_dir,
+                                **({"title": title} if title else {}))
     r = {
         "status": "completed",
         "tool": "coderef_arch_canvas",
@@ -480,8 +483,11 @@ def _flow_canvas(a: dict) -> str:
     output_dir = a.get("output_dir")
     max_entries = a.get("max_entries", 6)
     max_depth = a.get("max_depth", 6)
+    title = a.get("title")
+    title = title.strip() if isinstance(title, str) and title.strip() else None
     filepath = FlowCanvas().generate(project_path=pp, output_dir=output_dir,
-                                     max_entries=max_entries, max_depth=max_depth)
+                                     max_entries=max_entries, max_depth=max_depth,
+                                     **({"title": title} if title else {}))
     return json.dumps({
         "status": "completed",
         "tool": "coderef_flow_canvas",

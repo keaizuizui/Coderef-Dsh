@@ -5,11 +5,11 @@
  * 写之前（返回值非空即拒绝），以及普通改动不会被误拦。
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createChangeGuard, countCategorySignals } from '../src/guards/change.js'
+import { CHANGE_RULE_IDS, createChangeGuard, countCategorySignals } from '../src/guards/change.js'
 import { touchedPaths } from '../src/guards/patch.js'
 import { createTrace } from '../src/observation/trace.js'
 
@@ -30,6 +30,15 @@ function seed(rel, text) {
 }
 
 const guard = createChangeGuard({ projectRoot: () => root, mode: 'all', trace: createTrace() })
+
+check('CHANGE_RULE_IDS 与源码里实际 deny 的 CHANGE-0n 一致（真源常量不漂移）', () => {
+  // 规则本体（src/rules/ontology.js / scripts/rules-ontology.mjs）引用的 CHANGE id 以此常量为真源；
+  // 这里直接扫 change.js 源码里 deny(..., 'CHANGE-0n', ...) 的实际用法，新增/改名没同步常量就红。
+  const source = readFileSync(new URL('../src/guards/change.js', import.meta.url), 'utf8')
+  const used = [...new Set([...source.matchAll(/\bdeny\([^)\n]*?'(CHANGE-\d+)'/g)].map(m => m[1]))].sort()
+  assert.ok(used.length > 0, '源码里应至少扫到一条 CHANGE 规则号')
+  assert.deepEqual([...CHANGE_RULE_IDS].sort(), used, 'CHANGE_RULE_IDS 必须等于 change.js 里实际拒绝的规则号')
+})
 
 console.log('\n# 四类退化规则')
 

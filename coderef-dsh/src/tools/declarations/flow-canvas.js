@@ -19,7 +19,6 @@ import { createKernelTool } from '../factory.js'
 import { CANVAS_DIR_SEGMENTS, isCanvasPath } from './arch-canvas.js'
 
 const DEFAULT_OUTPUT = 'flow_canvas.html'
-const VIEWS = ['stages', 'sequence', 'ownership', 'overview']
 
 /**
  * @param {object} options
@@ -45,9 +44,9 @@ export function flowCanvasToolSpec({ backend, projectRoot, timeoutMs = 300_000 }
     description: [
       '用户说「画一张业务流程图」「把某个 flow 的阶段 / 时序 / 责任归属画出来」「流程可视化」，',
       '或要把流程发同事、存档时调用本工具。',
-      '把流程阶段与流转边渲染成交互式 HTML 画布，写到文件，不把大段 HTML 返回给模型；',
+      '把入口管线与跨模块数据流渲染成交互式 HTML 画布，写到文件，不把大段 HTML 返回给模型；',
       '工具只回产物路径和一句话摘要，HTML 正文请用 read 工具自己打开该文件。',
-      '纯静态、确定性渲染，不调用模型；缺省视角展示指定流程的阶段总览。',
+      '纯静态、确定性渲染，不调用模型；画布覆盖项目全部入口管线与跨模块数据流，可用 title 指定标题。',
     ].join(''),
     parameters: {
       type: 'object',
@@ -56,22 +55,9 @@ export function flowCanvasToolSpec({ backend, projectRoot, timeoutMs = 300_000 }
           type: 'string',
           description: '要可视化的项目目录（相对项目根或绝对路径）。省略则分析项目根。',
         },
-        flow_id: {
-          type: 'string',
-          description: '只画指定流程（流程 id 或名称片段）；省略则画全部流程的总览。',
-        },
-        view: {
-          type: 'string',
-          enum: VIEWS,
-          description: '画布视角：stages=阶段流转，sequence=时序，ownership=责任归属，overview=流程总览（默认）。',
-        },
         title: {
           type: 'string',
-          description: '画布标题（可选）。',
-        },
-        output: {
-          type: 'string',
-          description: '产物文件名，只能是 .coderef/canvas/ 下的纯 .html 文件名（默认 flow_canvas.html）。',
+          description: '画布标题（可选）；省略用内核默认标题。',
         },
       },
       additionalProperties: false,
@@ -91,9 +77,7 @@ export function flowCanvasToolSpec({ backend, projectRoot, timeoutMs = 300_000 }
         // and does not accept output_path. We validate the returned result_path
         // in assert() instead of trying to dictate the filename here.
         output_dir: join(root, '.coderef', 'canvas'),
-        view: VIEWS.includes(args?.view) ? args.view : 'overview',
       }
-      if (typeof args?.flow_id === 'string' && args.flow_id.length > 0) mapped.flow_id = args.flow_id
       if (typeof args?.title === 'string' && args.title.length > 0) mapped.title = args.title
       return mapped
     },

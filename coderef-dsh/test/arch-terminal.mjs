@@ -37,7 +37,7 @@ try {
     const spec = archCanvasToolSpec({ backend: backend(answer), projectRoot: root })
     const tool = createKernelTool(spec).definition
     await check('相对路径按项目根解析，并强制同步（background:false）', async () => {
-      const value = await tool.execute({ path: '.', view: 'overview' }, {})
+      const value = await tool.execute({ path: '.' }, {})
       assert.equal(calls[0].args.project_path, root)
       assert.equal(calls[0].args.background, false)
       assert.match(value.report, /arch_canvas\.html/)

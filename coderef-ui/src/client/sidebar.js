@@ -6,7 +6,7 @@
  *   1. 总览  —— 四态状态卡（项目状态）+ 体检单式指标块（这个项目现在怎么样）
  *               + 这些数字从哪来（来源与四态注入，紧凑卡片）
  *   2. 报告  —— 把四态展开成报告卡（结论、口径、条目、真实存在的入口）+ 流程状态
- *               + 最近一次项目体检结果原文（折叠）
+ *               + 最近一次项目体检结果原文（折叠）+ 项目评估台入口（打开 .coderef/report/html/index.html）
  *   3. 成果  —— 这个项目真实存在的产物清单（沿用 artifacts-tab.js）：状态 / 口径 / 覆盖徽章
  *               + 边界说明卡；只列接口真实返回的条目，未生成 ≠ 没有问题
  *   4. 观察  —— 我注意到的（对话观察 / 梦与操作记忆标「还没核实」；环境事实是确定性扫描）
@@ -23,7 +23,39 @@ import {
 } from './cards.js'
 import { SIDEBAR, useEffect, useRef, useState } from '../harness-api.js'
 import { CanvasList } from './canvas-list.js'
-import { ArtifactsTab } from './artifacts-tab.js'
+import { ArtifactsTab, fetchArtifacts } from './artifacts-tab.js'
+
+/** 项目评估台产物（五 Tab 技术深挖页）相对项目根的位置。 */
+export const EVAL_CONSOLE_REL = '.coderef/report/html/index.html'
+
+/**
+ * 路径是否指向评估台产物（.coderef/report/html/index.html）。
+ * 接受相对路径与绝对路径（正反斜杠都归一），但必须落在 .coderef/report/html 下。
+ * @param {unknown} value
+ */
+export function isEvalConsolePath(value) {
+  const text = String(value ?? '').trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
+  return /(?:^|\/)\.coderef\/report\/html\/index\.html$/i.test(text)
+}
+
+/**
+ * 从成果清单里找评估台的真实绝对路径；找不到返回空串（不编造路径）。
+ * @param {unknown} artifacts
+ */
+export function findEvalConsolePath(artifacts) {
+  for (const item of Array.isArray(artifacts) ? artifacts : []) {
+    if (item === null || typeof item !== 'object') continue
+    for (const action of Array.isArray(item.actions) ? item.actions : []) {
+      if (action !== null && typeof action === 'object' && action.type === 'open' && isEvalConsolePath(action.path)) {
+        return String(action.path).trim()
+      }
+    }
+    if (isEvalConsolePath(item.relativePath) && typeof item.path === 'string' && item.path.trim().length > 0) {
+      return item.path.trim()
+    }
+  }
+  return ''
+}
 
 
 /** 内置文案：dsh 只加载 conversation namespace，自定义 locale 不加载时 t() 会返回 key。 */
@@ -92,6 +124,16 @@ const COPIES = {
   'assistant.reportFlowTitle': '流程与进度',
   'assistant.reportGovTitle': '最近一次项目体检结果',
   'assistant.reportRaw': '看结果原文',
+  // 项目评估台入口（报告页签）：文件在才给「打开评估台」；不在/读不到都如实说。
+  'assistant.evalTitle': '项目评估台',
+  'assistant.evalDesc': '五 Tab 技术深挖页（概览 / 架构 / 产品 / UX / 技术）：产品 F 轨、UX U 轨结论与健康记分卡都在这里。',
+  'assistant.evalOpen': '打开评估台',
+  'assistant.evalChecking': '正在确认评估台是否已生成…',
+  'assistant.evalMissing': '评估台还没生成（.coderef/report/html/index.html 不存在）；可以让助理跑一次 coderef_report 生成。',
+  'assistant.evalUnknown': '暂时确认不了评估台是否已生成：{reason}（读不到成果清单 ≠ 没有生成）。',
+  'assistant.evalNoHost': '当前宿主不支持打开文件，这里先不可点。',
+  'assistant.evalAsk': '生成一次评估台',
+  'assistant.evalAskPrompt': '请为这个项目生成一次项目评估台（调用 coderef_report），然后用人话告诉我结果。',
   'assistant.tagResult': '已有结果',
   'assistant.tagFailed': '这次没成',
   // 空态行动按钮：点击只发一句明确的中文提示，让模型去调对应工具。
@@ -275,6 +317,90 @@ function emptyHint(text, actions = []) {
     buttons.length > 0
       ? h('div', { className: 'coderef-assistant__empty-actions' }, ...buttons)
       : null)
+}
+
+/**
+ * 项目评估台入口卡（报告页签）：
+ * 经成果清单（/plugin/coderef/artifacts）确认 `.coderef/report/html/index.html` 是否真实存在，
+ * 存在才给「打开评估台」（走宿主 openFile）；不存在说「还没生成」并可让助理生成；
+ * 清单读不到时如实说确认不了（不把读不到说成没生成）。
+ * @param {any} props
+ */
+function EvalConsoleCard({ sessionId, refreshToken, t, onOpen, onAsk }) {
+  const [status, setStatus] = useState({ kind: 'loading', path: '', reason: '' })
+  useEffect(() => {
+    let cancelled = false
+    const load = async () => {
+      let result
+      try {
+        result = await fetchArtifacts(undefined, sessionId)
+      } catch (error) {
+        result = { ok: false, reason: String(error?.message ?? error) }
+      }
+      if (cancelled) return
+      if (result?.ok === true) {
+        const path = findEvalConsolePath(result.artifacts)
+        setStatus(path.length > 0
+          ? { kind: 'ready', path, reason: '' }
+          : { kind: 'missing', path: '', reason: '' })
+      } else {
+        setStatus({ kind: 'unknown', path: '', reason: String(result?.reason ?? '未知原因') })
+      }
+    }
+    void load()
+    return () => { cancelled = true }
+  }, [sessionId, refreshToken])
+
+  const canOpen = typeof onOpen === 'function'
+  const children = [
+    h('div', { className: 'coderef-assistant__eval-title' }, t('assistant.evalTitle')),
+    h('div', { className: 'coderef-assistant__note' }, t('assistant.evalDesc')),
+  ]
+  if (status.kind === 'loading') {
+    children.push(h('div', { className: 'coderef-assistant__eval-note' }, t('assistant.evalChecking')))
+  } else if (status.kind === 'ready') {
+    children.push(h('div', { className: 'coderef-assistant__eval-path' }, EVAL_CONSOLE_REL))
+    if (canOpen) {
+      children.push(h('div', { className: 'coderef-assistant__eval-actions' },
+        h('button', {
+          type: 'button',
+          className: 'coderef-assistant__action',
+          'data-action': 'open-eval',
+          title: status.path,
+          onClick: () => { onOpen(status.path) },
+        }, t('assistant.evalOpen'))))
+    } else {
+      children.push(h('div', { className: 'coderef-assistant__eval-note' }, t('assistant.evalNoHost')))
+    }
+  } else if (status.kind === 'missing') {
+    children.push(h('div', { className: 'coderef-assistant__eval-note' }, t('assistant.evalMissing')))
+    if (typeof onAsk === 'function') {
+      children.push(h('div', { className: 'coderef-assistant__eval-actions' },
+        h('button', {
+          type: 'button',
+          className: 'coderef-assistant__action',
+          'data-action': 'ask-eval',
+          onClick: () => { onAsk(t('assistant.evalAskPrompt')) },
+        }, t('assistant.evalAsk'))))
+    }
+  } else {
+    children.push(h('div', { className: 'coderef-assistant__eval-note' },
+      t('assistant.evalUnknown', { reason: status.reason || '未知原因' })))
+    if (canOpen) {
+      children.push(h('div', { className: 'coderef-assistant__eval-actions' },
+        h('button', {
+          type: 'button',
+          className: 'coderef-assistant__action',
+          'data-action': 'open-eval',
+          title: EVAL_CONSOLE_REL,
+          onClick: () => { onOpen(EVAL_CONSOLE_REL) },
+        }, t('assistant.evalOpen'))))
+    }
+  }
+  return h('div', {
+    className: 'coderef-assistant__card coderef-assistant__eval',
+    'data-eval': status.kind,
+  }, ...children)
 }
 
 /**
@@ -692,6 +818,14 @@ export function AssistantBody(props) {
     reportBlocks.push(emptyHint(t('assistant.reportEmpty'),
       [makeAction(t('assistant.actionReport'), t('assistant.actionReportPrompt'))]))
   }
+  reportBlocks.push(h(EvalConsoleCard, {
+    key: 'eval-console',
+    sessionId: props.sessionId,
+    refreshToken: snapshot?.at ?? 0,
+    t,
+    onOpen: typeof props.openFile === 'function' ? (path) => { void openReportPage(path) } : undefined,
+    onAsk: canAsk ? (prompt) => { void send(prompt) } : undefined,
+  }))
   if (flowNodes.length > 0) {
     reportBlocks.push(h('div', { className: 'coderef-assistant__card' },
       h('div', { className: 'coderef-assistant__sub-title' }, t('assistant.reportFlowTitle')),

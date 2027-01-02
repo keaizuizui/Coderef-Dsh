@@ -130,12 +130,25 @@ def _inn(p: str, r: PipeResult, done: set):
         # 实战修复：缺口检测 _generate_suggestion 对每个缺口无条件调用 LLM 且无上限，
         # 在含 vendored 库的大项目上会挂起数十分钟。审计管线改用纯结构对比（无 LLM）。
         d = InnovationPropagationDetector(); d.detect(p, use_llm=False)
+        # 驱动量：真正被检测器分析过的模块签名数 / 有效聚类数（≥2 模块）。
+        # total_files 是审计扫描的文件数，不是 inn 的驱动量；没有驱动量时
+        # 「0 条缺口」只代表未评估，汇总/消费端据此区分「没数据」与「没问题」。
+        # collect_signatures 复用 detect 内的实例缓存，cluster_modules 为纯内存计算。
+        try:
+            sigs = d.collect_signatures(p)
+            clusters = [c for c in d.cluster_modules(sigs) if len(c) >= 2]
+            r.inn_stats = {"analyzed_modules": len(sigs), "clusters": len(clusters)}
+        except Exception:
+            pass
         for s in getattr(d, "gaps", []):
             r.findings.append(Finding(id=f"inn-{len(r.findings)}", tool="inn",
                 category="propagation_gap", severity="medium",
                 file_path=getattr(s,"target_file",""), line=0,
                 title=f"{getattr(s,'target_module','')} 缺少 {getattr(getattr(s,'pattern',None),'pattern_name','')} 模式",
                 detail=getattr(s,"suggestion",""), suggestion=getattr(s,"suggestion",""),
+                # 传播缺口是「同类模块有、这里该有却没有」的工程化改进建议，不是缺陷：
+                # 与 _simp / _matu 建议项同用 kind=advice，报告/评分卡与缺陷项分开计数。
+                kind="advice",
                 tier=Tier.MEDIUM))
         done.add("inn"); _save(p, list(done))
     except Exception as e: r.errors.append(f"inn: {e}")

@@ -1,10 +1,23 @@
 # 更新记录（CHANGELOG）
 
-> 当前版本：**6.7.5** ｜ 判定层：**CodeRef 6.7.5** ｜ 排序：按版本倒序（新版本在上）。
+> 当前版本：**6.7.6** ｜ 判定层：**CodeRef 6.7.6** ｜ 排序：按版本倒序（新版本在上）。
 >
 > 本文件合并自两份原文档的历史更新段落：根 `README.md` 的 **6.6.25 – 6.1.0** 全部条目，以及 `coderef-dsh/README.md` 的 **6.6.x – 6.5.0** 条目（同一版本已并入，其独有细节以「补充（原 coderef-dsh/README.md 记录）」标注）。
 > 5.X 及更早的更新记录见 [keaizuizui/CodeRef-AI](https://github.com/keaizuizui/CodeRef-AI)——5.X 已于 2026-11-16 封板，最终版 5.21.22。
 > 面向使用者的功能速览见 [README.md](README.md)；宿主侧架构与契约见 [coderef-dsh/README.md](coderef-dsh/README.md)。
+
+## 6.7.6 更新（review 修复 + 创新传播修正 + 回植 R1–R3：检查变真、噪声归零、评估台有入口）
+
+针对 6.7.5 独立 review（0 blocker / 4 major / 12 minor / 7 nit）与五路考古的 P0 发现，一次补齐；内核同时修正创新传播两处错判：
+
+- **review 4 个 major 全修**：`context-bundle.js` 的 `canonicalJson` 先 `JSON.stringify` 归一化再排序（缺字段输入落盘回读仍 `verifyBundleDigest === true`）；`rules-ontology.mjs` 真源 `rules` 空 / 缺键 / 非数组 → 报错 exit 2、拒绝给 ok；`rules/ontology.js` 补**反向校验**（本体多出的幽灵 guard/code、未知或重复 `hintClass`、`hintClass` 与 `verify-hints` 实际映射不符、title 与 `param-rules.json` 不一致均报错），`refs=null` 容错、非数组 refs 报错；`CHANGE-01..06` 真源改为 `guards/change.js` 新导出的 `CHANGE_RULE_IDS`（脚本与测试不再抄字面量）。
+- **高价值 minor**：`getRule` / `observedRules` / `listRules` 一律返回独立拷贝（改返回值不污染登记册）；`policy-tri` 对未知输入返回 `null`（不再 fail-open 成 `allowed`）、`policyEvaluation(null)` 不抛；`prov.js` 过滤非法 `files` 项（不编 `entity/file/undefined`）、数组 provenance 不当真；`context-bundle` 入参（null / 非对象 artifact / `generatedBy:null`）与循环引用容错，`project` 只留 basename（不把用户名 / 绝对路径写进包与 digest），`--out=<file>` 等号写法可用、写失败 exit 2；`falsy-scan` 只认 `observation/observed`（`active` / 非 observation 也停用），`lookup` 返回 `undefined` / 非对象不抛；`isFindingRule` 对 hint 返回 false（注明「预留口径，当前无生产调用方」）；`docs-claims` 第 18 条拆为 3 条（规则本体 / 门三态 / PROV+上下文包；共 20 条）。
+- **创新传播 Q1–Q4**：① `innovation-digest.js` 缺口数改按加权口径（`findings_weighted` / 逐条 `count` 取大，不再用 `findings.length`），能解析聚合标题 `同类 N 条（代表：…）`（不再误拆模块 / 模式）——30 处缺口不再显示「1 处」；测试换真实聚合夹具。② `coderef_scan(inn)` 的 summary 新增 `analyzed_modules` / `clusters`，dsh 闸门按驱动量判定（缺失 / 模块<2 / 聚类<1 → 「未评估 / 无法判断」，不再报「0 处」）；`_is_code_dir` 改为只剪「叶子目录且 .py 占比 < 0.20」，含子目录继续下钻 → 仓库根不再假零（0 → 382 签名 / 1 聚类 / 30 缺口；扫描约 1.5s → 7.5s）。③ `_inn` 的传播缺口 findings 标 `kind="advice"`（建议项不是缺陷项）。④ `functional_review` 的 `innovation_propagation` 维度接确定性 inn 检测器（`signals`: 评估状态 / 模块数 / 聚类数 / 缺口数 / top gaps；无 LLM 也出结论；未评估 → `unknown`）。
+- **回植 R1（评估台入口）**：侧栏「报告」新增「项目评估台」卡（经 artifacts 清单核对 `.coderef/report/html/index.html`：存在 → 「打开评估台」走宿主 `openFile`；未生成 → 「还没生成」+「生成一次评估台」；清单读不到如实说明）；成果页人话报告卡在评估台存在时也带「打开评估台」动作。内核 F 轨（业务契合）/ U 轨（UX 走查）结果重新可达。
+- **回植 R2（死引用）**：`report_panels.py` 不再点名已不暴露的 `coderef_architecture`（改「由架构分析管线生成」）；`artifacts/collect.js` 提示改点名 `coderef_audit` 与 `coderef_arch_identity`。
+- **回植 R3（画布参数对齐）**：`arch_canvas` / `flow_canvas` 删除空转参数（`view` / `output` / `flow_id`），`title` 真正透传（内核 `_arch_canvas` / `_flow_canvas` 传 `title`）；`arch_canvas` 恢复 `format=html|data`（`data` 只回 `tree` + `semantics` 结构化、`flow_use_llm:false`、不写 HTML）。
+- 测试：内核新增 `tests/test_innovation_propagation_fixes.py`（12 项）；宿主 `rules-ontology`（12）、`policy-tri`（5）、`context-bundle`（10）、`falsy-scan`（7）、`innovation-digest`（15）、`innovation-real-source`（22）+ UI `sidebar-redesign` 等更新；`docs-claims` 21 项。
+- 回归：宿主 202 个测试文件、3298 项断言通过（PASS 197 / FAIL 4 项 Windows 既有失败与基线一致 / SKIP 1）；内核 `pytest` 1109 项通过 / 32 项跳过（1 项 Windows 既有失败不变）；UI 23 个测试文件；doctor 通过。
 
 ## 6.7.5 更新（trustgraph 借鉴四块：规则本体 / PROV 映射 / 门三态 / 上下文包——A/B 实测后全保留）
 

@@ -238,6 +238,11 @@ await check('2. 准备假项目：8 类产物都造真实文件，mtime 可区�
   assert.ok(existsSync(plain.path))
   assert.ok(plain.meta.some(m => m.label === '更新时间'))
   assert.ok(plain.actions.some(a => a.type === 'open' && a.path === plain.path))
+  assert.ok(
+    plain.actions.some(a => a.type === 'open' && a.label === '打开评估台'
+      && a.path === join(root, '.coderef', 'report', 'html', 'index.html')),
+    '评估台文件存在时，人话报告卡应给「打开评估台」入口（指向 .coderef/report/html/index.html）',
+  )
   assert.ok(plain.actions.some(a => a.type === 'ask' && /coderef_report/.test(a.prompt)))
   assert.ok(plain.actions.some(a => a.label.includes('刷新')))
 
@@ -310,7 +315,16 @@ await check('2. 准备假项目：8 类产物都造真实文件，mtime 可区�
   assert.equal(knowledge.path, join(root, '.coderef', 'project_overview.html'), '最新 html 是 project_overview.html')
   assert.equal(knowledge.updatedAt, new Date('2026-12-19T10:04:00Z').getTime())
   assert.ok(knowledge.actions.some(a => a.type === 'open' && a.path === join(root, '.coderef', 'project_overview.html')))
-  assert.ok(knowledge.actions.some(a => a.type === 'ask' && /coderef_architecture/.test(a.prompt)))
+  assert.ok(
+    knowledge.actions.some(a => a.type === 'ask'
+      && /coderef_audit/.test(a.prompt) && /coderef_arch_identity/.test(a.prompt)),
+    '重建提示只应点名当前暴露的工具（coderef_audit / coderef_arch_identity）',
+  )
+  assert.ok(
+    body.artifacts.every(item => (item.actions ?? [])
+      .every(a => !/coderef_architecture\b/.test(a.prompt ?? ''))),
+    '成果页任何提示都不应点名未暴露的 coderef_architecture',
+  )
   assert.ok(newestArchHtml && existsSync(newestArchHtml))
   assert.ok(knowledge.items.every(item => item.path && existsSync(item.path)))
 

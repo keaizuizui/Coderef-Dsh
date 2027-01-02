@@ -223,8 +223,31 @@ function positiveCount(value) {
   return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0
 }
 
+/** 非负整数才接受；缺失/空串/非法值一律返回 null（交给调用方区分「没给」与「给了 0」）。 */
+function nonNegativeInt(value) {
+  if (value === null || value === undefined || value === '') return null
+  const n = Number(value)
+  return Number.isInteger(n) && n >= 0 ? n : null
+}
+
 /**
- * inn 扫描的空值闸门：文件数是这次结论的样本量；findings 必须与 summary 对得上。
+ * 聚合口径下的缺口数：内核 `_burst_merge` 会把同 tool+category 的重复条目合并成
+ * 一条（`count` 记真实数），`summary.findings_weighted` 是同口径的加权总数。
+ * 优先取二者中较大的那个（`findings.length` 只是聚合后的条目数，不是缺口数）。
+ */
+function weightedGapCount(summary, findings) {
+  const fromFindings = findings.reduce((sum, finding) => {
+    const count = isObject(finding) ? positiveCount(finding.count) : 0
+    return sum + (count > 0 ? count : 1)
+  }, 0)
+  const reported = nonNegativeInt(summary.findings_weighted)
+  return Math.max(fromFindings, reported ?? 0)
+}
+
+/**
+ * inn 扫描的空值闸门：文件数是这次结论的样本量；findings 必须与 summary 对得上；
+ * 驱动量（真正被检测器分析的模块数 / 有效聚类数）为零时只能是「未评估」，
+ * 不能说成「没问题」——`total_files` 只是审计扫描的文件数，不是 inn 的驱动量。
  * 沿用 resident/gates 的同一套语义：status=error / 未明确成功 / 样本为 0 都不放行。
  */
 function createInnGate() {
@@ -256,20 +279,99 @@ function createInnGate() {
           degradedText: DEGRADED_TEXT,
         }
       }
+      // 驱动量闸门：没上报驱动量 = 无法确认检测器真的评估了模块（default-deny）；
+      // 模块不足 2 个或 0 个有效聚类 = 没有可对比的同类模块，属于「未评估」而不是「0 处」。
+      const analyzed = nonNegativeInt(summary.analyzed_modules)
+      const clusters = nonNegativeInt(summary.clusters)
+      const weighted = nonNegativeInt(summary.findings_weighted)
+      if (weighted !== null && weighted < result.findings.length) {
+        return {
+          count: 0,
+          reason: `扫描结果对不上：summary.findings_weighted=${weighted} 小于 findings 条数 ${result.findings.length}`,
+          degradedText: DEGRADED_TEXT,
+        }
+      }
+      if (analyzed === null || clusters === null) {
+        return {
+          count: 0,
+          reason: '返回体缺少驱动量（analyzed_modules / clusters），无法确认检测器真的评估了模块',
+          degradedText: DEGRADED_TEXT,
+        }
+      }
+      if (analyzed < 2) {
+        return {
+          count: 0,
+          reason: `检测器只分析了 ${analyzed} 个 Python 模块，没有可对比的同类模块，本次未评估（不等于 0 处缺口）`,
+          degradedText: DEGRADED_TEXT,
+        }
+      }
+      if (clusters < 1) {
+        return {
+          count: 0,
+          reason: `检测器分析了 ${analyzed} 个模块，但没有形成有效聚类（0 个聚类可比），本次未评估（不等于 0 处缺口）`,
+          degradedText: DEGRADED_TEXT,
+        }
+      }
       return { count: files }
     },
   })
 }
 
+/** 内核 `_burst_merge` 聚合后的标题前缀：`同类 N 条（代表：…）`。 */
+const BURST_TITLE_RE = /^同类\s*(\d+)\s*条（代表：/
+
+/** 去掉模式名后缀与聚合截断省略号。 */
+function cleanPattern(text) {
+  let pattern = String(text || '').trim()
+  if (pattern.endsWith(' 模式')) pattern = pattern.slice(0, -' 模式'.length).trim()
+  if (pattern.endsWith('…')) pattern = pattern.slice(0, -1).trim()
+  return pattern
+}
+
 /**
  * 一条 inn finding → 侧栏可展示的缺口明细。
- * 内核 `_inn` 的标题形如「<目标模块> 缺少 <模式名> 模式」，file 是目标模块文件。
- * 只取模块名/模式名/标题这些真实字段，不下发整条路径。
+ * 内核 `_inn` 单条标题形如「<目标模块> 缺少 <模式名> 模式」，file 是目标模块文件。
+ * 超过 `BURST_THRESHOLD` 时内核 `_burst_merge` 会聚合成一条：
+ *   title=`同类 N 条（代表：<代表项>、<代表项> 等，共 N 个不同实体）`，count=N，
+ *   detail 仍以原始首条「模块 X 缺少「Y」。…」开头。
+ * 聚合标题不能按「 缺少 」整条切（模块名会变成半截标题）；先从 detail 取代表项，
+ * 取不到再从「代表：」里取第一个代表项。只下发模块名/模式名/标题，不下发整条路径。
  * @param {any} finding
  */
 function gapItemOf(finding) {
   if (!isObject(finding)) return null
   const title = textOf(finding.title)
+  const detail = textOf(finding.detail)
+  const burst = title.match(BURST_TITLE_RE)
+  if (burst !== null) {
+    const count = positiveCount(finding.count) || positiveCount(burst[1])
+    let module = ''
+    let pattern = ''
+    const fromDetail = detail.match(/^模块\s+(.+?)\s+缺少「([^」]+)」/)
+    if (fromDetail !== null) {
+      module = fromDetail[1].trim()
+      pattern = fromDetail[2].trim()
+    } else {
+      let rep = title.slice(burst[0].length)
+      const tail = rep.indexOf(' 等，共 ')
+      if (tail >= 0) rep = rep.slice(0, tail)
+      else if (rep.endsWith('）')) rep = rep.slice(0, -1)
+      rep = rep.split('、')[0].trim()
+      const cut = rep.indexOf(' 缺少 ')
+      if (cut > 0) {
+        module = rep.slice(0, cut).trim()
+        pattern = cleanPattern(rep.slice(cut + ' 缺少 '.length))
+      }
+    }
+    const base = module && pattern
+      ? `${module} 缺少 ${pattern} 模式`
+      : (module || pattern || title)
+    const item = { name: count > 0 ? `${base}（同类 ${count} 条）` : base }
+    if (module.length > 0) item.module = module
+    if (pattern.length > 0) item.pattern = pattern
+    if (count > 0) item.count = count
+    return item
+  }
   let module = ''
   let pattern = ''
   const marker = ' 缺少 '
@@ -299,12 +401,14 @@ function failedInnovationVerdict(reason, at = 0) {
   return {
     kind: 'failed',
     status: 'unknown',
-    summary: `创新传播扫描失败，无法判断有没有缺口：${why}`,
+    summary: `创新传播无法判断有没有缺口：${why}`,
     scope: `未运行/无法判断：${why}`,
     at,
     gaps: null,
     totalFiles: null,
     totalLines: null,
+    analyzedModules: null,
+    clusters: null,
     items: [],
     reason: why,
   }
@@ -329,6 +433,8 @@ export function unavailableInnovationStatus(reason = '') {
     gaps: null,
     totalFiles: null,
     totalLines: null,
+    analyzedModules: null,
+    clusters: null,
     items: [],
     reason: why.length > 0 ? why : '尚未运行',
     stale: false,
@@ -344,12 +450,16 @@ export function unavailableInnovationStatus(reason = '') {
  *   {
  *     status: 'completed', tool: 'coderef_scan', dimension: 'inn',
  *     findings: [{ id, category: 'propagation_gap', severity, tier, file, title,
- *                  detail, suggestion, ... }],
- *     summary: { total_files, total_lines, findings, findings_weighted, high, medium, low, elapsed },
+ *                  detail, suggestion, kind, count, locations, ... }],
+ *     summary: { total_files, total_lines, findings, findings_weighted,
+ *                analyzed_modules, clusters, high, medium, low, elapsed },
  *     errors: []
  *   }
- * 0 条 findings = 真实扫描过且未发现传播缺口（ok / 0 处）；任何字段对不上都按
- * 无法判断处理，不能把坏返回读成「0 缺口」。
+ * 缺口 > BURST_THRESHOLD 时 findings 被 `_burst_merge` 聚合（length 变小、count 记
+ * 真实数、标题改成「同类 N 条（代表：…）」），所以缺口数取 findings_weighted
+ * （或逐条 count 之和），不能拿 findings.length 当缺口数。
+ * 驱动量 analyzed_modules（签名模块数）/ clusters（有效聚类数）为 0 或不足时，
+ * 说明没评估过，不能读成「0 缺口」；任何字段对不上都按无法判断处理。
  *
  * @param {any} raw
  * @param {{ at?: number }} [options]
@@ -364,7 +474,9 @@ export function classifyInnScan(raw, { at = Date.now() } = {}) {
   const files = positiveCount(summary.total_files)
   const linesRaw = Number(summary.total_lines)
   const lines = Number.isFinite(linesRaw) && linesRaw >= 0 ? Math.trunc(linesRaw) : null
-  const gaps = findings.length
+  const analyzedModules = nonNegativeInt(summary.analyzed_modules)
+  const clusters = nonNegativeInt(summary.clusters)
+  const gaps = weightedGapCount(summary, findings)
   const items = findings.map(gapItemOf).filter(Boolean).slice(0, MAX_GAP_ITEMS)
   const scope = `扫描 ${files} 文件${lines === null ? '' : ` / ${lines} 行`} · 传播缺口 ${gaps} 处`
 
@@ -378,6 +490,8 @@ export function classifyInnScan(raw, { at = Date.now() } = {}) {
       gaps: 0,
       totalFiles: files,
       totalLines: lines,
+      analyzedModules,
+      clusters,
       items: [],
       reason: '',
     }
@@ -395,6 +509,8 @@ export function classifyInnScan(raw, { at = Date.now() } = {}) {
     gaps,
     totalFiles: files,
     totalLines: lines,
+    analyzedModules,
+    clusters,
     items,
     reason: '',
   }

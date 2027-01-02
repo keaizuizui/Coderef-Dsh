@@ -129,6 +129,38 @@ await check('规则本体门禁（6.7.5）：默认读 FALSY-01（observed）；
   const wrongKind = scanProject(root, { lookup: () => ({ id: 'FALSY-01', kind: 'guard', status: 'observed' }) })
   assert.equal(wrongKind.disabled, true)
   assert.deepEqual(wrongKind.candidates, [])
+
+  // m3：lookup 返回 undefined（如 () => undefined 或 Map.get 缺失键）不抛 TypeError，等价于未登记
+  const undef = scanProject(root, { lookup: () => undefined })
+  assert.equal(undef.ok, true)
+  assert.equal(undef.disabled, true)
+  assert.equal(undef.rule, null)
+  assert.deepEqual(undef.candidates, [])
+  const mapMiss = scanProject(root, { lookup: id => new Map().get(id) })
+  assert.equal(mapMiss.ok, true)
+  assert.equal(mapMiss.disabled, true)
+  assert.equal(mapMiss.rule, null)
+
+  // m3：lookup 返回非对象（字符串/数字）不抛、不产出空字段 rule
+  const str = scanProject(root, { lookup: () => 'FALSY-01' })
+  assert.equal(str.disabled, true)
+  assert.equal(str.rule, null)
+  const num = scanProject(root, { lookup: () => 7 })
+  assert.equal(num.disabled, true)
+  assert.equal(num.rule, null)
+  assert.equal(JSON.stringify(num).includes('undefined'), false)
+
+  // m4：observation 但 status=active（误写）同样 disabled，与 CLI 文案「不是 observed 就不扫」一致
+  const obsActive = scanProject(root, { lookup: () => ({ id: 'FALSY-01', kind: 'observation', status: 'active' }) })
+  assert.equal(obsActive.ok, true)
+  assert.equal(obsActive.disabled, true)
+  assert.deepEqual(obsActive.candidates, [])
+  assert.equal(obsActive.rule.status, 'active', '报告里如实回显本体登记的状态')
+
+  // 只有 observation/observed 才真正扫描；options 传 null 走默认 getRule
+  const viaNull = scanProject(root, null)
+  assert.equal(viaNull.disabled, false)
+  assert.equal(viaNull.candidates.length, 1)
 })
 
 console.log('\n# 3. CLI（scripts/falsy-scan.mjs）')

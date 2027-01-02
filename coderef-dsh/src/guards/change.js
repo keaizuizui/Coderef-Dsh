@@ -26,6 +26,20 @@ import { deny, sessionKey } from './deny.js'
 import { movePairs, parsePatch, removedPaths, shellCommand } from './patch.js'
 
 /**
+ * 变更守卫实际会拒绝的规则号清单（真源 = 本文件里所有 `deny(trace, exec, 'CHANGE-0n', …)` 调用）。
+ * 规则本体（src/rules/ontology.js）与 scripts/rules-ontology.mjs 从这里引用；新增/改名规则时
+ * 必须同步这份常量——test/change-guard-rules.mjs 会核对它与源码里实际出现的 CHANGE 号一致（防漂移）。
+ */
+export const CHANGE_RULE_IDS = Object.freeze([
+  'CHANGE-01',
+  'CHANGE-02',
+  'CHANGE-03',
+  'CHANGE-04',
+  'CHANGE-05',
+  'CHANGE-06',
+])
+
+/**
  * Files whose deletion is almost always a regression.
  *
  * Three naming conventions, because the fixture that slipped through CHANGE-01

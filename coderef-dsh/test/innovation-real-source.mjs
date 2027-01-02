@@ -27,36 +27,85 @@ const check = async (label, fn) => {
   console.log(`  ok  ${label}`)
 }
 
-/** 与内核 core/pr_stages.py:_inn 产出同形的 finding。 */
+/** 与内核 core/pr_stages.py:_inn + handlers_misc._scan_tool 产出同形的 finding。 */
 const gap = (target, pattern) => ({
   id: `inn-${target}`,
   tool: 'inn',
   category: 'propagation_gap',
   severity: 'medium',
   tier: 'medium',
+  kind: 'advice',
   file: `src/${target}.py`,
   line: 0,
   title: `${target} 缺少 ${pattern} 模式`,
   detail: `模块 ${target} 缺少「${pattern}」。建议参考 core 模块的实现方式。`,
   suggestion: `模块 ${target} 缺少「${pattern}」。建议参考 core 模块的实现方式。`,
+  xval_by: [],
+  count: 1,
+  locations: [],
 })
 
-/** 与内核 core/handlers_misc.py:_scan_tool 产出同形的返回体。 */
-const innResult = (findings, { files = 17, lines = 11301 } = {}) => ({
+/** 与内核 core/handlers_misc.py:_scan_tool 产出同形的返回体（含驱动量）。 */
+const innResult = (findings, { files = 17, lines = 11301, modules = 12, clusters = 2 } = {}) => {
+  const weighted = findings.reduce((sum, f) => sum + (Number(f?.count) > 0 ? Math.trunc(Number(f.count)) : 1), 0)
+  return {
+    status: 'completed',
+    tool: 'coderef_scan',
+    dimension: 'inn',
+    project_path: '/proj',
+    findings,
+    summary: {
+      total_files: files,
+      total_lines: lines,
+      findings: findings.length,
+      findings_weighted: weighted,
+      analyzed_modules: modules,
+      clusters,
+      high: 0,
+      medium: findings.length,
+      low: 0,
+      elapsed: 0.2,
+    },
+    errors: [],
+  }
+}
+
+/**
+ * 真实聚合形状（内核 `_burst_merge`：30 条同 tool+category+severity 合并成 1 条）。
+ * 与 scratch-inn/inn-scan-coderef-ai.json 实测返回体同形：
+ *   findings.length=1，count=30，findings_weighted=30，标题被改写为「同类 30 条（代表：…）」。
+ */
+const aggregatedInnResult = ({ modules = 239, clusters = 1, files = 250, lines = 114349 } = {}) => ({
   status: 'completed',
   tool: 'coderef_scan',
   dimension: 'inn',
   project_path: '/proj',
-  findings,
+  findings: [{
+    id: 'inn-0',
+    category: 'propagation_gap',
+    severity: 'medium',
+    tier: 'medium',
+    kind: 'advice',
+    file: '/proj/config/settings.py',
+    line: 0,
+    title: '同类 30 条（代表：settings 缺少 输入校验链（validate → sanitize → normaliz…、arch_framework 缺少 输入校验链（validate → sanitize → no… 等，共 30 个不同实体）',
+    detail: '模块 settings 缺少「输入校验链（validate → sanitize → normalize）」。\n模块对输入数据做了「校验 → 清洗 → 标准化」的多步处理链。（此项为爆发式重复，共 30 次，涉及 30 个文件、30 个不同实体，组内最高严重度: medium。位置仅保留代表项 /proj/config/settings.py:0，其余 29 处未逐条列出，以 count 与原始扫描定位）',
+    suggestion: '模块 settings 缺少「输入校验链（validate → sanitize → normalize）」。建议参考 business_semantics 的实现方式。',
+    xval_by: [],
+    count: 30,
+    locations: ['/proj/config/settings.py:0'],
+  }],
   summary: {
     total_files: files,
     total_lines: lines,
-    findings: findings.length,
-    findings_weighted: findings.length,
+    findings: 1,
+    findings_weighted: 30,
+    analyzed_modules: modules,
+    clusters,
     high: 0,
-    medium: findings.length,
+    medium: 1,
     low: 0,
-    elapsed: 0.2,
+    elapsed: 12.1,
   },
   errors: [],
 })
@@ -483,6 +532,98 @@ await check('跨工作区并发闸门：同一时刻只跑一个 inn 扫描，�
   await probeB.refresh('pre-step')
   assert.equal(calls.length, 2, 'A 结束后 B 可正常开扫')
   assert.equal(probeB.status().items[0].module, 'beta')
+})
+
+console.log('\n# 聚合口径（_burst_merge 后）与驱动量闸门')
+
+await check('聚合后返回体：1 条 finding count=30 → 缺口数=30（不是 1），不误拆模块/模式', () => {
+  const raw = aggregatedInnResult()
+  assert.equal(raw.findings.length, 1)
+  assert.equal(raw.summary.findings_weighted, 30)
+  const state = classifyInnScan(raw, { at: 123 })
+  assert.equal(state.kind, 'attention')
+  assert.equal(state.status, 'attention')
+  assert.equal(state.gaps, 30, '缺口数必须按加权口径取 30，不能拿 findings.length=1')
+  assert.match(state.summary, /^发现 30 处传播缺口/)
+  assert.doesNotMatch(state.summary, /发现 1 处/)
+  assert.match(state.scope, /传播缺口 30 处/)
+  assert.equal(state.items.length, 1)
+  assert.equal(state.items[0].module, 'settings')
+  assert.equal(state.items[0].pattern, '输入校验链（validate → sanitize → normalize）')
+  assert.equal(state.items[0].count, 30)
+  assert.match(state.items[0].name, /^settings 缺少 输入校验链/)
+  assert.match(state.items[0].name, /同类 30 条/)
+  // 聚合标题不能再被整条切开：module 不能是「同类 30 条（代表：settings」
+  assert.doesNotMatch(JSON.stringify(state.items), /同类 30 条（代表：settings/)
+  assert.doesNotMatch(state.items[0].pattern, /arch_framework|等，共/)
+
+  const detail = JSON.parse(buildStateDetail({ innovation: state }))
+  assert.equal(detail.innovation.gaps, 30)
+  assert.equal(detail.innovation.items[0].module, 'settings')
+  assert.match(detail.innovation.scope, /传播缺口 30 处/)
+  assert.match(lastFourLine(state), /^创新传播｜注意：发现 30 处传播缺口/)
+})
+
+await check('聚合后返回体缺 detail 时：从「代表：」取第一个代表项，不把整条标题当模块名', () => {
+  const raw = aggregatedInnResult()
+  delete raw.findings[0].detail
+  const state = classifyInnScan(raw, { at: 123 })
+  assert.equal(state.gaps, 30)
+  assert.equal(state.items[0].module, 'settings')
+  assert.match(state.items[0].pattern, /^输入校验链（validate → sanitize → normaliz/)
+  assert.doesNotMatch(state.items[0].pattern, /arch_framework|等，共/)
+})
+
+await check('老返回体没有 count 字段但 findings_weighted 已加权：缺口数仍取 findings_weighted', () => {
+  const raw = aggregatedInnResult()
+  delete raw.findings[0].count
+  const state = classifyInnScan(raw, { at: 123 })
+  assert.equal(state.gaps, 30)
+  assert.equal(state.items[0].count, 30, 'count 可从聚合标题里的 N 回填')
+})
+
+await check('聚合只发生一次时（findings_weighted 缺失）按逐条 count 求和，不退回 findings.length', () => {
+  const raw = aggregatedInnResult()
+  delete raw.summary.findings_weighted
+  const state = classifyInnScan(raw, { at: 123 })
+  assert.equal(state.gaps, 30)
+})
+
+await check('驱动量为 0：仓库根假零必须判「未评估/无法判断」，不能说「没发现传播缺口（0 处）」', () => {
+  const root = innResult([], { files: 474, lines: 174790, modules: 0, clusters: 0 })
+  const state = classifyInnScan(root, { at: 123 })
+  assert.equal(state.kind, 'failed')
+  assert.equal(state.status, 'unknown')
+  assert.equal(state.gaps, null)
+  assert.match(state.summary, /无法判断/)
+  assert.match(state.summary, /未评估/)
+  assert.doesNotMatch(state.summary, /没发现传播缺口/)
+  assert.equal(lastFourLine(state).startsWith('创新传播｜无法判断：'), true)
+})
+
+await check('驱动量不足：只分析到 1 个模块 / 0 个有效聚类都判未评估，不判 0 处', () => {
+  for (const [label, opts] of [
+    ['只分析 1 个模块', { modules: 1, clusters: 0 }],
+    ['有模块但 0 个有效聚类', { modules: 9, clusters: 0 }],
+  ]) {
+    const state = classifyInnScan(innResult([], opts), { at: 123 })
+    assert.equal(state.kind, 'failed', label)
+    assert.equal(state.status, 'unknown', label)
+    assert.equal(state.gaps, null, label)
+    assert.match(state.summary, /未评估/, label)
+    assert.doesNotMatch(state.summary, /没发现传播缺口/, label)
+  }
+})
+
+await check('返回体缺少驱动量（老内核/畸形）：default-deny 判无法判断，不冒充正常', () => {
+  const raw = innResult([])
+  delete raw.summary.analyzed_modules
+  delete raw.summary.clusters
+  const state = classifyInnScan(raw, { at: 123 })
+  assert.equal(state.kind, 'failed')
+  assert.equal(state.status, 'unknown')
+  assert.equal(state.gaps, null)
+  assert.match(state.summary, /驱动量/)
 })
 
 console.log(`\n  ${passed} checks passed`)

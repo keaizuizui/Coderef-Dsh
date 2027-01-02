@@ -3,7 +3,8 @@
  *
  * 钉住：
  *   - 映射纯函数：相关性门（false→filtered）、证据门槛（none/insufficient→filtered，partial/sufficient→allowed）、
- *     方向门、工具策略；policyEvaluation 非法 determination → null（不编状态）；
+ *     方向门、工具策略；未知/非法输入一律 → null（不 fail-open 成 allowed）；
+ *     policyEvaluation 非法 determination / null 入参 → null（不编状态、不抛）；
  *   - pre-step 事件附带 `policy` + `determination` 字段（只增字段），旧字段不变；
  *   - 带三态字段的事件 replay 仍然 0 漂移（replay 只比 state/line/related）。
  */
@@ -40,7 +41,25 @@ await check('三态表与各门映射：filtered 只用于「跳过/隐藏/降�
   assert.equal(determinationForToolPolicy(true), 'allowed')
 })
 
-await check('policyEvaluation：合法三态产出事件形状；非法 determination / 缺 policy → null（不编）', () => {
+await check('未知/非法输入 → null（不 fail-open 成 allowed）：拼错状态、undefined、非布尔、数字', () => {
+  assert.equal(determinationForRelevance(undefined), null)
+  assert.equal(determinationForRelevance('false'), null)
+  assert.equal(determinationForRelevance(0), null)
+  assert.equal(determinationForEvidence('NONE'), null, '大小写拼错不得当 allowed')
+  assert.equal(determinationForEvidence('insufficent'), null, '拼写错误不得当 allowed')
+  assert.equal(determinationForEvidence('error'), null)
+  assert.equal(determinationForEvidence(undefined), null)
+  assert.equal(determinationForEvidence(null), null)
+  assert.equal(determinationForEvidence(''), null)
+  assert.equal(determinationForDirection(undefined), null)
+  assert.equal(determinationForDirection(null), null)
+  assert.equal(determinationForDirection('false'), null)
+  assert.equal(determinationForToolPolicy(undefined), null)
+  assert.equal(determinationForToolPolicy(null), null)
+  assert.equal(determinationForToolPolicy(0), null)
+})
+
+await check('policyEvaluation：合法三态产出事件形状；非法 determination / 缺 policy / null 入参 → null（不编、不抛）', () => {
   const ev = policyEvaluation({ policy: 'evidence_gate', determination: 'filtered', reason: '审计过期' })
   assert.deepEqual(ev, { type: 'policy.evaluation', policy: 'evidence_gate', determination: 'filtered', reason: '审计过期' })
   const withBlocks = policyEvaluation({ policy: 'tool', determination: 'filtered', blocks: true, request: 'req-1' })
@@ -49,6 +68,8 @@ await check('policyEvaluation：合法三态产出事件形状；非法 determin
   assert.equal(policyEvaluation({ policy: 'x', determination: 'denied' }), null)
   assert.equal(policyEvaluation({ determination: 'allowed' }), null)
   assert.equal(policyEvaluation(), null)
+  assert.equal(policyEvaluation(null), null, 'null 入参不抛 TypeError')
+  assert.equal(policyEvaluation('x'), null)
 })
 
 console.log('\n# 2. pre-step 事件附带三态（只增字段）')
